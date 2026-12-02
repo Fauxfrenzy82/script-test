@@ -41,6 +41,8 @@ contract BeefyHarvestForkTest is Test {
         vm.txGasPrice(simulatedGasPrice);
         _log(string.concat("simulated gas price wei=", vm.toString(simulatedGasPrice), " basefee wei=", vm.toString(block.basefee)));
         require(strat.code.length > 0, "BEEFY_STRATEGY has no code on this chain");
+        (bool nativeOk, address nativeToken) = _tryAddr("native()");
+        if (nativeOk) _log(string.concat("[reward-asset] address=", vm.toString(nativeToken)));
         _log(
             string.concat(
                 "fork chainid=", vm.toString(block.chainid), " block=", vm.toString(block.number),
