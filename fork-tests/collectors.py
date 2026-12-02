@@ -118,6 +118,60 @@ def collect_beefy_catalog(store,run_id):
         store.artifact(run_id,"collector_error","beefy-catalog-error.txt",repr(exc))
         return {"ok":False,"error":type(exc).__name__+": "+str(exc)[:300]}
 
+def discover_beefy_fork_target(store,run_id,chain_key):
+    """Resolve an explicit strategy or select an active Polygon Beefy vault for fork verification."""
+    cfg=beefy_config(chain_key)
+    if cfg.get("strategy"):
+        return {"ok":True,"kind":"strategy","address":cfg["strategy"],"selection":"explicit_chain_specific_strategy"}
+    if chain_key!="polygon":
+        return {"ok":False,"error":f"no explicit Beefy strategy configured for {chain_key}"}
+    try:
+        base="https://api.beefy.finance"
+        vaults=http_json(base+"/vaults",timeout=30)
+        apys=http_json(base+"/apy",timeout=30)
+        tvls=http_json(base+"/tvl",timeout=30)
+        if not isinstance(vaults,list) or not isinstance(apys,dict) or not isinstance(tvls,dict):
+            raise ValueError("Beefy API response shape changed during Polygon target discovery")
+        requested_id=os.getenv("BEEFY_VAULT_ID_POLYGON")
+        candidates=[]
+        for vault in vaults:
+            if not isinstance(vault,dict) or str(vault.get("chain","")).lower()!="polygon":
+                continue
+            if str(vault.get("status","")).lower()!="active":
+                continue
+            vault_id=str(vault.get("id") or "")
+            address=vault.get("earnContractAddress") or vault.get("vaultAddress")
+            if not vault_id or not isinstance(address,str) or not re.fullmatch(r"0x[a-fA-F0-9]{40}",address):
+                continue
+            tvl=finite_number(tvls.get(vault_id))
+            apy=finite_number(apys.get(vault_id))
+            if tvl is None or tvl<=0:
+                continue
+            candidates.append({"id":vault_id,"vault_address":address,"tvl_usd":tvl,"apy":apy,
+                "name":vault.get("name"),"token":vault.get("token"),"platform":vault.get("platform"),
+                "strategy_type":vault.get("strategyType"),"status":vault.get("status")})
+        if requested_id:
+            selected=next((x for x in candidates if x["id"]==requested_id),None)
+            if not selected:
+                raise ValueError(f"configured BEEFY_VAULT_ID_POLYGON={requested_id} is not an active Polygon vault with positive TVL")
+            selection="explicit_vault_id"
+        else:
+            if not candidates:
+                raise ValueError("Beefy returned no active Polygon vault with positive TVL and a vault contract")
+            selected=max(candidates,key=lambda x:(x["tvl_usd"],x.get("apy") or 0))
+            selection="highest_reported_tvl_active_polygon_vault"
+        evidence={"chain_key":"polygon","chain_id":137,"selection":selection,"selected":selected,
+                  "eligible_candidate_count":len(candidates),"selection_is_not_profitability_claim":True,
+                  "source":base+"/vaults, /apy, /tvl","selected_at":datetime.now(timezone.utc).isoformat()}
+        store.artifact(run_id,"fork_target_selection","polygon-beefy-fork-target.json",json.dumps(evidence,sort_keys=True))
+        return {"ok":True,"kind":"vault","address":selected["vault_address"],"vault_id":selected["id"],
+                "tvl_usd":selected["tvl_usd"],"apy":selected.get("apy"),"selection":selection,
+                "eligible_candidate_count":len(candidates)}
+    except Exception as exc:
+        error=type(exc).__name__+": "+str(exc)[:400]
+        store.artifact(run_id,"fork_target_selection_error","polygon-beefy-target-error.txt",error)
+        return {"ok":False,"error":error}
+
 def collect_defillama_protocols(store,run_id):
     """Broad protocol/chain TVL discovery; protocol TVL is not pool liquidity."""
     url="https://api.llama.fi/protocols"
