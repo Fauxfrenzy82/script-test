@@ -157,7 +157,13 @@ def discover_beefy_fork_target(store,run_id,chain_key):
             selection="explicit_vault_id"
         else:
             if not candidates:
-                raise ValueError("Beefy returned no active Polygon vault with positive TVL and a vault contract")
+                evidence={"chain_key":"polygon","chain_id":137,"selection":"no_active_candidate",
+                    "eligible_candidate_count":0,"reason":"Beefy API currently exposes no active Polygon vault with positive TVL and a vault contract",
+                    "selection_is_not_profitability_claim":True,"source":base+"/vaults, /apy, /tvl",
+                    "selected_at":datetime.now(timezone.utc).isoformat()}
+                store.artifact(run_id,"fork_target_selection","polygon-beefy-fork-target.json",json.dumps(evidence,sort_keys=True))
+                return {"ok":True,"kind":"none","reason":evidence["reason"],"eligible_candidate_count":0,
+                        "selection":"no_active_candidate"}
             selected=max(candidates,key=lambda x:(x["tvl_usd"],x.get("apy") or 0))
             selection="highest_reported_tvl_active_polygon_vault"
         evidence={"chain_key":"polygon","chain_id":137,"selection":selection,"selected":selected,
