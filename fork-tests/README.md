@@ -17,9 +17,9 @@ The Render service runs four independent research clocks and writes append-only,
 - `MAINNET_RPC_URL`: Ethereum RPC (chain ID 1), used by the Ethereum fork suite.
 - `BEEFY_RPC_URL_POLYGON`: optional dedicated Polygon Beefy RPC; otherwise `POLYGON_RPC_URL` is used.
 - `BEEFY_RPC_URL_ETHEREUM`: optional dedicated Ethereum Beefy RPC; otherwise legacy `BEEFY_RPC_URL` or `MAINNET_RPC_URL` is used.
-- `BEEFY_STRATEGY_POLYGON`: Polygon Beefy strategy address. This is intentionally separate from the Ethereum strategy address; the worker will skip Polygon fork simulation until a Polygon strategy is configured.
+- `BEEFY_STRATEGY_POLYGON`: optional explicit Polygon strategy override. Without it, the worker selects an active Polygon Beefy vault by highest reported TVL and resolves the vault's `strategy()` on the fork. Set optional `BEEFY_VAULT_ID_POLYGON` to pin a particular vault. This selection is a verification target, not a profitability ranking.
 - `BEEFY_STRATEGY_ETHEREUM`: optional Ethereum strategy override; legacy `BEEFY_STRATEGY` remains supported for Ethereum only.
-- The worker never reuses an Ethereum strategy address on Polygon.
+- The worker never reuses an Ethereum strategy address on Polygon. It stores the selected vault, selection rule, TVL/APY snapshot, and resolved strategy as evidence.
 - Beefy catalogue collection preserves all supported chains. The selected network controls the fork test and its economics.
 - Liquity V2 verification remains Ethereum-specific and is explicitly skipped while Polygon is active.
 
