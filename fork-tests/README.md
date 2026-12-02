@@ -35,7 +35,7 @@ The dashboard's 20-second refresh is a separate display clock, not a research sc
 ## Economic valuation
 
 - Ethereum: historical WETH pricing from DefiLlama cross-checked against Chainlink ETH/USD at the fork block.
-- Polygon: historical POL pricing from DefiLlama's `coingecko:polygon-ecosystem-token` asset ID. The Beefy reward is treated as wrapped native (WPOL) at a 1:1 peg to POL; this is explicitly recorded as a single-source assumption, not presented as a cross-check.
+- Polygon: historical POL pricing from DefiLlama's `coingecko:polygon-ecosystem-token` asset ID is cross-checked against the actual strategy `native()` reward-token contract price when available. Only the known WMATIC contract may fall back to an explicitly recorded 1:1 wrapped-native assumption.
 - All estimates exclude transaction intrinsic gas and outer execution overhead until measured. A net estimate is an upper bound, not realized PnL.
 
 ## Data collection
