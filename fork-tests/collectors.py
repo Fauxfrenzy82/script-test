@@ -154,11 +154,13 @@ def collect_defillama_protocols(store,run_id):
         return {"ok":False,"error":type(exc).__name__+": "+str(exc)[:300]}
 
 
-def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_wei,gas_price_wei=None,gas_used=None,chain_key="ethereum",reward_token_address=None):
+def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_wei,gas_price_wei=None,gas_used=None,chain_key="ethereum",reward_token_address=None,reward_token_decimals=None):
     """Value a Beefy wrapped-native reward and native gas at the exact fork block."""
     try:
         if chain_key not in CHAIN_IDS:
             raise ValueError(f"Unsupported Beefy economics chain: {chain_key}")
+        if reward_token_decimals is None or not 0 <= int(reward_token_decimals) <= 36:
+            raise ValueError("verified reward-token decimals are required for economic valuation")
         if not rpc_url or fork_block is None or reward_wei is None or gas_cost_wei is None:
             raise ValueError("missing RPC URL, fork block, reward amount, or gas estimate")
         block=rpc(rpc_url,"eth_getBlockByNumber",[hex(int(fork_block)),False])
@@ -261,7 +263,7 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
                 "price_usd":native_price,"source_timestamp":datetime.fromtimestamp(price_ts,timezone.utc) if price_ts else None,
                 "block_number":int(fork_block),"confidence":native_coin.get("confidence"),"payload":price_payload})
 
-        reward_native=Decimal(int(reward_wei))/Decimal(10**18)
+        reward_native=Decimal(int(reward_wei))/Decimal(10**int(reward_token_decimals))
         gas_native=Decimal(int(gas_cost_wei))/Decimal(10**18)
         gross_usd=reward_native*reward_price
         gas_usd=gas_native*native_price
@@ -273,7 +275,7 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
           "capital_committed_usd":None,"duration_seconds":None,"annualized_return":None,"evidence_grade":grade,
           "source_observation_ids":[reward_price_id,native_price_id],"assumptions":{
             "chain_key":chain_key,"chain_id":CHAIN_IDS[chain_key],"fork_block":int(fork_block),
-            "fork_block_timestamp":block_ts,"gross_reward_token":reward_symbol,"gross_reward_wei":str(reward_wei),
+            "fork_block_timestamp":block_ts,"gross_reward_token":reward_symbol,"gross_reward_wei":str(reward_wei),"reward_token_decimals":int(reward_token_decimals),
             "gas_token":native_symbol,"internal_gas_cost_wei":str(gas_cost_wei),
             "simulated_gas_price_wei":str(gas_price_wei) if gas_price_wei is not None else None,
             "internal_gas_used":gas_used,"reward_usd_price":str(reward_price),"native_usd_price":str(native_price),
