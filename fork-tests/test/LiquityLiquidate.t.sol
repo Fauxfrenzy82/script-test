@@ -144,6 +144,11 @@ contract LiquityV2LiquidateForkTest is Test {
             )
         );
 
+        if (n <= 1) {
+            _log("branch has only one trove; Liquity forbids liquidating the final trove in an active branch; skipping");
+            return;
+        }
+
         (uint256[] memory ids, uint256 price, uint256 drop) = _findLiquidatable(tm, mcr, basePrice, n);
         if (ids.length == 0) {
             _log("no liquidatable troves found within scan window / drop range; skipping branch");
@@ -228,7 +233,9 @@ contract LiquityV2LiquidateForkTest is Test {
         require(step > 0, "DROP_STEP_BPS must be positive");
         drop = vm.envOr("START_DROP_BPS", uint256(0));
 
+        uint256 maxLiquidations = n - 1; // Liquity will revert if a liquidation closes the final trove in an active branch.
         uint256[] memory ids = new uint256[](scan);
+        uint256[] memory ratios = new uint256[](scan);
         for (; drop <= maxDrop; drop += step) {
             price = basePrice * (10_000 - drop) / 10_000;
             uint256 count;
@@ -236,11 +243,26 @@ contract LiquityV2LiquidateForkTest is Test {
                 uint256 id = tm.getTroveFromTroveIdsArray(j);
                 uint8 st = tm.getTroveStatus(id);
                 if (st != 1 && st != 4) continue; // active or zombie only
-                if (tm.getCurrentICR(id, price) < mcr) ids[count++] = id;
+                uint256 icr = tm.getCurrentICR(id, price);
+                if (icr < mcr) {
+                    ids[count] = id;
+                    ratios[count] = icr;
+                    count++;
+                }
             }
             if (count > 0) {
-                out = new uint256[](count);
-                for (uint256 k = 0; k < count; k++) out[k] = ids[k];
+                uint256 take = count < maxLiquidations ? count : maxLiquidations;
+                out = new uint256[](take);
+                // Prefer the most undercollateralized candidates when the scan finds more than can be closed.
+                for (uint256 k = 0; k < take; k++) {
+                    uint256 minIndex = k;
+                    for (uint256 j = k + 1; j < count; j++) {
+                        if (ratios[j] < ratios[minIndex]) minIndex = j;
+                    }
+                    (ids[k], ids[minIndex]) = (ids[minIndex], ids[k]);
+                    (ratios[k], ratios[minIndex]) = (ratios[minIndex], ratios[k]);
+                    out[k] = ids[k];
+                }
                 return (out, price, drop);
             }
             if (step == 0) break;
