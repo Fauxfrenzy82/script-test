@@ -173,7 +173,7 @@ SCHEDULE = {
     "rpc": _interval("RPC_INTERVAL_SECONDS", 120),
     "discovery": _interval("DISCOVERY_INTERVAL_SECONDS", 600),
     "economics": _interval("ECONOMICS_INTERVAL_SECONDS", 900),
-    "deep_verification": _interval("DEEP_VERIFICATION_INTERVAL_SECONDS", 21600),
+    "deep_verification": _interval("DEEP_VERIFICATION_INTERVAL_SECONDS", 1200),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["next_interval_seconds"] = min(SCHEDULE.values())
