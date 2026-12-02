@@ -15,6 +15,7 @@ STATE={"status":"starting","started_at":None,"finished_at":None,"last_run_id":No
        "last_error":None,"db":"unknown","active_chain":os.getenv("ACTIVE_CHAIN","polygon").lower(),"next_interval_seconds":int(os.getenv("RUN_INTERVAL_SECONDS","21600"))}
 LOCK=threading.Lock()
 RUN_LOCK=threading.Lock()
+NETWORK_SWITCH_LOCK=threading.Lock()
 STORE=None
 
 def utc(): return datetime.now(timezone.utc).isoformat()
@@ -404,10 +405,11 @@ class Handler(BaseHTTPRequestHandler):
                 network=str(body.get("chain","")).lower()
                 if network not in ("polygon","ethereum"):
                     self.respond(400,json.dumps({"error":"unsupported_chain","supported":["polygon","ethereum"]})); return
-                STORE.set_setting("active_chain",network)
-                with LOCK:
-                    STATE["active_chain"]=network
-                    STATE["network_changed_at"]=utc()
+                with NETWORK_SWITCH_LOCK:
+                    STORE.set_setting("active_chain",network)
+                    with LOCK:
+                        STATE["active_chain"]=network
+                        STATE["network_changed_at"]=utc()
                 log(f"[network] active chain switched to {network}; in-flight runs retain their captured network")
                 self.respond(200,json.dumps({"ok":True,"active_chain":network,"chain_id":137 if network=="polygon" else 1}))
             except Exception as exc:
