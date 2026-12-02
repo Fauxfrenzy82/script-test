@@ -154,7 +154,7 @@ def collect_defillama_protocols(store,run_id):
         return {"ok":False,"error":type(exc).__name__+": "+str(exc)[:300]}
 
 
-def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_wei,gas_price_wei=None,gas_used=None,chain_key="ethereum"):
+def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_wei,gas_price_wei=None,gas_used=None,chain_key="ethereum",reward_token_address=None):
     """Value a Beefy wrapped-native reward and native gas at the exact fork block."""
     try:
         if chain_key not in CHAIN_IDS:
@@ -210,35 +210,54 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
         else:
             # Polygon's native gas asset is POL. Beefy strategies expose their wrapped-native
             # fee token; the wrapped/native peg is treated as 1:1 and stated explicitly.
-            price_url=f"https://coins.llama.fi/prices/historical/{block_ts}/{POLYGON_NATIVE_PRICE_ID}?searchWidth=4h"
+            if not reward_token_address:
+                raise ValueError("Beefy strategy did not expose native() reward-token address; refusing to assume a wrapped-native peg")
+            reward_coin_id="polygon:"+reward_token_address.lower()
+            price_url=f"https://coins.llama.fi/prices/historical/{block_ts}/{POLYGON_NATIVE_PRICE_ID},{reward_coin_id}?searchWidth=4h"
             price_data=http_json(price_url,timeout=25)
-            coin=(price_data.get("coins") or {}).get(POLYGON_NATIVE_PRICE_ID)
-            if not coin or not isinstance(coin.get("price"),(int,float)) or coin["price"]<=0:
+            coins=price_data.get("coins") or {}
+            native_coin=coins.get(POLYGON_NATIVE_PRICE_ID)
+            if not native_coin or not isinstance(native_coin.get("price"),(int,float)) or native_coin["price"]<=0:
                 raise ValueError("DefiLlama has no valid historical POL price for the Polygon fork block")
-            price_ts=int(coin.get("timestamp") or 0)
-            native_price=Decimal(str(coin["price"]))
-            reward_price=native_price
-            reward_source_ts=native_source_ts=price_ts
-            reward_asset_key="polygon:wrapped-native"
+            price_ts=int(native_coin.get("timestamp") or 0)
+            native_price=Decimal(str(native_coin["price"]))
+            reward_coin=coins.get(reward_coin_id)
+            native_source_ts=price_ts
             native_asset_key="polygon:POL"
-            reward_token_address=None
+            reward_asset_key=reward_coin_id
             native_token_address=POLYGON_NATIVE_TOKEN
-            reward_symbol="WPOL"
+            reward_symbol=(reward_coin or {}).get("symbol") or "Beefy native reward"
             native_symbol="POL"
-            spread_bps=Decimal(0)
-            reward_age=native_age=abs(block_ts-price_ts) if price_ts else 10**9
-            fresh=reward_age<=3600
-            grade="partial_single_source_wrapped_native_assumption" if fresh else "stale_price_evidence"
-            price_payload={"price_record":coin,"price_id":POLYGON_NATIVE_PRICE_ID,
-                           "wrapped_native_assumption":"1 WPOL = 1 POL; verify strategy native() token"}
+            if reward_coin and isinstance(reward_coin.get("price"),(int,float)) and reward_coin["price"]>0:
+                reward_price=Decimal(str(reward_coin["price"]))
+                reward_source_ts=int(reward_coin.get("timestamp") or 0)
+                spread_bps=(abs(reward_price-native_price)/((reward_price+native_price)/2))*Decimal(10000)
+                reward_age=abs(block_ts-reward_source_ts) if reward_source_ts else 10**9
+                native_age=abs(block_ts-price_ts) if price_ts else 10**9
+                fresh=reward_age<=3600 and native_age<=3600
+                grade="partial_upper_bound_crosschecked" if fresh and spread_bps<=100 else (
+                    "price_disagreement" if spread_bps>100 else "stale_price_evidence")
+                price_payload={"reward_price_record":reward_coin,"native_price_record":native_coin,
+                               "reward_coin_id":reward_coin_id,"native_price_id":POLYGON_NATIVE_PRICE_ID}
+            elif reward_token_address.lower()=="0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270":
+                reward_price=native_price
+                reward_source_ts=price_ts
+                spread_bps=Decimal(0)
+                reward_age=native_age=abs(block_ts-price_ts) if price_ts else 10**9
+                fresh=reward_age<=3600
+                grade="partial_single_source_wrapped_native_assumption" if fresh else "stale_price_evidence"
+                price_payload={"native_price_record":native_coin,"native_price_id":POLYGON_NATIVE_PRICE_ID,
+                               "wrapped_native_assumption":"known WMATIC contract treated as 1:1 with Polygon native POL"}
+            else:
+                raise ValueError("DefiLlama has no historical price for the strategy native() reward token")
             reward_price_id=store.price_observation(run_id,{"asset_key":reward_asset_key,"chain_key":chain_key,
-                "token_address":reward_token_address,"symbol":reward_symbol,"source":"defillama-coingecko-historical",
-                "price_usd":reward_price,"source_timestamp":datetime.fromtimestamp(price_ts,timezone.utc) if price_ts else None,
-                "block_number":int(fork_block),"confidence":coin.get("confidence"),"payload":price_payload})
+                "token_address":reward_token_address,"symbol":reward_symbol,"source":"defillama-historical-token-price",
+                "price_usd":reward_price,"source_timestamp":datetime.fromtimestamp(reward_source_ts,timezone.utc) if reward_source_ts else None,
+                "block_number":int(fork_block),"confidence":(reward_coin or native_coin).get("confidence"),"payload":price_payload})
             native_price_id=store.price_observation(run_id,{"asset_key":native_asset_key,"chain_key":chain_key,
                 "token_address":native_token_address,"symbol":native_symbol,"source":"defillama-coingecko-historical",
                 "price_usd":native_price,"source_timestamp":datetime.fromtimestamp(price_ts,timezone.utc) if price_ts else None,
-                "block_number":int(fork_block),"confidence":coin.get("confidence"),"payload":price_payload})
+                "block_number":int(fork_block),"confidence":native_coin.get("confidence"),"payload":price_payload})
 
         reward_native=Decimal(int(reward_wei))/Decimal(10**18)
         gas_native=Decimal(int(gas_cost_wei))/Decimal(10**18)
@@ -260,7 +279,7 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
             "price_spread_bps":str(spread_bps),"gas_scope":"internal-call gas estimate only; excludes transaction intrinsic gas and outer execution overhead",
             "calculated_net_before_overhead_usd":str(net_usd),
             "net_profit_interpretation":"upper-bound estimate before unmeasured transaction overhead and other costs",
-            "wrapped_native_assumption":"1 WPOL = 1 POL" if chain_key=="polygon" else "1 WETH = 1 ETH",
+            "wrapped_native_assumption":"1 WPOL = 1 POL only when the known WMATIC contract fallback is used" if chain_key=="polygon" else "1 WETH = 1 ETH",
             "no_swap":"harvest reward is paid directly; no swap slippage applied",
             "no_annualization":"single-run observation only"}})
         return {"ok":True,"estimate_id":estimate_id,"chain_key":chain_key,
