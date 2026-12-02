@@ -1,0 +1,63 @@
+# Research system specification
+
+## Objective
+Build a reproducible, evidence-first DeFi capital intelligence system. It discovers candidate protocols and products, measures chain and execution conditions, simulates strategy actions on isolated forks, and eventually estimates net expected return. It must be allowed to recommend NO ACTION when evidence is weak or economics are negative.
+
+## Research principles
+1. Separate observed, derived, assumed, and unavailable values. Never silently convert missing data to zero.
+2. Preserve raw evidence with retrieval timestamps, source names, hashes, chain IDs, block numbers, and contract addresses wherever available.
+3. Keep observations append-only. Corrections create new observations; they do not overwrite historical evidence.
+4. Make each research run reproducible using a run UUID, source/config fingerprint, source payload hashes, commit SHA, fork block, and test output artifact.
+5. A passing fork test proves only that the simulated call passed under that fork state and test setup. It does not prove a live opportunity or profitability.
+6. Protocol TVL is not pool depth, executable liquidity, exit capacity, or a guarantee that a trade can be routed.
+7. Never annualize one observation. Estimate persistence and frequency from repeated, time-separated observations and out-of-sample checks.
+8. Never send transactions. Fork tests execute against isolated local state only. No private keys are needed.
+
+## Current implementation in this release
+- Neon schema and append-only tables for research runs, RPC observations, protocol observations, simulation results, raw artifacts, and future economic estimates.
+- Read-only JSON-RPC probes for configured Ethereum, Arbitrum, Base, Optimism, and Polygon endpoints; the Beefy endpoint is independently measured if it is not a duplicate.
+- RPC observations include chain ID verification, latest block number/hash/time, gas price, base fee, client version, latency, endpoint hostname, and sanitized errors.
+- Beefy public API snapshots: vault metadata, APY and TVL are joined by vault ID; chain-specific records are stored with source payload and hashes.
+- DefiLlama protocol directory snapshot across five target chains. This is broad protocol/TVL context, not pool-level liquidity or opportunity proof.
+- Beefy harvest and Liquity V2 liquidation Foundry fork tests, with full Forge output persisted to Neon.
+- HTTP health/status/log endpoints and an authenticated manual /run endpoint when CONTROL_TOKEN is configured. Scheduled research cycles default to six hours while the service remains running.
+
+## Evidence model
+- research_runs: run identity, time bounds, code SHA, public config fingerprint, outcome.
+- rpc_observations: per-endpoint, per-run chain and execution environment measurements.
+- protocol_observations: time-stamped product/protocol catalog records; source payloads are preserved as JSONB and content hashes.
+- simulation_results: suite outcome, fork block, gas measurements, revert evidence and structured metrics.
+- raw_artifacts: immutable Forge traces, source manifests, run summaries and collector errors with SHA-256 and byte length.
+- economic_estimates: reserved for explicit gross revenue, gas, slippage, fees, other costs, capital, duration, net profit, and assumptions. It is not populated with invented or incomplete numbers.
+
+## Economic definitions
+Net profit (USD) = realized/estimated gross revenue − gas cost − slippage − protocol fees − other execution costs.
+Capital efficiency = net profit / (capital committed × elapsed time).
+All components require units, token decimals, price source, observation time, and uncertainty. For simulated gas, the current Beefy test reports an internal-call gas estimate multiplied by a measured/configured gas price; this excludes transaction intrinsic and outer execution overhead and is not a final transaction cost.
+Reward amounts are token base units until token decimals and a price source are verified. A native/wrapped-token delta must not be treated as USD without a price.
+A scenario liquidation under a simulated collateral-price shock is a stress test, not evidence that a liquidation is currently executable.
+
+## Next research stages
+### Stage 2 — market and opportunity discovery
+Add source adapters for lending markets, liquidations, permissionless harvests, gauges, vaults, incentive campaigns, DEX pools, and intent/auction venues. Each adapter must declare source authority, refresh cadence, chain coverage, data grain, rate limits, and failure behavior. Capture contract/function identifiers and historical snapshots.
+
+### Stage 3 — liquidity and execution intelligence
+Collect pool reserves/ticks, token decimals, quote routes, price impact, depth at multiple trade sizes, withdrawal/exit feasibility, gas and calldata estimates. Cross-check independent price/TVL sources. Record the exact block for all on-chain reads.
+
+### Stage 4 — competition and opportunity persistence
+Measure competing transaction frequency, unique actors, first-seen/first-executed timing, harvest cadence, opportunity lifetime, and capital crowding. Distinguish low competition from no demand or inadequate liquidity.
+
+### Stage 5 — risk and contract intelligence
+Record verification/source status, proxy and implementation addresses, upgrade authority, pause/guardian controls, oracle dependencies, audit evidence, exploit history, depeg and withdrawal risks. Treat unknown as unknown.
+
+### Stage 6 — calibrated economics and allocation
+Simulate representative capital sizes and multiple routes. Include gas, intrinsic overhead, priority fees, slippage, protocol fees, failed execution probability, opportunity decay, and capital lockup. Estimate distributions and confidence intervals from repeated observations; validate on later time windows. Rank by risk-adjusted net return per unit capital/time, not advertised APY.
+
+## Acceptance gates
+- Database migration is idempotent and the service health check verifies database connectivity.
+- Every completed cycle has a run row, source observations, and a run-summary artifact; failures are retained with error evidence.
+- RPC chain IDs are checked against the intended network; endpoint secrets are never stored in logs or labels.
+- Fork tests are isolated and never broadcast.
+- Every numeric economic claim has a source, unit, timestamp/block, and assumptions.
+- No opportunity is labelled profitable until all major costs and exit constraints are measured.
+- Failed, empty, reverted, stale, and unavailable results remain queryable.

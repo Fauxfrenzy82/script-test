@@ -1,0 +1,25 @@
+name: render-keepalive
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: render-keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Keep the free Render web service active
+        env:
+          RENDER_HEALTH_URL: https://beefy-ethereum-fork-test.onrender.com/health
+        run: |
+          echo "Pinging Render health endpoint"
+          curl --fail --silent --show-error --location \
+            --retry 3 --retry-all-errors --retry-delay 10 --max-time 90 \
+            "$RENDER_HEALTH_URL"
+          echo

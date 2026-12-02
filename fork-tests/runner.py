@@ -1,107 +1,189 @@
 #!/usr/bin/env python3
-"""Run the Beefy Foundry fork test once, then expose status and logs over HTTP."""
-import json
-import os
-import subprocess
-import sys
-import threading
+"""Research orchestrator: immutable Neon evidence + read-only RPC/catalog scans + local fork simulations."""
+from __future__ import annotations
+import json, os, re, subprocess, threading, time, uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from research_store import ResearchStore
+from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols
 
-ROOT = Path(__file__).resolve().parent
-LOG_DIR = ROOT / "logs"
-LOG_DIR.mkdir(exist_ok=True)
-OUTPUT_LOG = LOG_DIR / "forge-output.log"
-HARVEST_LOG = LOG_DIR / "beefy-harvest.log"
-STATE = {"status": "starting", "started_at": None, "finished_at": None, "exit_code": None}
-STATE_LOCK = threading.Lock()
+ROOT=Path(__file__).resolve().parent
+LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
+OUTPUT_LOG=LOG_DIR/"research-runner.log"
+STATE={"status":"starting","started_at":None,"finished_at":None,"last_run_id":None,
+       "last_error":None,"db":"unknown","next_interval_seconds":int(os.getenv("RUN_INTERVAL_SECONDS","21600"))}
+LOCK=threading.Lock()
+RUN_LOCK=threading.Lock()
+STORE=None
 
-def set_state(**values):
-    with STATE_LOCK:
-        STATE.update(values)
+def utc(): return datetime.now(timezone.utc).isoformat()
+def log(message):
+    line=f"{utc()} {message}"
+    print(line,flush=True)
+    with OUTPUT_LOG.open("a",encoding="utf-8") as f:
+        f.write(line+"\n")
+    if OUTPUT_LOG.exists() and OUTPUT_LOG.stat().st_size>8_000_000:
+        old=OUTPUT_LOG.read_text(errors="replace")[-2_000_000:]
+        OUTPUT_LOG.write_text(old,encoding="utf-8")
 
-def run_test():
-    set_state(status="running", started_at=datetime.now(timezone.utc).isoformat())
-    required = ["BEEFY_RPC_URL", "BEEFY_STRATEGY"]
-    missing = [key for key in required if not os.getenv(key)]
-    if missing:
-        message = "Missing required environment variables: " + ", ".join(missing)
-        OUTPUT_LOG.write_text(message + "\n", encoding="utf-8")
-        print(message, flush=True)
-        set_state(status="failed", exit_code=2,
-                  finished_at=datetime.now(timezone.utc).isoformat())
-        return
+def redact(text):
+    value=str(text)
+    for key,secret in os.environ.items():
+        if secret and re.search(r"(URL|DATABASE|KEY|TOKEN|SECRET|PASSWORD)",key,re.I): value=value.replace(secret,"[REDACTED]")
+    return value
 
-    env = os.environ.copy()
-    env.setdefault("FOUNDRY_PROFILE", "ci")
-    cmd = ["forge", "test", "--match-path", "test/BeefyHarvest.t.sol", "-vvvv"]
-    print("[test] Starting fork test: " + " ".join(cmd), flush=True)
-    print("[test] RPC configured; strategy=" + os.environ["BEEFY_STRATEGY"], flush=True)
-    exit_code = 3
+def safe_error(exc):
+    msg=str(exc)
+    for key in ("DATABASE_URL","MAINNET_RPC_URL","BEEFY_RPC_URL","ARBITRUM_RPC_URL","BASE_RPC_URL","OPTIMISM_RPC_URL","POLYGON_RPC_URL"):
+        value=os.getenv(key)
+        if value: msg=msg.replace(value,"[REDACTED]")
+    return (type(exc).__name__+": "+msg)[:1500]
+
+def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_price=None):
+    rpc=os.getenv(rpc_env)
+    if not rpc:
+        log(f"[suite:{suite}] skipped: {rpc_env} not configured")
+        return {"suite":suite,"outcome":"skipped","reason":f"{rpc_env} not configured"}
+    if target_env and not os.getenv(target_env):
+        log(f"[suite:{suite}] skipped: {target_env} not configured")
+        return {"suite":suite,"outcome":"skipped","reason":f"{target_env} not configured"}
+    cmd=["forge","test","--match-path",test_path,"-vvvv"]
+    env=os.environ.copy(); env.setdefault("FOUNDRY_PROFILE","ci")
+    if not env.get("SIM_GAS_PRICE_WEI") and measured_gas_price: env["SIM_GAS_PRICE_WEI"]=str(measured_gas_price)
+    log(f"[suite:{suite}] start path={test_path}")
+    started=time.monotonic()
     try:
-        with OUTPUT_LOG.open("w", encoding="utf-8", buffering=1) as out:
-            out.write("$ " + " ".join(cmd) + "\n")
-            out.flush()
-            proc = subprocess.Popen(
-                cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT, text=True, bufsize=1
-            )
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                out.write(line)
-                out.flush()
-                print("[forge] " + line, end="", flush=True)
-            exit_code = proc.wait()
+        proc=subprocess.run(cmd,cwd=ROOT,env=env,text=True,stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,timeout=int(os.getenv("FORGE_TIMEOUT_SECONDS","1800")))
+        output=redact(proc.stdout or "")
+        artifact_id=STORE.artifact(run_id,"forge_trace",suite+"-forge-output.log",output[-2_000_000:])
+        (LOG_DIR/(suite+"-forge-output.log")).write_text(output,encoding="utf-8",errors="replace")
+        outcome="passed" if proc.returncode==0 else "failed"
+        block_match=re.search(r"fork chainid=(\d+) block=(\d+)",output)
+        if not block_match: block_match=re.search(r"fork block=(\d+)",output)
+        chain_id=int(block_match.group(1)) if block_match and len(block_match.groups())>1 else (1 if suite=="liquity" else None)
+        fork_block=int(block_match.group(2)) if block_match and len(block_match.groups())>1 else (int(block_match.group(1)) if block_match else None)
+        gas_match=re.search(r"(?:harvest ok|batchLiquidateTroves ok), gas~(\d+)",output)
+        reward_match=re.search(r"(?:fee-token|harvester native) delta=(\d+)",output)
+        gas_price_match=re.search(r"simulated gas price wei=(\d+)",output)
+        cost_match=re.search(r"estimated internal gas cost wei=(\d+)",output)
+        STORE.simulation(run_id,{
+          "suite":suite,"chain_key":"ethereum" if suite=="liquity" else "beefy","chain_id":chain_id,
+          "fork_block":fork_block,"target_address":os.getenv(target_env) if target_env else None,
+          "test_name":test_path,"outcome":outcome,"gas_used":int(gas_match.group(1)) if gas_match else None,
+          "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
+          "estimated_gas_cost_native":(int(cost_match.group(1))/1e18) if cost_match else None,
+          "native_reward_delta_wei":reward_match.group(1) if reward_match else None,
+          "metrics":{"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),
+                     "forge_test_summary":re.findall(r"(?:Suite result:|Ran \d+ test suite)",output)[-5:],
+                     "simulated_price_drop_bps":int(re.search(r"simulated drop bps=(\d+)",output).group(1)) if re.search(r"simulated drop bps=(\d+)",output) else None,
+                     "liquidatable_troves":int(re.search(r"liquidatable=(\d+)",output).group(1)) if re.search(r"liquidatable=(\d+)",output) else None,
+                     "call_reward_preview_base_units":re.search(r"callReward\(\) preview=(\d+)",output).group(1) if re.search(r"callReward\(\) preview=(\d+)",output) else None,
+                     "trace_artifact_id":artifact_id}
+        })
+        log(f"[suite:{suite}] {outcome} exit={proc.returncode} duration={time.monotonic()-started:.2f}s artifact={artifact_id}")
+        if proc.returncode: log(f"[suite:{suite}] tail={output[-1800:]}")
+        return {"suite":suite,"outcome":outcome,"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),"artifact_id":artifact_id}
     except Exception as exc:
-        message = "Runner exception: " + repr(exc)
-        with OUTPUT_LOG.open("a", encoding="utf-8") as out:
-            out.write("\n" + message + "\n")
-        print("[test] " + message, flush=True)
+        err=safe_error(exc); STORE.artifact(run_id,"suite_error",suite+"-error.txt",err)
+        STORE.simulation(run_id,{"suite":suite,"test_name":test_path,"outcome":"error","metrics":{"error":err}})
+        log(f"[suite:{suite}] ERROR {err}")
+        return {"suite":suite,"outcome":"error","error":err}
 
-    finished = datetime.now(timezone.utc).isoformat()
-    status = "passed" if exit_code == 0 else "failed"
-    set_state(status=status, exit_code=exit_code, finished_at=finished)
-    print(f"[test] Finished status={status} exit_code={exit_code}", flush=True)
+def research_cycle():
+    if not RUN_LOCK.acquire(blocking=False):
+        return {"started":False,"reason":"cycle already running"}
+    run_id=str(uuid.uuid4())
+    with LOCK:
+        STATE.update({"status":"running","started_at":utc(),"last_run_id":run_id,"last_error":None})
+    errors=[]; results=[]
+    try:
+        STORE.migrate()
+        STORE.start_run(run_id,dict(os.environ),os.getenv("RENDER_GIT_COMMIT"))
+        log(f"[run:{run_id}] started")
+        rpc_rows=collect_rpc(STORE,run_id)
+        log(f"[run:{run_id}] rpc endpoints checked={len(rpc_rows)} successful={sum(1 for r in rpc_rows if r.get('success'))}")
+        for r in rpc_rows:
+            if not r.get("success"): errors.append(f"rpc:{r.get('chain_key')}:{r.get('error_message','failed')}")
+        beefy=collect_beefy_catalog(STORE,run_id)
+        log(f"[run:{run_id}] Beefy catalog={json.dumps(beefy,sort_keys=True)}")
+        if not beefy.get("ok"): errors.append("beefy_catalog:"+beefy.get("error","failed"))
+        defi=collect_defillama_protocols(STORE,run_id)
+        log(f"[run:{run_id}] DefiLlama catalog={json.dumps(defi,sort_keys=True)}")
+        if not defi.get("ok"): errors.append("defillama_catalog:"+defi.get("error","failed"))
+        gas_row=next((r for r in rpc_rows if r.get("chain_key")=="beefy" and r.get("gas_price_wei")),None)
+        if not gas_row: gas_row=next((r for r in rpc_rows if r.get("chain_key")=="ethereum" and r.get("gas_price_wei")),None)
+        measured_gas=gas_row.get("gas_price_wei") if gas_row else None
+        results.append(run_forge(run_id,"beefy","test/BeefyHarvest.t.sol","BEEFY_RPC_URL","BEEFY_STRATEGY",measured_gas))
+        results.append(run_forge(run_id,"liquity","test/LiquityLiquidate.t.sol","MAINNET_RPC_URL"))
+        failed=[r for r in results if r["outcome"] in ("failed","error")]
+        skipped=[r for r in results if r["outcome"]=="skipped"]
+        status="completed_with_errors" if errors or failed else ("completed_partial" if skipped else "completed")
+        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"suites":results,"errors":errors}
+        STORE.artifact(run_id,"run_summary","run-summary.json",json.dumps(summary,sort_keys=True,default=str))
+        STORE.finish_run(run_id,status,"; ".join(errors+[r.get("error","") for r in failed if r.get("error")]))
+        with LOCK: STATE.update({"status":status,"finished_at":utc(),"db":"connected","last_error":None if not errors else "; ".join(errors)[:1200]})
+        log(f"[run:{run_id}] finished {json.dumps(summary,sort_keys=True,default=str)}")
+        return summary
+    except Exception as exc:
+        err=safe_error(exc)
+        log(f"[run:{run_id}] FATAL {err}")
+        try:
+            if STORE: STORE.artifact(run_id,"orchestrator_error","orchestrator-error.txt",err)
+            STORE.finish_run(run_id,"failed",err)
+        except Exception: pass
+        with LOCK: STATE.update({"status":"failed","finished_at":utc(),"last_error":err})
+        return {"run_id":run_id,"status":"failed","error":err}
+    finally:
+        RUN_LOCK.release()
+
+def scheduler():
+    while True:
+        try: research_cycle()
+        except Exception as exc: log("[scheduler] "+safe_error(exc))
+        time.sleep(max(900,int(os.getenv("RUN_INTERVAL_SECONDS","21600"))))
 
 class Handler(BaseHTTPRequestHandler):
-    def _handle(self, head_only=False):
-        if self.path in ("/health", "/"):
-            body = json.dumps({"ok": True, "service": "beefy-fork-test", "test": STATE["status"]})
-            self.respond(200, body, "application/json", head_only)
-        elif self.path == "/status":
-            self.respond(200, json.dumps(STATE), "application/json", head_only)
-        elif self.path == "/logs":
-            chunks = []
-            for path in (OUTPUT_LOG, HARVEST_LOG):
-                if path.exists():
-                    chunks.append("===== " + path.name + " =====\n" + path.read_text(errors="replace"))
-            self.respond(200, "\n".join(chunks) or "No logs yet.\n",
-                         "text/plain; charset=utf-8", head_only)
-        else:
-            self.respond(404, "Not found. Available endpoints: /health, /status, /logs\n",
-                         "text/plain; charset=utf-8", head_only)
-
+    def respond(self,status,body,ctype="application/json"):
+        data=body.encode()
+        self.send_response(status); self.send_header("Content-Type",ctype)
+        self.send_header("Content-Length",str(len(data))); self.end_headers()
+        self.wfile.write(data)
     def do_GET(self):
-        self._handle(False)
+        if self.path in ("/","/health"):
+            try:
+                with STORE.connect() as conn: conn.execute("SELECT 1")
+                db="connected"
+            except Exception as exc: db="error: "+safe_error(exc)
+            with LOCK:
+                STATE["db"]="connected" if db=="connected" else "error"
+                payload={"ok":db=="connected","service":"script-test-research","status":STATE["status"],"db":STATE["db"]}
+            self.respond(200 if payload["ok"] else 503,json.dumps(payload))
+        elif self.path=="/status":
+            with LOCK: self.respond(200,json.dumps(STATE,default=str))
+        elif self.path=="/logs":
+            content=OUTPUT_LOG.read_text(errors="replace")[-100000:] if OUTPUT_LOG.exists() else "No logs yet."
+            self.respond(200,content,"text/plain; charset=utf-8")
+        else: self.respond(404,json.dumps({"error":"not_found"}))
+    def do_POST(self):
+        if self.path!="/run": self.respond(404,json.dumps({"error":"not_found"})); return
+        token=os.getenv("CONTROL_TOKEN")
+        if not token or self.headers.get("Authorization")!="Bearer "+token:
+            self.respond(401,json.dumps({"error":"unauthorized"})); return
+        threading.Thread(target=research_cycle,daemon=True,name="manual-research-cycle").start()
+        self.respond(202,json.dumps({"accepted":True,"message":"research cycle queued"}))
+    def log_message(self,fmt,*args): log("[http] "+fmt%args)
 
-    def do_HEAD(self):
-        self._handle(True)
-
-    def respond(self, code, body, content_type, head_only=False):
-        data = body.encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        if not head_only:
-            self.wfile.write(data)
-
-    def log_message(self, fmt, *args):
-        print("[http] " + fmt % args, flush=True)
-
-if __name__ == "__main__":
-    threading.Thread(target=run_test, daemon=True, name="beefy-fork-test").start()
-    port = int(os.getenv("PORT", "10000"))
-    print(f"HTTP service listening on 0.0.0.0:{port}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+if __name__=="__main__":
+    STORE=ResearchStore()
+    try:
+        STORE.migrate()
+        with LOCK: STATE["db"]="connected"
+    except Exception as exc:
+        with LOCK: STATE.update({"db":"error","last_error":safe_error(exc)})
+        log("[startup] database unavailable: "+safe_error(exc))
+    threading.Thread(target=scheduler,daemon=True,name="research-scheduler").start()
+    port=int(os.getenv("PORT","10000"))
+    log(f"HTTP service listening on 0.0.0.0:{port}")
+    ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

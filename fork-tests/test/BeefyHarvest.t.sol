@@ -28,6 +28,7 @@ contract BeefyHarvestForkTest is Test {
 
     address strat;
     address harvester;
+    uint256 simulatedGasPrice;
 
     function setUp() public {
         string memory rpc = vm.envString("BEEFY_RPC_URL");
@@ -36,6 +37,9 @@ contract BeefyHarvestForkTest is Test {
         else vm.createSelectFork(rpc);
         strat = vm.envAddress("BEEFY_STRATEGY");
         harvester = makeAddr("harvester");
+        simulatedGasPrice = vm.envOr("SIM_GAS_PRICE_WEI", block.basefee);
+        vm.txGasPrice(simulatedGasPrice);
+        _log(string.concat("simulated gas price wei=", vm.toString(simulatedGasPrice), " basefee wei=", vm.toString(block.basefee)));
         require(strat.code.length > 0, "BEEFY_STRATEGY has no code on this chain");
         _log(
             string.concat(
@@ -88,7 +92,9 @@ contract BeefyHarvestForkTest is Test {
             _logRevert(ret);
             revert("harvest reverted");
         }
+        uint256 estimatedInternalGasCost = gasUsed * simulatedGasPrice;
         _log(string.concat("harvest ok gas~", vm.toString(gasUsed), " logs=", vm.toString(logs.length)));
+        _log(string.concat("estimated internal gas cost wei=", vm.toString(estimatedInternalGasCost), " (excludes transaction intrinsic/outer overhead)"));
 
         bool sawHarvest;
         for (uint256 i = 0; i < logs.length; i++) {
@@ -124,7 +130,7 @@ contract BeefyHarvestForkTest is Test {
         _log(
             string.concat(
                 "tvl before=", vm.toString(tvlBefore), " after=", vm.toString(tvlAfter),
-                " harvester native delta=", vm.toString(_nativeBalance(harvester) - nativeBefore)
+                " fee-token delta=", vm.toString(_nativeBalance(harvester) - nativeBefore)
             )
         );
 

@@ -1,34 +1,43 @@
-# Beefy harvest fork test
+# Script Test research runner
 
-This service runs the Beefy strategy harvest test against a throwaway local Ethereum mainnet fork. It does **not** submit a transaction to mainnet.
+The Render Docker web service now runs a research cycle at startup and repeats at the configured interval while the instance is running. It does not broadcast transactions.
 
-## Render web service
+## Required environment
+- DATABASE_URL: Neon PostgreSQL connection string.
+- BEEFY_RPC_URL and BEEFY_STRATEGY: Beefy harvest fork test.
+- MAINNET_RPC_URL: Ethereum mainnet RPC for Liquity V2 fork test.
 
-Create a Docker web service from this repository with:
-- Root directory: `fork-tests`
-- Dockerfile: `./Dockerfile`
-- Health check path: `/health`
-- Plan: Free is sufficient for the HTTP wrapper and one-off test run (subject to Render's current free-service limits).
+Optional chain RPCs:
+- ARBITRUM_RPC_URL (42161)
+- BASE_RPC_URL (8453)
+- OPTIMISM_RPC_URL (10)
+- POLYGON_RPC_URL (137)
 
-Required environment:
-- `BEEFY_RPC_URL`: Ethereum mainnet RPC URL
-- `BEEFY_STRATEGY`: strategy contract address (default in `render.yaml` is USDf/USDC Convex)
-- `WARP_SECONDS`: optional, defaults to 3600 in the Solidity test
+Optional controls:
+- SIM_GAS_PRICE_WEI: explicit gas-price override for the Beefy simulation.
+- RUN_INTERVAL_SECONDS: cycle interval; defaults to 21600 seconds.
+- FORGE_TIMEOUT_SECONDS: suite timeout; defaults to 1800 seconds.
+- CONTROL_TOKEN: enables authenticated POST /run.
 
-The process starts the test once when the container boots, then remains available as a normal web service. A redeploy/restart runs the test again.
+## Data collection
+Each run writes a UUID-linked record to Neon. The schema stores RPC observations, protocol catalog observations, fork simulation results, immutable source/Forge artifacts, and an economic-estimate table reserved for fully sourced calculations.
 
-## HTTP endpoints
+Current public catalog sources:
+- Beefy API: /vaults, /apy, /tvl.
+- DefiLlama protocol directory: /protocols.
 
-- `GET /health`: Render health check
-- `GET /status`: test state, timestamps and exit code
-- `GET /logs`: captured Forge trace and Solidity harvest log
+DefiLlama protocol TVL is contextual protocol-level data. It is not pool liquidity, quote depth, or executable capital capacity. Beefy APY is advertised yield, not proof of net profit.
 
-The detailed Solidity log is written to `logs/beefy-harvest.log`; Forge stdout/stderr is written to `logs/forge-output.log`.
+## Endpoints
+- GET /health: verifies database connectivity.
+- GET /status: last cycle state and database status.
+- GET /logs: recent runner logs.
+- POST /run: manually queues a cycle only when CONTROL_TOKEN is configured; send Authorization: Bearer <token>.
 
-## Local run
+## Local checks
+From this directory:
+    python3 -m unittest discover -s tests -v
+    forge test --match-path test/BeefyHarvest.t.sol -vvvv
+    forge test --match-path test/LiquityLiquidate.t.sol -vvvv
 
-```bash
-export BEEFY_RPC_URL=...
-export BEEFY_STRATEGY=0x3b7434ecaedD847fE2eF872dAf18094F4f386031
-forge test --match-path test/BeefyHarvest.t.sol -vvvv
-```
+See RESEARCH_SPEC.md for the research standards, measurement model, limitations, and next-stage roadmap.

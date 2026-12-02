@@ -7,9 +7,27 @@ services:
     healthCheckPath: /health
     plan: free
     envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: MAINNET_RPC_URL
+        sync: false
       - key: BEEFY_RPC_URL
         sync: false
       - key: BEEFY_STRATEGY
         value: "0x3b7434ecaedD847fE2eF872dAf18094F4f386031"
-      - key: WARP_SECONDS
-        value: "3600"
+      - key: ARBITRUM_RPC_URL
+        sync: false
+      - key: BASE_RPC_URL
+        sync: false
+      - key: OPTIMISM_RPC_URL
+        sync: false
+      - key: POLYGON_RPC_URL
+        sync: false
+      - key: SIM_GAS_PRICE_WEI
+        sync: false
+      - key: RUN_INTERVAL_SECONDS
+        value: "21600"
+      - key: FORGE_TIMEOUT_SECONDS
+        value: "1800"
+      - key: CONTROL_TOKEN
+        sync: false

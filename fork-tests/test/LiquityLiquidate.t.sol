@@ -224,6 +224,8 @@ contract LiquityV2LiquidateForkTest is Test {
         if (scan > n) scan = n;
         uint256 step = vm.envOr("DROP_STEP_BPS", uint256(500));
         uint256 maxDrop = vm.envOr("MAX_DROP_BPS", uint256(5000));
+        require(maxDrop < 10_000, "MAX_DROP_BPS must be below 10000");
+        require(step > 0, "DROP_STEP_BPS must be positive");
         drop = vm.envOr("START_DROP_BPS", uint256(0));
 
         uint256[] memory ids = new uint256[](scan);
@@ -255,21 +257,33 @@ contract LiquityV2LiquidateForkTest is Test {
                 )
             );
             if (t0 == LIQ_TOPIC) {
-                ev = abi.decode(logs[i].data, (LiqEv));
+                LiqEv memory item = abi.decode(logs[i].data, (LiqEv));
+                // batchLiquidateTroves can emit one Liquidation event per trove.
+                // Aggregate every event before comparing with aggregate post-state deltas.
+                ev.debtOffsetBySP += item.debtOffsetBySP;
+                ev.debtRedistributed += item.debtRedistributed;
+                ev.ethGasComp += item.ethGasComp;
+                ev.collGasComp += item.collGasComp;
+                ev.collSentToSP += item.collSentToSP;
+                ev.collRedistributed += item.collRedistributed;
+                ev.collSurplus += item.collSurplus;
+                ev.L_coll += item.L_coll;
+                ev.L_boldDebt += item.L_boldDebt;
+                ev.price = item.price;
                 _log(
                     string.concat(
-                        "  >> Liquidation debtOffsetBySP=", vm.toString(ev.debtOffsetBySP),
-                        " debtRedistributed=", vm.toString(ev.debtRedistributed),
-                        " ethGasComp=", vm.toString(ev.ethGasComp),
-                        " collGasComp=", vm.toString(ev.collGasComp)
+                        "  >> Liquidation debtOffsetBySP=", vm.toString(item.debtOffsetBySP),
+                        " debtRedistributed=", vm.toString(item.debtRedistributed),
+                        " ethGasComp=", vm.toString(item.ethGasComp),
+                        " collGasComp=", vm.toString(item.collGasComp)
                     )
                 );
                 _log(
                     string.concat(
-                        "  >> collSentToSP=", vm.toString(ev.collSentToSP),
-                        " collRedistributed=", vm.toString(ev.collRedistributed),
-                        " collSurplus=", vm.toString(ev.collSurplus),
-                        " price=", vm.toString(ev.price)
+                        "  >> collSentToSP=", vm.toString(item.collSentToSP),
+                        " collRedistributed=", vm.toString(item.collRedistributed),
+                        " collSurplus=", vm.toString(item.collSurplus),
+                        " price=", vm.toString(item.price)
                     )
                 );
             }

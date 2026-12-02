@@ -1,41 +1,30 @@
-# Fork tests: Liquity v2 `batchLiquidateTroves` + Beefy `strategy.harvest`
+# Script Test — DeFi Capital Intelligence Research
 
-Foundry fork tests with very verbose logging. Everything runs against a throwaway local fork, nothing is sent on-chain.
+This repository is evolving from isolated Foundry fork tests into an evidence-first DeFi research system.
 
-## Setup (once)
+## Runtime
+- Render Docker web service: starts a research cycle, exposes health/status/log endpoints, and repeats every six hours while running.
+- Neon PostgreSQL: append-only evidence store. DATABASE_URL is read only by the server; credentials are never written to logs or repository files.
+- Foundry: isolated fork simulations only. No live transaction submission or wallet private keys.
+- GitHub Actions: root-level workflows under .github/workflows validate fork tests and ping the Render health endpoint every ten minutes. The ping is best-effort protection against Render's free-instance idle shutdown.
 
-```bash
-git init && forge install foundry-rs/forge-std
-git add . && git commit -m "fork tests"
-# push to GitHub
-```
+## Required Render variables
+- DATABASE_URL — Neon PostgreSQL connection string.
+- BEEFY_RPC_URL and BEEFY_STRATEGY — enable the Beefy harvest fork test.
+- MAINNET_RPC_URL — enables the Liquity V2 fork test.
+- Optional ARBITRUM_RPC_URL, BASE_RPC_URL, OPTIMISM_RPC_URL, POLYGON_RPC_URL — add RPC health and chain-state measurements.
+- Optional SIM_GAS_PRICE_WEI, RUN_INTERVAL_SECONDS (default 21600), FORGE_TIMEOUT_SECONDS (default 1800), CONTROL_TOKEN.
 
-GitHub repo -> Settings -> Secrets and variables -> Actions:
-- Secret `MAINNET_RPC_URL`: archive-capable Ethereum mainnet RPC (Alchemy/Infura/etc.)
-- Secret `BEEFY_RPC_URL`: RPC for the chain your Beefy strategy is on
-- Variable `BEEFY_STRATEGY`: strategy contract address
+## Runtime endpoints
+- GET /health — process and database health.
+- GET /status — latest cycle state.
+- GET /logs — recent runner logs.
+- POST /run — queue a manual cycle; requires CONTROL_TOKEN and Authorization: Bearer <token>.
 
-Actions tab -> `fork-tests` -> Run workflow. Logs are printed (forge `-vvvv` traces) and uploaded as an artifact (`logs/`).
+## Local validation
+From fork-tests:
+    python3 -m unittest discover -s tests -v
+    forge test --match-path test/BeefyHarvest.t.sol -vvvv
+    forge test --match-path test/LiquityLiquidate.t.sol -vvvv
 
-## Local run
-
-```bash
-export MAINNET_RPC_URL=...
-forge test --match-path test/LiquityLiquidate.t.sol -vvvv
-
-export BEEFY_RPC_URL=... BEEFY_STRATEGY=0x...
-forge test --match-path test/BeefyHarvest.t.sol -vvvv
-```
-
-## Render
-
-`render.yaml` defines a cron job built from the `Dockerfile`. Create a Blueprint from the GitHub repo, then fill in the env vars in the dashboard. Render logs show the forge output. GitHub Actions is the simpler path; Render is only worth it if you want it on Render's schedule.
-
-## Knobs
-
-Liquity: `FORK_BLOCK`, `LIQ_BRANCH` (0 ETH, 1 wstETH, 2 rETH), `MAX_SCAN`, `START_DROP_BPS`, `DROP_STEP_BPS`, `MAX_DROP_BPS`.
-Beefy: `BEEFY_FORK_BLOCK`, `WARP_SECONDS`, `BLOCK_TIME`.
-
-## GitHub integration write test
-
-README updated through the connected GitHub integration on 2026-12-02.
+See fork-tests/RESEARCH_SPEC.md for the measurement model, database evidence model, economic definitions, next research stages, and acceptance gates.
