@@ -35,3 +35,7 @@ forge test --match-path test/BeefyHarvest.t.sol -vvvv
 
 Liquity: `FORK_BLOCK`, `LIQ_BRANCH` (0 ETH, 1 wstETH, 2 rETH), `MAX_SCAN`, `START_DROP_BPS`, `DROP_STEP_BPS`, `MAX_DROP_BPS`.
 Beefy: `BEEFY_FORK_BLOCK`, `WARP_SECONDS`, `BLOCK_TIME`.
+
+## GitHub integration write test
+
+README updated through the connected GitHub integration on 2026-12-02.
