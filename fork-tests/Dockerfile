@@ -4,9 +4,12 @@ WORKDIR /app
 COPY . .
 
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip \
-    && pip3 install --break-system-packages --no-cache-dir "psycopg[binary]>=3.2,<4" \
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv python3-pip \
     && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:${PATH}"
+RUN pip install --no-cache-dir "psycopg[binary]>=3.2,<4"
 
 RUN [ -d lib/forge-std ] || git clone --depth 1 https://github.com/foundry-rs/forge-std lib/forge-std
 RUN python3 -m unittest discover -s tests -v
