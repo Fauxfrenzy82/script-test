@@ -64,25 +64,25 @@ contract LiquityV2LiquidateForkTest is Test {
         branches.push(
             Branch(
                 "ETH",
-                0x38e1f07b954cfab7239d7acab49997fbaad96476,
-                0x81d78814df42da2cab0e8870c477bc3ed861de66,
-                0x3279e2b49ff60dafb276fbaff847383b67a7ec2d
+                0x38e1F07b954cFaB7239D7acab49997FBaAD96476,
+                0x81D78814DF42DA2caB0E8870C477bC3Ed861DE66,
+                0x3279e2B49ff60dAFb276FBAFF847383B67a7ec2d
             )
         );
         branches.push(
             Branch(
                 "wstETH",
-                0x2d4ef56cb626e9a4c90c156018ba9ce269573c61,
-                0xb47ef60132deabc89580fd40e49c062d93070046,
-                0x4c275608887ad2eb049d9006e6852bc3ee8a00fa
+                0x2D4ef56cb626E9a4C90c156018BA9CE269573c61,
+                0xb47eF60132dEaBc89580Fd40e49C062D93070046,
+                0x4c275608887ad2eB049d9006E6852BC3ee8A00Fa
             )
         );
         branches.push(
             Branch(
                 "rETH",
-                0x3b48169809dd827f22c9e0f2d71ff12ea7a94a2f,
-                0xde026433882a9dded65cac4fff8402fafff40fca,
-                0x93d3a2234e67c2ad494735cd6676fb4b79a6de97
+                0x3b48169809DD827F22C9e0F2d71ff12Ea7A94a2F,
+                0xde026433882a9DdED65cAc4FfF8402FAFFF40FcA,
+                0x93d3a2234e67C2aD494735cd6676fb4b79a6De97
             )
         );
 
