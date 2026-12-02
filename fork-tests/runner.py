@@ -91,14 +91,18 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
                      "no_candidate_reason":"single_trove_guard_or_none_in_scan" if suite=="liquity" and not re.search(r"liquidatable=\d+ at simulated drop",output) else None,
                      "call_reward_preview_base_units":preview_match.group(1) if preview_match else None,
                      "net_fee_token_before_outer_overhead":net_fee_token,
-                     "net_fee_token_symbol":"WETH" if suite=="beefy" and net_fee_token is not None else None,
-                     "economic_scope":"internal-call gas estimate only; excludes transaction intrinsic/outer overhead; USD price not applied",
+                     
+                     "economic_scope":"internal-call gas estimate only; USD valuation is stored separately in economic_estimates; excludes transaction intrinsic/outer overhead",
+                     "reward_token_symbol":"WETH","gas_token_symbol":"ETH",
+                     "net_eth_equivalent_before_outer_overhead":net_fee_token,
+                     "net_equivalence_assumption":"diagnostic only: treats WETH and ETH as 1:1; use USD economic estimate for cross-priced comparison",
                      "trace_artifact_id":artifact_id}
         })
         log(f"[suite:{suite}] {outcome} exit={proc.returncode} duration={time.monotonic()-started:.2f}s artifact={artifact_id}")
         if proc.returncode: log(f"[suite:{suite}] tail={output[-1800:]}")
         return {"suite":suite,"outcome":outcome,"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),"artifact_id":artifact_id,
                 "fork_block":fork_block,"gas_used":int(gas_match.group(1)) if gas_match else None,
+                "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
                 "native_reward_delta_wei":reward_wei,"estimated_gas_cost_wei":gas_cost_wei}
     except Exception as exc:
         err=safe_error(exc); STORE.artifact(run_id,"suite_error",suite+"-error.txt",err)
@@ -135,7 +139,8 @@ def research_cycle():
         if beefy_result.get("outcome")=="passed":
             economics=collect_beefy_economics(STORE,run_id,os.getenv("BEEFY_RPC_URL"),
                 beefy_result.get("fork_block"),beefy_result.get("native_reward_delta_wei"),
-                beefy_result.get("estimated_gas_cost_wei"))
+                beefy_result.get("estimated_gas_cost_wei"),beefy_result.get("simulated_gas_price_wei"),
+                beefy_result.get("gas_used"))
             log(f"[run:{run_id}] Beefy economics={json.dumps(economics,sort_keys=True)}")
             if not economics.get("ok"): warnings.append("beefy_economics:"+economics.get("error","unavailable"))
         results.append(run_forge(run_id,"liquity","test/LiquityLiquidate.t.sol","MAINNET_RPC_URL"))

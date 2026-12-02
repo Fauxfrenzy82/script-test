@@ -127,7 +127,7 @@ def collect_defillama_protocols(store,run_id):
         return {"ok":False,"error":type(exc).__name__+": "+str(exc)[:300]}
 
 
-def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_wei):
+def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_wei,gas_price_wei=None,gas_used=None):
     """Value the harvester's WETH reward and ETH gas estimate at the exact fork block."""
     weth="0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
     chainlink="0x5f4ec3df9cbd43714fe2740f5e3616155c5b8419"
@@ -185,6 +185,9 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
             "fork_block":int(fork_block),"fork_block_timestamp":block_ts,
             "gross_reward_token":"WETH","gross_reward_wei":str(reward_wei),
             "gas_token":"ETH","internal_gas_cost_wei":str(gas_cost_wei),
+            "simulated_gas_price_wei":str(gas_price_wei) if gas_price_wei is not None else None,
+            "internal_gas_used":gas_used,
+            "gas_price_source":"eth_gasPrice from configured BEEFY_RPC_URL unless SIM_GAS_PRICE_WEI overrides it",
             "weth_usd_price":str(weth_price),"eth_usd_price":str(eth_price),
             "weth_price_timestamp":llama_ts,"chainlink_updated_at":updated_at,
             "price_spread_bps":str(spread_bps),"weth_price_age_seconds":weth_age,
