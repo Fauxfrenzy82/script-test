@@ -1,4 +1,5 @@
 import io, json, unittest
+from decimal import Decimal
 from unittest.mock import patch
 from collectors import CHAINS, endpoint_label, rpc, collect_beefy_economics, beefy_config
 from research_store import DDL
@@ -54,8 +55,8 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result["chain_key"],"polygon")
         self.assertEqual(result["evidence_grade"],"partial_upper_bound_crosschecked")
         self.assertEqual(store.estimate["chain_key"],"polygon")
-        self.assertEqual(store.estimate["gross_revenue_usd"],0.249)
-        self.assertEqual(store.estimate["gas_cost_usd"],0.5)
+        self.assertEqual(store.estimate["gross_revenue_usd"],Decimal("0.249"))
+        self.assertEqual(store.estimate["gas_cost_usd"],Decimal("0.5"))
 
     def test_historical_price_crosscheck_produces_partial_upper_bound(self):
         class FakeStore:
