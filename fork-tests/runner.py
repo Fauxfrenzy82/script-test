@@ -177,11 +177,13 @@ SCHEDULE = {
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["next_interval_seconds"] = min(SCHEDULE.values())
+LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
-    if not RUN_LOCK.acquire(blocking=False):
-        log(f"[scheduler:{layer}] deferred: another research task is active")
-        return False
+    layer_lock = LAYER_LOCKS[layer]
+    if RUN_LOCK.locked() or not layer_lock.acquire(blocking=False):
+        log(f"[scheduler:{layer}] deferred: same layer or manual full cycle is active")
+        return None
     run_id = str(uuid.uuid4())
     started = time.monotonic()
     with LOCK:
@@ -212,7 +214,7 @@ def _scheduled_run(layer, operation):
         log(f"[scheduler:{layer}] ERROR {err}")
         return None
     finally:
-        RUN_LOCK.release()
+        layer_lock.release()
 
 def _rpc_layer(run_id):
     rows = collect_rpc(STORE, run_id)
