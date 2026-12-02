@@ -16,10 +16,10 @@ jobs:
     steps:
       - name: Keep the free Render web service active
         env:
-          RENDER_HEALTH_URL: https://beefy-ethereum-fork-test.onrender.com/health
+          RENDER_PING_URL: https://beefy-ethereum-fork-test.onrender.com/ping
         run: |
-          echo "Pinging Render health endpoint"
+          echo "Pinging lightweight Render endpoint"
           curl --fail --silent --show-error --location \
             --retry 3 --retry-all-errors --retry-delay 10 --max-time 90 \
-            "$RENDER_HEALTH_URL"
+            "$RENDER_PING_URL"
           echo

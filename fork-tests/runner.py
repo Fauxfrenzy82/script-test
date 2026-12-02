@@ -164,19 +164,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(data))); self.end_headers()
         self.wfile.write(data)
     def do_HEAD(self):
-        if self.path not in ("/","/health"):
+        if self.path not in ("/","/health","/ping"):
             self.send_response(404); self.end_headers(); return
-        try:
-            with STORE.connect() as conn: conn.execute("SELECT 1")
+        if self.path=="/ping":
             status=200
-        except Exception:
-            status=503
+        else:
+            try:
+                with STORE.connect() as conn: conn.execute("SELECT 1")
+                status=200
+            except Exception:
+                status=503
         self.send_response(status)
         self.send_header("Content-Type","application/json")
         self.send_header("Content-Length","0")
         self.end_headers()
     def do_GET(self):
-        if self.path in ("/","/health"):
+        if self.path=="/ping":
+            self.respond(200,json.dumps({"ok":True,"service":"script-test-research","probe":"lightweight"}))
+        elif self.path in ("/","/health"):
             try:
                 with STORE.connect() as conn: conn.execute("SELECT 1")
                 db="connected"

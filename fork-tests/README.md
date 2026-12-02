@@ -1,6 +1,6 @@
 # Script Test research runner
 
-The Render Docker web service now runs a research cycle at startup and repeats at the configured interval while the instance is running. It does not broadcast transactions.
+The Render Docker web service starts a research cycle and repeats at the configured interval while the instance is running. It does not broadcast transactions.
 
 ## Required environment
 - DATABASE_URL: Neon PostgreSQL connection string.
@@ -29,6 +29,7 @@ Current public catalog sources:
 DefiLlama protocol TVL is contextual protocol-level data. It is not pool liquidity, quote depth, or executable capital capacity. Beefy APY is advertised yield, not proof of net profit.
 
 ## Endpoints
+- GET /ping: lightweight keepalive; does not query Neon.
 - GET /health: verifies database connectivity.
 - GET /status: last cycle state and database status.
 - GET /logs: recent runner logs.
