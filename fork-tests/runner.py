@@ -165,11 +165,116 @@ def research_cycle():
     finally:
         RUN_LOCK.release()
 
+def _interval(name, default):
+    try: return max(30, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError): return default
+
+SCHEDULE = {
+    "rpc": _interval("RPC_INTERVAL_SECONDS", 120),
+    "discovery": _interval("DISCOVERY_INTERVAL_SECONDS", 600),
+    "economics": _interval("ECONOMICS_INTERVAL_SECONDS", 900),
+    "deep_verification": _interval("DEEP_VERIFICATION_INTERVAL_SECONDS", 21600),
+}
+STATE["schedule"] = dict(SCHEDULE)
+STATE["next_interval_seconds"] = min(SCHEDULE.values())
+
+def _scheduled_run(layer, operation):
+    if not RUN_LOCK.acquire(blocking=False):
+        log(f"[scheduler:{layer}] deferred: another research task is active")
+        return False
+    run_id = str(uuid.uuid4())
+    started = time.monotonic()
+    with LOCK:
+        STATE.update({"status": "running:" + layer, "started_at": utc(),
+                      "last_run_id": run_id, "last_error": None})
+    try:
+        STORE.start_run(run_id, dict(os.environ), os.getenv("RENDER_GIT_COMMIT"))
+        log(f"[scheduler:{layer}] started run={run_id}")
+        result = operation(run_id)
+        failed = isinstance(result, dict) and result.get("ok") is False
+        status = "completed_with_errors" if failed else "completed"
+        STORE.artifact(run_id, "scheduled_layer_summary", layer + "-summary.json",
+                       json.dumps({"layer": layer, "result": result}, sort_keys=True, default=str))
+        STORE.finish_run(run_id, status, result.get("error") if failed else None)
+        with LOCK:
+            STATE.update({"status": status + ":" + layer, "finished_at": utc(),
+                          "last_error": result.get("error") if failed else None})
+        log(f"[scheduler:{layer}] finished duration={time.monotonic()-started:.2f}s result={json.dumps(result,default=str)[:1800]}")
+        return not failed
+    except Exception as exc:
+        err = safe_error(exc)
+        try:
+            STORE.artifact(run_id, "scheduled_layer_error", layer + "-error.txt", err)
+            STORE.finish_run(run_id, "failed", err)
+        except Exception: pass
+        with LOCK:
+            STATE.update({"status": "failed:" + layer, "finished_at": utc(), "last_error": err})
+        log(f"[scheduler:{layer}] ERROR {err}")
+        return False
+    finally:
+        RUN_LOCK.release()
+
+def _rpc_layer(run_id):
+    rows = collect_rpc(STORE, run_id)
+    return {"ok": all(r.get("success") for r in rows), "endpoints_checked": len(rows),
+            "successful": sum(1 for r in rows if r.get("success")),
+            "failures": [r.get("chain_key") for r in rows if not r.get("success")]}
+
+def _discovery_layer(run_id):
+    beefy = collect_beefy_catalog(STORE, run_id)
+    defi = collect_defillama_protocols(STORE, run_id)
+    return {"ok": beefy.get("ok", False) and defi.get("ok", False),
+            "beefy": beefy, "defillama": defi}
+
+def _economics_layer(run_id):
+    # Revalue the most recent successful Beefy fork evidence; never fabricate a new simulation.
+    with STORE.connect() as conn:
+        row = conn.execute("""SELECT fork_block, native_reward_delta_wei,
+            (estimated_gas_cost_native * 1000000000000000000)::numeric(78,0)::text,
+            simulated_gas_price_wei::text, gas_used
+            FROM simulation_results
+            WHERE suite='beefy' AND outcome='passed' AND fork_block IS NOT NULL
+              AND native_reward_delta_wei IS NOT NULL AND estimated_gas_cost_native IS NOT NULL
+            ORDER BY observed_at DESC LIMIT 1""").fetchone()
+    if not row:
+        return {"ok": False, "error": "no successful Beefy fork evidence available for economic revaluation"}
+    result = collect_beefy_economics(STORE, run_id, os.getenv("BEEFY_RPC_URL"),
+                                     row[0], str(row[1]), str(row[2]), row[3], row[4])
+    return result
+
+def _deep_verification_layer(run_id):
+    rpc_rows = collect_rpc(STORE, run_id)
+    gas_row = next((r for r in rpc_rows if r.get("chain_key") == "beefy" and r.get("gas_price_wei")), None)
+    if not gas_row: gas_row = next((r for r in rpc_rows if r.get("chain_key") == "ethereum" and r.get("gas_price_wei")), None)
+    measured_gas = gas_row.get("gas_price_wei") if gas_row else None
+    beefy_result = run_forge(run_id, "beefy", "test/BeefyHarvest.t.sol", "BEEFY_RPC_URL", "BEEFY_STRATEGY", measured_gas)
+    results = [beefy_result]
+    if beefy_result.get("outcome") == "passed":
+        economics = collect_beefy_economics(STORE, run_id, os.getenv("BEEFY_RPC_URL"),
+            beefy_result.get("fork_block"), beefy_result.get("native_reward_delta_wei"),
+            beefy_result.get("estimated_gas_cost_wei"), beefy_result.get("simulated_gas_price_wei"),
+            beefy_result.get("gas_used"))
+        log(f"[scheduler:deep_verification] initial economics={json.dumps(economics, default=str)}")
+    results.append(run_forge(run_id, "liquity", "test/LiquityLiquidate.t.sol", "MAINNET_RPC_URL"))
+    return {"ok": all(r.get("outcome") not in ("failed", "error") for r in results),
+            "suites": results}
+
 def scheduler():
+    # Independent clocks; each layer gets its own run/evidence record. A shared lock prevents overlap.
+    operations = {
+        "rpc": _rpc_layer,
+        "discovery": _discovery_layer,
+        "economics": _economics_layer,
+        "deep_verification": _deep_verification_layer,
+    }
+    due = {name: 0.0 for name in operations}  # run each layer once after startup
     while True:
-        try: research_cycle()
-        except Exception as exc: log("[scheduler] "+safe_error(exc))
-        time.sleep(max(900,int(os.getenv("RUN_INTERVAL_SECONDS","21600"))))
+        now = time.monotonic()
+        for name, operation in operations.items():
+            if now >= due[name]:
+                _scheduled_run(name, operation)
+                due[name] = time.monotonic() + SCHEDULE[name]
+        time.sleep(1)
 
 class Handler(BaseHTTPRequestHandler):
     def respond(self,status,body,ctype="application/json"):
