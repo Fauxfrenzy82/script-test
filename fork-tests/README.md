@@ -18,7 +18,7 @@ Optional controls:
 - RPC_INTERVAL_SECONDS: critical RPC sampling; defaults to 120 seconds (2 minutes).
 - DISCOVERY_INTERVAL_SECONDS: initial Beefy/DefiLlama catalogue scan; defaults to 600 seconds (10 minutes). After successful scans, the cadence adapts to 5 minutes when catalogue content changes and 30 minutes when stable (first successful scan establishes the baseline; adaptation is in-memory and resets on restart).
 - ECONOMICS_INTERVAL_SECONDS: revalue the latest successful Beefy fork evidence; defaults to 900 seconds (15 minutes). It does not run a new simulation.
-- DEEP_VERIFICATION_INTERVAL_SECONDS: Foundry fork verification suites; defaults to 21600 seconds (6 hours).
+- DEEP_VERIFICATION_INTERVAL_SECONDS: Foundry fork verification suites; defaults to 1200 seconds (20 minutes), i.e. three deep-verification runs per hour.
 - FORGE_TIMEOUT_SECONDS: suite timeout; defaults to 1800 seconds.
 - FORGE_TIMEOUT_SECONDS: suite timeout; defaults to 1800 seconds.
 - CONTROL_TOKEN: enables authenticated POST /run.
