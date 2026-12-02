@@ -16,4 +16,4 @@ RUN mkdir -p logs
 ENV FOUNDRY_PROFILE=ci
 ENV PORT=10000
 EXPOSE 10000
-CMD ["python3", "runner.py"]
+ENTRYPOINT ["python3", "runner.py"]
