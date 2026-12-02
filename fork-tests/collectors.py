@@ -250,7 +250,7 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
             reward_symbol="WETH"
             native_symbol="ETH"
             spread_bps=(abs(reward_price-native_price)/((reward_price+native_price)/2))*Decimal(10000)
-            reward_age=abs(block_ts-reward_source_ts) if reward_source_ts else 10**9
+            reward_age=(block_ts-reward_source_ts) if reward_source_ts else 10**9
             native_age=(block_ts-native_source_ts) if native_source_ts else 10**9
             fresh=(reward_age<=3600 and 0<=native_age<=3600)
             grade="partial_upper_bound_crosschecked" if fresh and spread_bps<=100 else (
@@ -290,8 +290,8 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
                 reward_price=Decimal(str(reward_coin["price"]))
                 reward_source_ts=int(reward_coin.get("timestamp") or 0)
                 spread_bps=(abs(reward_price-native_price)/((reward_price+native_price)/2))*Decimal(10000)
-                reward_age=abs(block_ts-reward_source_ts) if reward_source_ts else 10**9
-                native_age=abs(block_ts-price_ts) if price_ts else 10**9
+                reward_age=(block_ts-reward_source_ts) if reward_source_ts else 10**9
+                native_age=(block_ts-price_ts) if price_ts else 10**9
                 fresh=reward_age<=3600 and native_age<=3600
                 grade="partial_upper_bound_crosschecked" if fresh and spread_bps<=100 else (
                     "price_disagreement" if spread_bps>100 else "stale_price_evidence")
@@ -301,8 +301,8 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
                 reward_price=native_price
                 reward_source_ts=price_ts
                 spread_bps=Decimal(0)
-                reward_age=native_age=abs(block_ts-price_ts) if price_ts else 10**9
-                fresh=reward_age<=3600
+                reward_age=native_age=(block_ts-price_ts) if price_ts else 10**9
+                fresh=0<=reward_age<=3600
                 grade="partial_single_source_wrapped_native_assumption" if fresh else "stale_price_evidence"
                 price_payload={"native_price_record":native_coin,"native_price_id":POLYGON_NATIVE_PRICE_ID,
                                "wrapped_native_assumption":"known WMATIC contract treated as 1:1 with Polygon native POL"}
