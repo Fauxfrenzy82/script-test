@@ -64,22 +64,31 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         if not block_match: block_match=re.search(r"fork block=(\d+)",output)
         chain_id=int(block_match.group(1)) if block_match and len(block_match.groups())>1 else (1 if suite=="liquity" else None)
         fork_block=int(block_match.group(2)) if block_match and len(block_match.groups())>1 else (int(block_match.group(1)) if block_match else None)
-        gas_match=re.search(r"(?:harvest ok|batchLiquidateTroves ok), gas~(\d+)",output)
+        gas_match=re.search(r"(?:harvest ok|batchLiquidateTroves ok),? gas~(\d+)",output)
         reward_match=re.search(r"(?:fee-token|harvester native) delta=(\d+)",output)
         gas_price_match=re.search(r"simulated gas price wei=(\d+)",output)
         cost_match=re.search(r"estimated internal gas cost wei=(\d+)",output)
+        reward_wei=int(reward_match.group(1)) if reward_match else None
+        gas_cost_wei=int(cost_match.group(1)) if cost_match else None
+        net_fee_token=(reward_wei-gas_cost_wei)/1e18 if reward_wei is not None and gas_cost_wei is not None else None
+        drop_match=re.search(r"simulated drop bps=(\\d+)",output)
+        liquidatable_match=re.search(r"liquidatable=(\\d+)",output)
+        preview_match=re.search(r"callReward\\(\\) preview=(\\d+)",output)
         STORE.simulation(run_id,{
           "suite":suite,"chain_key":"ethereum" if suite=="liquity" else "beefy","chain_id":chain_id,
           "fork_block":fork_block,"target_address":os.getenv(target_env) if target_env else None,
           "test_name":test_path,"outcome":outcome,"gas_used":int(gas_match.group(1)) if gas_match else None,
           "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
-          "estimated_gas_cost_native":(int(cost_match.group(1))/1e18) if cost_match else None,
-          "native_reward_delta_wei":reward_match.group(1) if reward_match else None,
+          "estimated_gas_cost_native":(gas_cost_wei/1e18) if gas_cost_wei is not None else None,
+          "native_reward_delta_wei":str(reward_wei) if reward_wei is not None else None,
           "metrics":{"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),
-                     "forge_test_summary":re.findall(r"(?:Suite result:|Ran \d+ test suite)",output)[-5:],
-                     "simulated_price_drop_bps":int(re.search(r"simulated drop bps=(\d+)",output).group(1)) if re.search(r"simulated drop bps=(\d+)",output) else None,
-                     "liquidatable_troves":int(re.search(r"liquidatable=(\d+)",output).group(1)) if re.search(r"liquidatable=(\d+)",output) else None,
-                     "call_reward_preview_base_units":re.search(r"callReward\(\) preview=(\d+)",output).group(1) if re.search(r"callReward\(\) preview=(\d+)",output) else None,
+                     "forge_test_summary":re.findall(r"(?:Suite result:|Ran \\d+ test suite)",output)[-5:],
+                     "simulated_price_drop_bps":int(drop_match.group(1)) if drop_match else None,
+                     "liquidatable_troves":int(liquidatable_match.group(1)) if liquidatable_match else None,
+                     "call_reward_preview_base_units":preview_match.group(1) if preview_match else None,
+                     "net_fee_token_before_outer_overhead":net_fee_token,
+                     "net_fee_token_symbol":"WETH" if suite=="beefy" and net_fee_token is not None else None,
+                     "economic_scope":"internal-call gas estimate only; excludes transaction intrinsic/outer overhead; USD price not applied",
                      "trace_artifact_id":artifact_id}
         })
         log(f"[suite:{suite}] {outcome} exit={proc.returncode} duration={time.monotonic()-started:.2f}s artifact={artifact_id}")
@@ -150,6 +159,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status); self.send_header("Content-Type",ctype)
         self.send_header("Content-Length",str(len(data))); self.end_headers()
         self.wfile.write(data)
+    def do_HEAD(self):
+        if self.path not in ("/","/health"):
+            self.send_response(404); self.end_headers(); return
+        try:
+            with STORE.connect() as conn: conn.execute("SELECT 1")
+            status=200
+        except Exception:
+            status=503
+        self.send_response(status)
+        self.send_header("Content-Type","application/json")
+        self.send_header("Content-Length","0")
+        self.end_headers()
     def do_GET(self):
         if self.path in ("/","/health"):
             try:
