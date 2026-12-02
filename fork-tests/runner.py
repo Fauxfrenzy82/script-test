@@ -216,7 +216,7 @@ def _scheduled_run(layer, operation):
 
 def _rpc_layer(run_id):
     rows = collect_rpc(STORE, run_id)
-    return {"ok": all(r.get("success") for r in rows), "endpoints_checked": len(rows),
+    return {"ok": bool(rows) and all(r.get("success") for r in rows), "endpoints_checked": len(rows),
             "successful": sum(1 for r in rows if r.get("success")),
             "failures": [r.get("chain_key") for r in rows if not r.get("success")]}
 
@@ -243,20 +243,24 @@ def _discovery_layer(run_id):
             "catalogue_changed": changed, "next_interval_seconds": next_interval}
 
 def _economics_layer(run_id):
-    # Revalue the most recent successful Beefy fork evidence; never fabricate a new simulation.
+    # Process only fresh simulation evidence; a 15m scheduler tick must not duplicate old estimates.
     with STORE.connect() as conn:
-        row = conn.execute("""SELECT fork_block, native_reward_delta_wei,
-            (estimated_gas_cost_native * 1000000000000000000)::numeric(78,0)::text,
-            simulated_gas_price_wei::text, gas_used
-            FROM simulation_results
-            WHERE suite='beefy' AND outcome='passed' AND fork_block IS NOT NULL
-              AND native_reward_delta_wei IS NOT NULL AND estimated_gas_cost_native IS NOT NULL
+        row = conn.execute("""SELECT s.fork_block, s.native_reward_delta_wei,
+            (s.estimated_gas_cost_native::numeric * 1000000000000000000)::numeric(78,0)::text,
+            s.simulated_gas_price_wei::text, s.gas_used, s.observed_at
+            FROM simulation_results s
+            WHERE s.suite='beefy' AND s.outcome='passed' AND s.fork_block IS NOT NULL
+              AND s.native_reward_delta_wei IS NOT NULL AND s.estimated_gas_cost_native IS NOT NULL
+            ORDER BY s.observed_at DESC LIMIT 1""").fetchone()
+        latest_estimate = conn.execute("""SELECT observed_at FROM economic_estimates
+            WHERE opportunity_key='beefy-harvest-caller-reward'
             ORDER BY observed_at DESC LIMIT 1""").fetchone()
     if not row:
-        return {"ok": False, "error": "no successful Beefy fork evidence available for economic revaluation"}
-    result = collect_beefy_economics(STORE, run_id, os.getenv("BEEFY_RPC_URL"),
-                                     row[0], str(row[1]), str(row[2]), row[3], row[4])
-    return result
+        return {"ok": True, "skipped": True, "reason": "no successful Beefy fork evidence yet"}
+    if latest_estimate and latest_estimate[0] >= row[5]:
+        return {"ok": True, "skipped": True, "reason": "latest simulation already has an economic estimate"}
+    return collect_beefy_economics(STORE, run_id, os.getenv("BEEFY_RPC_URL"),
+                                   row[0], str(row[1]), str(row[2]), row[3], row[4])
 
 def _deep_verification_layer(run_id):
     rpc_rows = collect_rpc(STORE, run_id)
@@ -265,12 +269,6 @@ def _deep_verification_layer(run_id):
     measured_gas = gas_row.get("gas_price_wei") if gas_row else None
     beefy_result = run_forge(run_id, "beefy", "test/BeefyHarvest.t.sol", "BEEFY_RPC_URL", "BEEFY_STRATEGY", measured_gas)
     results = [beefy_result]
-    if beefy_result.get("outcome") == "passed":
-        economics = collect_beefy_economics(STORE, run_id, os.getenv("BEEFY_RPC_URL"),
-            beefy_result.get("fork_block"), beefy_result.get("native_reward_delta_wei"),
-            beefy_result.get("estimated_gas_cost_wei"), beefy_result.get("simulated_gas_price_wei"),
-            beefy_result.get("gas_used"))
-        log(f"[scheduler:deep_verification] initial economics={json.dumps(economics, default=str)}")
     results.append(run_forge(run_id, "liquity", "test/LiquityLiquidate.t.sol", "MAINNET_RPC_URL"))
     return {"ok": all(r.get("outcome") not in ("failed", "error") for r in results),
             "suites": results}
