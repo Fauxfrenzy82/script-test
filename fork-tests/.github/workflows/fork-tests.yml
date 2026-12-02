@@ -33,25 +33,20 @@ jobs:
       WARP_SECONDS: ${{ inputs.warp_seconds || '3600' }}
       FORK_BLOCK: ${{ inputs.fork_block }}
     steps:
-      - uses: actions/checkout@24
+      - uses: actions/checkout@v4
         with:
           submodules: recursive
-
       - uses: foundry-rs/foundry-toolchain@v1
-
       - name: Install forge-std if not vendored
         run: |
           [ -d lib/forge-std ] || forge install foundry-rs/forge-std
           mkdir -p logs
-
       - name: Liquity v2 batchLiquidateTroves
         if: ${{ inputs.suite != 'beefy' }}
         run: forge test --match-path test/LiquityLiquidate.t.sol -vvvv 2>&1 | tee logs/liquity-forge-output.txt
-
       - name: Beefy strategy.harvest
         if: ${{ inputs.suite != 'liquity' && env.BEEFY_STRATEGY != '' }}
         run: forge test --match-path test/BeefyHarvest.t.sol -vvvv 2>&1 | tee logs/beefy-forge-output.txt
-
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
