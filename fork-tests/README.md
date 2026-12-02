@@ -1,6 +1,6 @@
 # Script Test research runner
 
-The Render Docker web service starts a research cycle and repeats at the configured interval while the instance is running. It does not broadcast transactions.
+The Render Docker web service runs four independent research clocks while the instance is running. Each layer writes its own UUID-linked run and evidence; a shared execution lock prevents overlap. It does not broadcast transactions.
 
 ## Required environment
 - DATABASE_URL: Neon PostgreSQL connection string.
@@ -15,7 +15,11 @@ Optional chain RPCs:
 
 Optional controls:
 - SIM_GAS_PRICE_WEI: explicit gas-price override for the Beefy simulation.
-- RUN_INTERVAL_SECONDS: cycle interval; defaults to 21600 seconds.
+- RPC_INTERVAL_SECONDS: critical RPC sampling; defaults to 120 seconds (2 minutes).
+- DISCOVERY_INTERVAL_SECONDS: initial Beefy/DefiLlama catalogue scan; defaults to 600 seconds (10 minutes). After successful scans, the cadence adapts to 5 minutes when catalogue content changes and 30 minutes when stable (first successful scan establishes the baseline; adaptation is in-memory and resets on restart).
+- ECONOMICS_INTERVAL_SECONDS: revalue the latest successful Beefy fork evidence; defaults to 900 seconds (15 minutes). It does not run a new simulation.
+- DEEP_VERIFICATION_INTERVAL_SECONDS: Foundry fork verification suites; defaults to 21600 seconds (6 hours).
+- FORGE_TIMEOUT_SECONDS: suite timeout; defaults to 1800 seconds.
 - FORGE_TIMEOUT_SECONDS: suite timeout; defaults to 1800 seconds.
 - CONTROL_TOKEN: enables authenticated POST /run.
 
@@ -31,7 +35,7 @@ DefiLlama protocol TVL is contextual protocol-level data. It is not pool liquidi
 ## Endpoints
 - GET /ping: lightweight keepalive; does not query Neon.
 - GET /health: verifies database connectivity.
-- GET /status: last cycle state and database status.
+- GET /status: last layer state, database status, and configured schedule.
 - GET /logs: recent runner logs.
 - POST /run: manually queues a cycle only when CONTROL_TOKEN is configured; send Authorization: Bearer <token>.
 
