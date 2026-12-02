@@ -26,7 +26,7 @@ def beefy_config(chain=None):
         return {"chain_key": chain, "chain_id": 137,
                 "rpc_url": os.getenv("BEEFY_RPC_URL_POLYGON") or os.getenv("POLYGON_RPC_URL"),
                 "strategy": os.getenv("BEEFY_STRATEGY_POLYGON"),
-                "gas_token_symbol": "POL", "reward_token_symbol": "WPOL"}
+                "gas_token_symbol": "POL", "reward_token_symbol": "WRAPPED_NATIVE"}
     return {"chain_key": "ethereum", "chain_id": 1,
             "rpc_url": os.getenv("BEEFY_RPC_URL_ETHEREUM") or os.getenv("BEEFY_RPC_URL") or os.getenv("MAINNET_RPC_URL"),
             "strategy": os.getenv("BEEFY_STRATEGY_ETHEREUM") or os.getenv("BEEFY_STRATEGY"),
