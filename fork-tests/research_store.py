@@ -87,6 +87,12 @@ class ResearchStore:
                     "INSERT INTO schema_migrations(version, description) VALUES (1, %s) ON CONFLICT (version) DO NOTHING",
                     ("initial append-only research schema",)
                 )
+                # Render deployments can terminate an in-flight worker. Preserve that run as interrupted
+                # instead of leaving a permanent 'running' row that corrupts later run accounting.
+                cur.execute("""UPDATE research_runs
+                    SET status='interrupted', finished_at=now(),
+                        error_summary=COALESCE(error_summary, 'Worker restarted before research cycle completed')
+                    WHERE status='running' AND started_at < now() - interval '15 seconds'""")
             conn.commit()
 
     def start_run(self, run_id: str, config: dict, git_sha: str | None):
