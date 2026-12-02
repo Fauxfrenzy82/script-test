@@ -10,7 +10,7 @@ KRATOS is an evidence-first DeFi research system. It discovers protocol and vaul
 - Historical observations and artifacts from both networks remain preserved; switching never deletes or rewrites evidence.
 - The active network controls the Beefy fork-test target and its economic valuation. Broad catalogue discovery remains multi-chain.
 - Ethereum-specific Liquity V2 tests are explicitly skipped while Polygon is active.
-- A chain-specific Beefy strategy is mandatory. An Ethereum strategy is never reused on Polygon.
+- A chain-specific Beefy strategy is mandatory for simulation. Polygon resolves it from a chain-validated active vault or an explicit Polygon strategy; an Ethereum strategy is never reused on Polygon. Automatic selection is a test target, not a profitability claim.
 
 ## Runtime architecture
 
@@ -24,7 +24,7 @@ KRATOS is an evidence-first DeFi research system. It discovers protocol and vaul
 
 - `DATABASE_URL`: Neon PostgreSQL connection string.
 - `POLYGON_RPC_URL`: Polygon RPC, used by default.
-- `BEEFY_STRATEGY_POLYGON`: Polygon Beefy strategy contract address; without it, Polygon discovery and RPC research continue but the Beefy fork suite is skipped.
+- Optional `BEEFY_STRATEGY_POLYGON`: explicit Polygon Beefy strategy override. Otherwise the worker automatically selects an active Polygon Beefy vault by highest reported TVL and resolves its `strategy()` on the fork. Optional `BEEFY_VAULT_ID_POLYGON` pins a specific vault ID.
 - `MAINNET_RPC_URL`: Ethereum RPC for Ethereum fork tests and Liquity V2.
 - `BEEFY_STRATEGY` or `BEEFY_STRATEGY_ETHEREUM`: Ethereum Beefy strategy address.
 - `CONTROL_TOKEN`: protects worker network switching and manual research execution.
