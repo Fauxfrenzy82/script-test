@@ -385,7 +385,10 @@ class Handler(BaseHTTPRequestHandler):
             cfg=beefy_config(network)
             self.respond(200,json.dumps({"ok":True,"active_chain":network,"supported_chains":{"polygon":137,"ethereum":1},
                 "chain_id":cfg["chain_id"],"rpc_configured":bool(cfg.get("rpc_url")),
-                "strategy_configured":bool(cfg.get("strategy")),"strategy_required_for_fork_test":True}))
+                "strategy_configured":bool(cfg.get("strategy")) or network=="polygon",
+                "fork_target_mode":"explicit_strategy" if cfg.get("strategy") else "automatic_active_vault_discovery" if network=="polygon" else "explicit_ethereum_strategy_required",
+                "vault_id_configured":bool(os.getenv("BEEFY_VAULT_ID_POLYGON")),
+                "strategy_required_for_fork_test":True}))
         elif self.path=="/logs":
             content=OUTPUT_LOG.read_text(errors="replace")[-100000:] if OUTPUT_LOG.exists() else "No logs yet."
             self.respond(200,content,"text/plain; charset=utf-8")
