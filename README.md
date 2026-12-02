@@ -6,6 +6,7 @@ This repository is evolving from isolated Foundry fork tests into an evidence-fi
 - Render Docker web service: starts a research cycle, exposes ping/health/status/log endpoints, and repeats every six hours while running.
 - Neon PostgreSQL: append-only evidence store. DATABASE_URL is read only by the server; credentials are never written to logs or repository files.
 - Foundry: isolated fork simulations only. No live transaction submission or wallet private keys.
+- Historical WETH pricing from DefiLlama is cross-checked against Chainlink ETH/USD at the fork block; only fresh, agreeing prices produce a preliminary upper-bound USD estimate.
 - GitHub Actions: root-level workflows under .github/workflows validate fork tests and ping the lightweight Render endpoint every ten minutes. This is best-effort protection against free-instance idle shutdown; scheduled actions can be delayed.
 
 ## Required Render variables

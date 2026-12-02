@@ -14,12 +14,13 @@ Build a reproducible, evidence-first DeFi capital intelligence system. It discov
 8. Never send transactions. Fork tests execute against isolated local state only. No private keys are needed.
 
 ## Current implementation in this release
-- Neon schema and append-only tables for research runs, RPC observations, protocol observations, simulation results, raw artifacts, and future economic estimates.
+- Neon schema and append-only tables for research runs, RPC observations, protocol observations, simulation results, raw artifacts, historical price observations, and economic estimates.
 - Read-only JSON-RPC probes for configured Ethereum, Arbitrum, Base, Optimism, and Polygon endpoints; the Beefy endpoint is independently measured if it is not a duplicate.
 - RPC observations include chain ID verification, latest block number/hash/time, gas price, base fee, client version, latency, endpoint hostname, and sanitized errors.
 - Beefy public API snapshots: vault metadata, APY and TVL are joined by vault ID; chain-specific records are stored with source payload and hashes.
 - DefiLlama protocol directory snapshot across five target chains. This is broad protocol/TVL context, not pool-level liquidity or opportunity proof.
 - Beefy harvest and Liquity V2 liquidation Foundry fork tests, with full Forge output persisted to Neon.
+- Historical WETH/USD pricing from DefiLlama at the fork-block timestamp, cross-checked against Chainlink ETH/USD read at the same fork block; preliminary USD economics are stored with an explicit partial/upper-bound evidence grade.
 - HTTP health/status/log endpoints and an authenticated manual /run endpoint when CONTROL_TOKEN is configured. Scheduled research cycles default to six hours while the service remains running.
 
 ## Evidence model
@@ -28,12 +29,13 @@ Build a reproducible, evidence-first DeFi capital intelligence system. It discov
 - protocol_observations: time-stamped product/protocol catalog records; source payloads are preserved as JSONB and content hashes.
 - simulation_results: suite outcome, fork block, gas measurements, revert evidence and structured metrics.
 - raw_artifacts: immutable Forge traces, source manifests, run summaries and collector errors with SHA-256 and byte length.
-- economic_estimates: reserved for explicit gross revenue, gas, slippage, fees, other costs, capital, duration, net profit, and assumptions. It is not populated with invented or incomplete numbers.
+- price_observations: source-specific token prices with source timestamps, block number, confidence, raw payload, and payload hash.
+- economic_estimates: gross reward and gas cost in USD, explicit slippage/fee treatment, net-before-overhead estimate, source observation IDs, and assumptions. The current Beefy estimate is marked partial_upper_bound_crosschecked because transaction intrinsic gas and outer execution overhead are not yet measured.
 
 ## Economic definitions
 Net profit (USD) = realized/estimated gross revenue − gas cost − slippage − protocol fees − other execution costs.
 Capital efficiency = net profit / (capital committed × elapsed time).
-All components require units, token decimals, price source, observation time, and uncertainty. For simulated gas, the current Beefy test reports an internal-call gas estimate multiplied by a measured/configured gas price; this excludes transaction intrinsic and outer execution overhead and is not a final transaction cost.
+All components require units, token decimals, price source, observation time, and uncertainty. For simulated gas, the current Beefy test reports an internal-call gas estimate multiplied by a measured/configured gas price; this excludes transaction intrinsic and outer execution overhead and is not a final transaction cost. Reward USD uses DefiLlama's historical WETH price; gas USD uses Chainlink ETH/USD at the same fork block. A spread/freshness check controls the evidence grade. The reported net is an optimistic upper bound before missing transaction overhead and other costs.
 Reward amounts are token base units until token decimals and a price source are verified. A native/wrapped-token delta must not be treated as USD without a price.
 A scenario liquidation under a simulated collateral-price shock is a stress test, not evidence that a liquidation is currently executable.
 

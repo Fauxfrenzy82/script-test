@@ -20,7 +20,7 @@ Optional controls:
 - CONTROL_TOKEN: enables authenticated POST /run.
 
 ## Data collection
-Each run writes a UUID-linked record to Neon. The schema stores RPC observations, protocol catalog observations, fork simulation results, immutable source/Forge artifacts, and an economic-estimate table reserved for fully sourced calculations.
+Each run writes a UUID-linked record to Neon. The schema stores RPC observations, protocol catalog observations, fork simulation results, immutable source/Forge artifacts, historical price observations, and economic estimates. Beefy WETH rewards are priced historically at the fork block and cross-checked against Chainlink ETH/USD; any USD net is explicitly an upper bound because transaction intrinsic/outer gas overhead is not yet measured.
 
 Current public catalog sources:
 - Beefy API: /vaults, /apy, /tvl.

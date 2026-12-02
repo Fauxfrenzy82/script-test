@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from research_store import ResearchStore
-from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols
+from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -97,7 +97,9 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         })
         log(f"[suite:{suite}] {outcome} exit={proc.returncode} duration={time.monotonic()-started:.2f}s artifact={artifact_id}")
         if proc.returncode: log(f"[suite:{suite}] tail={output[-1800:]}")
-        return {"suite":suite,"outcome":outcome,"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),"artifact_id":artifact_id}
+        return {"suite":suite,"outcome":outcome,"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),"artifact_id":artifact_id,
+                "fork_block":fork_block,"gas_used":int(gas_match.group(1)) if gas_match else None,
+                "native_reward_delta_wei":reward_wei,"estimated_gas_cost_wei":gas_cost_wei}
     except Exception as exc:
         err=safe_error(exc); STORE.artifact(run_id,"suite_error",suite+"-error.txt",err)
         STORE.simulation(run_id,{"suite":suite,"test_name":test_path,"outcome":"error","metrics":{"error":err}})
@@ -110,7 +112,7 @@ def research_cycle():
     run_id=str(uuid.uuid4())
     with LOCK:
         STATE.update({"status":"running","started_at":utc(),"last_run_id":run_id,"last_error":None})
-    errors=[]; results=[]
+    errors=[]; warnings=[]; results=[]
     try:
         STORE.migrate()
         STORE.start_run(run_id,dict(os.environ),os.getenv("RENDER_GIT_COMMIT"))
@@ -128,12 +130,19 @@ def research_cycle():
         gas_row=next((r for r in rpc_rows if r.get("chain_key")=="beefy" and r.get("gas_price_wei")),None)
         if not gas_row: gas_row=next((r for r in rpc_rows if r.get("chain_key")=="ethereum" and r.get("gas_price_wei")),None)
         measured_gas=gas_row.get("gas_price_wei") if gas_row else None
-        results.append(run_forge(run_id,"beefy","test/BeefyHarvest.t.sol","BEEFY_RPC_URL","BEEFY_STRATEGY",measured_gas))
+        beefy_result=run_forge(run_id,"beefy","test/BeefyHarvest.t.sol","BEEFY_RPC_URL","BEEFY_STRATEGY",measured_gas)
+        results.append(beefy_result)
+        if beefy_result.get("outcome")=="passed":
+            economics=collect_beefy_economics(STORE,run_id,os.getenv("BEEFY_RPC_URL"),
+                beefy_result.get("fork_block"),beefy_result.get("native_reward_delta_wei"),
+                beefy_result.get("estimated_gas_cost_wei"))
+            log(f"[run:{run_id}] Beefy economics={json.dumps(economics,sort_keys=True)}")
+            if not economics.get("ok"): warnings.append("beefy_economics:"+economics.get("error","unavailable"))
         results.append(run_forge(run_id,"liquity","test/LiquityLiquidate.t.sol","MAINNET_RPC_URL"))
         failed=[r for r in results if r["outcome"] in ("failed","error")]
         skipped=[r for r in results if r["outcome"]=="skipped"]
         status="completed_with_errors" if errors or failed else ("completed_partial" if skipped else "completed")
-        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"suites":results,"errors":errors}
+        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"suites":results,"errors":errors,"warnings":warnings}
         STORE.artifact(run_id,"run_summary","run-summary.json",json.dumps(summary,sort_keys=True,default=str))
         STORE.finish_run(run_id,status,"; ".join(errors+[r.get("error","") for r in failed if r.get("error")]))
         with LOCK: STATE.update({"status":status,"finished_at":utc(),"db":"connected","last_error":None if not errors else "; ".join(errors)[:1200]})

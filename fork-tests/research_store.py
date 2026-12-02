@@ -47,6 +47,14 @@ DDL = [
  content_sha256 text NOT NULL, byte_length bigint NOT NULL, content_text text NOT NULL
 )""",
 """CREATE INDEX IF NOT EXISTS raw_artifacts_run_idx ON raw_artifacts(run_id, artifact_type)""",
+"""CREATE TABLE IF NOT EXISTS price_observations (
+ price_observation_id bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES research_runs(run_id),
+ observed_at timestamptz NOT NULL, asset_key text NOT NULL, chain_key text NOT NULL,
+ token_address text, symbol text, source text NOT NULL, price_usd numeric,
+ source_timestamp timestamptz, block_number bigint, confidence double precision,
+ payload jsonb NOT NULL, payload_sha256 text NOT NULL
+)""",
+"""CREATE INDEX IF NOT EXISTS price_observations_lookup_idx ON price_observations(asset_key, source, observed_at)""",
 """CREATE TABLE IF NOT EXISTS economic_estimates (
  estimate_id bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES research_runs(run_id),
  observed_at timestamptz NOT NULL, opportunity_key text NOT NULL, chain_key text NOT NULL,
@@ -87,6 +95,7 @@ class ResearchStore:
                     "INSERT INTO schema_migrations(version, description) VALUES (1, %s) ON CONFLICT (version) DO NOTHING",
                     ("initial append-only research schema",)
                 )
+                cur.execute("INSERT INTO schema_migrations(version, description) VALUES (2, %s) ON CONFLICT (version) DO NOTHING", ("historical price evidence and USD economics",))
                 # Render deployments can terminate an in-flight worker. Preserve that run as interrupted
                 # instead of leaving a permanent 'running' row that corrupts later run accounting.
                 cur.execute("""UPDATE research_runs
@@ -154,6 +163,35 @@ class ResearchStore:
 
     def protocol_observation(self, run_id: str, row: dict):
         return self.protocol_observations(run_id,[row])
+
+    def price_observation(self, run_id: str, row: dict) -> int:
+        payload=_json_safe(row.get("payload", {}))
+        digest=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("""INSERT INTO price_observations
+              (run_id,observed_at,asset_key,chain_key,token_address,symbol,source,price_usd,
+               source_timestamp,block_number,confidence,payload,payload_sha256)
+              VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING price_observation_id""",
+              (run_id,utcnow(),row.get("asset_key"),row.get("chain_key"),row.get("token_address"),
+               row.get("symbol"),row.get("source"),row.get("price_usd"),row.get("source_timestamp"),
+               row.get("block_number"),row.get("confidence"),Jsonb(payload),digest))
+            result=cur.fetchone()[0]; conn.commit(); return result
+
+    def economic_estimate(self, run_id: str, row: dict) -> int:
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("""INSERT INTO economic_estimates
+              (run_id,observed_at,opportunity_key,chain_key,protocol,gross_revenue_usd,gas_cost_usd,
+               slippage_usd,protocol_fees_usd,other_costs_usd,net_profit_usd,capital_committed_usd,
+               duration_seconds,annualized_return,evidence_grade,assumptions,source_observation_ids)
+              VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+              RETURNING estimate_id""",
+              (run_id,utcnow(),row.get("opportunity_key"),row.get("chain_key"),row.get("protocol"),
+               row.get("gross_revenue_usd"),row.get("gas_cost_usd"),row.get("slippage_usd"),
+               row.get("protocol_fees_usd"),row.get("other_costs_usd"),row.get("net_profit_usd"),
+               row.get("capital_committed_usd"),row.get("duration_seconds"),row.get("annualized_return"),
+               row.get("evidence_grade"),Jsonb(_json_safe(row.get("assumptions",{}))),
+               row.get("source_observation_ids",[])))
+            result=cur.fetchone()[0]; conn.commit(); return result
 
     def simulation(self, run_id: str, row: dict):
         with self.connect() as conn, conn.cursor() as cur:
