@@ -60,6 +60,8 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         artifact_id=STORE.artifact(run_id,"forge_trace",suite+"-forge-output.log",output[-2_000_000:])
         (LOG_DIR/(suite+"-forge-output.log")).write_text(output,encoding="utf-8",errors="replace")
         outcome="passed" if proc.returncode==0 else "failed"
+        if outcome=="passed" and suite=="liquity" and not re.search(r"liquidatable=\d+ at simulated drop",output):
+            outcome="passed_no_candidate"
         block_match=re.search(r"fork chainid=(\d+) block=(\d+)",output)
         if not block_match: block_match=re.search(r"fork block=(\d+)",output)
         chain_id=int(block_match.group(1)) if block_match and len(block_match.groups())>1 else (1 if suite=="liquity" else None)
@@ -71,9 +73,9 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         reward_wei=int(reward_match.group(1)) if reward_match else None
         gas_cost_wei=int(cost_match.group(1)) if cost_match else None
         net_fee_token=(reward_wei-gas_cost_wei)/1e18 if reward_wei is not None and gas_cost_wei is not None else None
-        drop_match=re.search(r"simulated drop bps=(\\d+)",output)
-        liquidatable_match=re.search(r"liquidatable=(\\d+)",output)
-        preview_match=re.search(r"callReward\\(\\) preview=(\\d+)",output)
+        drop_match=re.search(r"simulated drop bps=(\d+)",output)
+        liquidatable_match=re.search(r"liquidatable=(\d+)",output)
+        preview_match=re.search(r"callReward\(\) preview=(\d+)",output)
         STORE.simulation(run_id,{
           "suite":suite,"chain_key":"ethereum" if suite=="liquity" else "beefy","chain_id":chain_id,
           "fork_block":fork_block,"target_address":os.getenv(target_env) if target_env else None,
@@ -82,9 +84,11 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
           "estimated_gas_cost_native":(gas_cost_wei/1e18) if gas_cost_wei is not None else None,
           "native_reward_delta_wei":str(reward_wei) if reward_wei is not None else None,
           "metrics":{"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),
-                     "forge_test_summary":re.findall(r"(?:Suite result:|Ran \\d+ test suite)",output)[-5:],
+                     "forge_test_summary":re.findall(r"(?:Suite result:|Ran \d+ test suite)",output)[-5:],
                      "simulated_price_drop_bps":int(drop_match.group(1)) if drop_match else None,
-                     "liquidatable_troves":int(liquidatable_match.group(1)) if liquidatable_match else None,
+                     "liquidatable_troves":int(liquidatable_match.group(1)) if liquidatable_match else 0 if suite=="liquity" else None,
+                     "actual_liquidation_executed":bool(re.search(r"liquidatable=\d+ at simulated drop",output)) if suite=="liquity" else None,
+                     "no_candidate_reason":"single_trove_guard_or_none_in_scan" if suite=="liquity" and not re.search(r"liquidatable=\d+ at simulated drop",output) else None,
                      "call_reward_preview_base_units":preview_match.group(1) if preview_match else None,
                      "net_fee_token_before_outer_overhead":net_fee_token,
                      "net_fee_token_symbol":"WETH" if suite=="beefy" and net_fee_token is not None else None,
