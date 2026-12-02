@@ -1,0 +1,15 @@
+services:
+  - type: cron
+    name: fork-tests
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    schedule: "0 */6 * * *"
+    envVars:
+      - key: MAINNET_RPC_URL
+        sync: false
+      - key: BEEFY_RPC_URL
+        sync: false
+      - key: BEEFY_STRATEGY
+        sync: false
+      - key: WARP_SECONDS
+        value: "3600"
