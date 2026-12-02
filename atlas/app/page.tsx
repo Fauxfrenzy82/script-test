@@ -11,10 +11,10 @@ export default function AtlasPage(){
  const [view,setView]=useState<View>('atlas'),[data,setData]=useState<Record<string,any>>({}),[loading,setLoading]=useState(true),[lastRefresh,setLastRefresh]=useState<Date|null>(null),[refreshing,setRefreshing]=useState(false),[selectedArtifact,setSelectedArtifact]=useState<any>(null),[error,setError]=useState(''),[networkBusy,setNetworkBusy]=useState(false);
  const refresh=useCallback(async(quiet=false)=>{if(!quiet)setRefreshing(true);try{const keys=['overview','research','delta','economics','evidence','observatory'];const values=await Promise.all(keys.map(async k=>{const r=await fetch('/api/'+k,{cache:'no-store'});if(!r.ok)throw new Error(k+' returned '+r.status);return [k,await r.json()] as const;}));let network:any={ok:false,error:'Worker network status unavailable'};try{const nr=await fetch('/api/network',{cache:'no-store'});if(nr.ok)network=await nr.json();}catch{}setData({...Object.fromEntries(values),network});setLastRefresh(new Date());setError('');}catch(e){setError(e instanceof Error?e.message:'Refresh failed');}finally{setLoading(false);setRefreshing(false);}},[]);
  useEffect(()=>{refresh();const t=window.setInterval(()=>refresh(true),20000);return()=>window.clearInterval(t);},[refresh]);
- const o=data.overview||{},runs=data.research?.runs||[],econ=data.economics?.estimates||[],artifacts=data.evidence?.artifacts||[],rpc=o.rpc||[],latest=o.latestRun||{},cmp=data.delta?.comparison||{},sources=data.delta?.sources||[];
+ const activeNetwork=data.network?.active_chain||'polygon';
+ const o=data.overview||{},runs=data.research?.runs||[],econ=(data.economics?.estimates||[]).filter((e:any)=>e.chain_key===activeNetwork),artifacts=data.evidence?.artifacts||[],rpc=o.rpc||[],latest=o.latestRun||{},cmp=data.delta?.comparison||{},sources=data.delta?.sources||[];
  const completedAt=o.lastCompletedRun?.finished_at; const age=completedAt?Math.max(0,Math.floor((Date.now()-new Date(completedAt).getTime())/60000)):null;
  const freshness=age==null?'NO RUN':age<90?'RECENT':age<420?'AGING':'STALE',estimate=econ[0];
- const activeNetwork=data.network?.active_chain||'polygon';
  const switchNetwork=async()=>{
   const next=activeNetwork==='polygon'?'ethereum':'polygon';
   const token=window.prompt('Enter the KRATOS worker control token to switch to '+next.toUpperCase()+'. The token is not saved.');
