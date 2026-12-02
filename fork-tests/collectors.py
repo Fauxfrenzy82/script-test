@@ -87,7 +87,10 @@ def collect_beefy_catalog(store,run_id):
               "apy":finite_number(apy),"apr":finite_number(v.get("apr")),
               "last_harvest_block":v.get("lastHarvest") if isinstance(v.get("lastHarvest"),int) else None,"payload":{"vault":v,"apy":apy,"tvl_usd":tvl}})
         count=store.protocol_observations(run_id,rows)
-        return {"ok":True,"vaults_seen":len(vaults),"candidates_persisted":count}
+        return {"ok":True,"vaults_seen":len(vaults),"candidates_persisted":count,
+          "content_hashes":{"vaults":hashlib.sha256(json.dumps(vaults,sort_keys=True).encode()).hexdigest(),
+                            "apy":hashlib.sha256(json.dumps(apys,sort_keys=True).encode()).hexdigest(),
+                            "tvl":hashlib.sha256(json.dumps(tvls,sort_keys=True).encode()).hexdigest()}}
     except Exception as exc:
         store.artifact(run_id,"collector_error","beefy-catalog-error.txt",repr(exc))
         return {"ok":False,"error":type(exc).__name__+": "+str(exc)[:300]}
@@ -121,7 +124,8 @@ def collect_defillama_protocols(store,run_id):
                   "url":p.get("url"),"audits":p.get("audits"),"audit_note":p.get("audit_note")}})
         count=store.protocol_observations(run_id,rows)
         return {"ok":True,"protocols_seen":len(protocols),"chain_observations_persisted":count,
-          "interpretation":"protocol TVL context only; not executable pool liquidity or yield"}
+          "interpretation":"protocol TVL context only; not executable pool liquidity or yield",
+          "content_hash":hashlib.sha256(body.encode()).hexdigest()}
     except Exception as exc:
         store.artifact(run_id,"collector_error","defillama-error.txt",repr(exc))
         return {"ok":False,"error":type(exc).__name__+": "+str(exc)[:300]}
