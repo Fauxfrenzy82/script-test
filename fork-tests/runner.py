@@ -97,7 +97,7 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         preview_match=re.search(r"callReward\(\) preview=(\d+)",output)
         STORE.simulation(run_id,{
           "suite":suite,"chain_key":"ethereum" if suite=="liquity" else network,"chain_id":chain_id,
-          "fork_block":fork_block,"target_address":os.getenv(target_env) if target_env else None,
+          "fork_block":fork_block,"target_address":target if suite=="beefy" else (os.getenv(target_env) if target_env else None),
           "test_name":test_path,"outcome":outcome,"gas_used":int(gas_match.group(1)) if gas_match else None,
           "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
           "estimated_gas_cost_native":(gas_cost_wei/1e18) if gas_cost_wei is not None else None,
@@ -139,7 +139,8 @@ def research_cycle():
     errors=[]; warnings=[]; results=[]
     try:
         STORE.migrate()
-        STORE.start_run(run_id,dict(os.environ),os.getenv("RENDER_GIT_COMMIT"))
+        run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network
+        STORE.start_run(run_id,run_config,os.getenv("RENDER_GIT_COMMIT"))
         log(f"[run:{run_id}] started")
         rpc_rows=collect_rpc(STORE,run_id)
         log(f"[run:{run_id}] rpc endpoints checked={len(rpc_rows)} successful={sum(1 for r in rpc_rows if r.get('success'))}")
@@ -151,8 +152,7 @@ def research_cycle():
         defi=collect_defillama_protocols(STORE,run_id)
         log(f"[run:{run_id}] DefiLlama catalog={json.dumps(defi,sort_keys=True)}")
         if not defi.get("ok"): errors.append("defillama_catalog:"+defi.get("error","failed"))
-        gas_row=next((r for r in rpc_rows if r.get("chain_key")=="beefy" and r.get("gas_price_wei")),None)
-        if not gas_row: gas_row=next((r for r in rpc_rows if r.get("chain_key")=="ethereum" and r.get("gas_price_wei")),None)
+        gas_row=next((r for r in rpc_rows if r.get("chain_key")==network and r.get("gas_price_wei")),None)
         measured_gas=gas_row.get("gas_price_wei") if gas_row else None
         beefy_result=run_forge(run_id,"beefy","test/BeefyHarvest.t.sol","BEEFY_RPC_URL","BEEFY_STRATEGY",measured_gas,network)
         results.append(beefy_result)
@@ -211,7 +211,8 @@ def _scheduled_run(layer, operation):
                       "last_run_id": run_id, "last_error": None})
     network = STATE.get("active_chain", "polygon")
     try:
-        STORE.start_run(run_id, dict(os.environ), os.getenv("RENDER_GIT_COMMIT"))
+        run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network
+        STORE.start_run(run_id, run_config, os.getenv("RENDER_GIT_COMMIT"))
         log(f"[scheduler:{layer}] started run={run_id} active_chain={network}")
         result = operation(run_id, network)
         failed = isinstance(result, dict) and result.get("ok") is False
