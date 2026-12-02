@@ -41,16 +41,20 @@ class CollectorTests(unittest.TestCase):
             def artifact(self,*args): self.artifacts.append(args)
         ts=1_800_000_000
         key="coingecko:polygon-ecosystem-token"
-        fake_price={"coins":{key:{"price":0.25,"timestamp":ts,"symbol":"POL","confidence":0.99}}}
+        reward_address="0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270"
+        reward_key="polygon:"+reward_address
+        fake_price={"coins":{
+            key:{"price":0.25,"timestamp":ts,"symbol":"POL","confidence":0.99},
+            reward_key:{"price":0.249,"timestamp":ts,"symbol":"WMATIC","confidence":0.99}}}
         with patch("collectors.rpc",return_value={"timestamp":hex(ts)}), patch("collectors.http_json",return_value=fake_price):
             store=FakeStore()
             result=collect_beefy_economics(store,"run-id","https://polygon.invalid",123,10**18,2*10**18,
-                                           30_000_000_000,100_000,"polygon")
+                                           30_000_000_000,100_000,"polygon",reward_address)
         self.assertTrue(result["ok"])
         self.assertEqual(result["chain_key"],"polygon")
-        self.assertEqual(result["evidence_grade"],"partial_single_source_wrapped_native_assumption")
+        self.assertEqual(result["evidence_grade"],"partial_upper_bound_crosschecked")
         self.assertEqual(store.estimate["chain_key"],"polygon")
-        self.assertEqual(store.estimate["gross_revenue_usd"],0.25)
+        self.assertEqual(store.estimate["gross_revenue_usd"],0.249)
         self.assertEqual(store.estimate["gas_cost_usd"],0.5)
 
     def test_historical_price_crosscheck_produces_partial_upper_bound(self):
