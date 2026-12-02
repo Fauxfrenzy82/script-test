@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from research_store import ResearchStore
-from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config
+from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config, discover_beefy_fork_target
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -46,12 +46,21 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
     if suite == "beefy":
         rpc = cfg.get("rpc_url")
         target = cfg.get("strategy")
+        vault_target = None
         if not rpc:
             log(f"[suite:{suite}] skipped: no {network} Beefy RPC configured")
             return {"suite":suite,"outcome":"skipped","reason":f"{network} Beefy RPC not configured","chain_key":network}
-        if not target:
-            log(f"[suite:{suite}] skipped: BEEFY_STRATEGY_{network.upper()} not configured; refusing cross-chain strategy reuse")
-            return {"suite":suite,"outcome":"skipped","reason":f"BEEFY_STRATEGY_{network.upper()} not configured","chain_key":network}
+        if not target and network=="polygon":
+            selection=discover_beefy_fork_target(STORE,run_id,network)
+            if selection.get("ok") and selection.get("kind")=="vault":
+                vault_target=selection["address"]
+                log(f"[suite:{suite}] selected Polygon Beefy vault={selection['vault_id']} TVL_USD={selection.get('tvl_usd')} selection={selection.get('selection')}")
+            elif not selection.get("ok"):
+                log(f"[suite:{suite}] skipped: Polygon target discovery failed: {selection.get('error')}")
+                return {"suite":suite,"outcome":"skipped","reason":selection.get("error"),"chain_key":network}
+        if not target and not vault_target:
+            log(f"[suite:{suite}] skipped: no chain-specific Beefy strategy or Polygon vault target available")
+            return {"suite":suite,"outcome":"skipped","reason":"no chain-specific Beefy fork target configured or discoverable","chain_key":network}
     else:
         rpc=os.getenv(rpc_env)
         target=os.getenv(target_env) if target_env else None
@@ -65,7 +74,12 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
     env=os.environ.copy(); env.setdefault("FOUNDRY_PROFILE","ci")
     if suite == "beefy":
         env["BEEFY_RPC_URL"] = rpc
-        env["BEEFY_STRATEGY"] = target
+        if target:
+            env["BEEFY_STRATEGY"] = target
+            env.pop("BEEFY_VAULT_ADDRESS",None)
+        else:
+            env.pop("BEEFY_STRATEGY",None)
+            env["BEEFY_VAULT_ADDRESS"] = vault_target
         env["BEEFY_CHAIN_KEY"] = network
         env["BEEFY_GAS_TOKEN_SYMBOL"] = cfg["gas_token_symbol"]
         env["BEEFY_REWARD_TOKEN_SYMBOL"] = cfg["reward_token_symbol"]
@@ -97,11 +111,13 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         preview_match=re.search(r"callReward\(\) preview=(\d+)",output)
         reward_asset_match=re.search(r"\[reward-asset\] address=(0x[a-fA-F0-9]{40})",output)
         reward_token_address=reward_asset_match.group(1) if reward_asset_match else None
+        resolved_strategy_match=re.search(r"\[resolved-strategy\] address=(0x[a-fA-F0-9]{40})",output)
+        resolved_strategy=resolved_strategy_match.group(1) if resolved_strategy_match else target
         reward_decimals_match=re.search(r"\[reward-asset\] decimals=(\d+)",output)
         reward_token_decimals=int(reward_decimals_match.group(1)) if reward_decimals_match else None
         STORE.simulation(run_id,{
           "suite":suite,"chain_key":"ethereum" if suite=="liquity" else network,"chain_id":chain_id,
-          "fork_block":fork_block,"target_address":target if suite=="beefy" else (os.getenv(target_env) if target_env else None),
+          "fork_block":fork_block,"target_address":resolved_strategy if suite=="beefy" else (os.getenv(target_env) if target_env else None),
           "test_name":test_path,"outcome":outcome,"gas_used":int(gas_match.group(1)) if gas_match else None,
           "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
           "estimated_gas_cost_native":(gas_cost_wei/1e18) if gas_cost_wei is not None else None,
@@ -113,7 +129,7 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
                      "actual_liquidation_executed":bool(re.search(r"liquidatable=\d+ at simulated drop",output)) if suite=="liquity" else None,
                      "no_candidate_reason":"single_trove_guard_or_none_in_scan" if suite=="liquity" and not re.search(r"liquidatable=\d+ at simulated drop",output) else None,
                      "call_reward_preview_base_units":preview_match.group(1) if preview_match else None,
-                     "reward_token_address":reward_token_address,"reward_token_decimals":reward_token_decimals,
+                     "reward_token_address":reward_token_address,"reward_token_decimals":reward_token_decimals,"vault_address":vault_target,
                      "net_fee_token_before_outer_overhead":net_fee_token,
                      
                      "economic_scope":"internal-call gas estimate only; USD valuation is stored separately in economic_estimates; excludes transaction intrinsic/outer overhead",
@@ -127,7 +143,7 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         return {"suite":suite,"outcome":outcome,"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),"artifact_id":artifact_id,
                 "fork_block":fork_block,"gas_used":int(gas_match.group(1)) if gas_match else None,
                 "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
-                "native_reward_delta_wei":reward_wei,"estimated_gas_cost_wei":gas_cost_wei,"reward_token_address":reward_token_address,"reward_token_decimals":reward_token_decimals}
+                "native_reward_delta_wei":reward_wei,"estimated_gas_cost_wei":gas_cost_wei,"reward_token_address":reward_token_address,"reward_token_decimals":reward_token_decimals,"target_address":resolved_strategy,"vault_address":vault_target}
     except Exception as exc:
         err=safe_error(exc); STORE.artifact(run_id,"suite_error",suite+"-error.txt",err)
         STORE.simulation(run_id,{"suite":suite,"chain_key":network if suite=="beefy" else "ethereum",
