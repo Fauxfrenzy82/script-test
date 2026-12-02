@@ -1,29 +1,34 @@
-# Fork tests: Liquity v2 `batchLiquidateTroves` + Beefy `strategy.harvest`
+# Beefy harvest fork test
 
-Foundry fork tests with verbose logging. Tests run against throwaway local forks; they do not submit transactions to mainnet.
+This service runs the Beefy strategy harvest test against a throwaway local Ethereum mainnet fork. It does **not** submit a transaction to mainnet.
 
-## Required GitHub Actions secrets and variables
+## Render web service
 
-- Secret `MAINNET_RPC_URL`: archive-capable Ethereum mainnet RPC.
-- Secret `BEEFY_RPC_URL`: RPC for the chain hosting the Beefy strategy.
-- Variable `BEEFY_STRATEGY`: Beefy strategy contract address.
+Create a Docker web service from this repository with:
+- Root directory: `fork-tests`
+- Dockerfile: `./Dockerfile`
+- Health check path: `/health`
+- Plan: Free is sufficient for the HTTP wrapper and one-off test run (subject to Render's current free-service limits).
 
-## Run locally
+Required environment:
+- `BEEFY_RPC_URL`: Ethereum mainnet RPC URL
+- `BEEFY_STRATEGY`: strategy contract address (default in `render.yaml` is USDf/USDC Convex)
+- `WARP_SECONDS`: optional, defaults to 3600 in the Solidity test
+
+The process starts the test once when the container boots, then remains available as a normal web service. A redeploy/restart runs the test again.
+
+## HTTP endpoints
+
+- `GET /health`: Render health check
+- `GET /status`: test state, timestamps and exit code
+- `GET /logs`: captured Forge trace and Solidity harvest log
+
+The detailed Solidity log is written to `logs/beefy-harvest.log`; Forge stdout/stderr is written to `logs/forge-output.log`.
+
+## Local run
 
 ```bash
-forge install foundry-rs/forge-std
-export MAINNET_RPC_URL=...
-forge test --match-path test/LiquityLiquidate.t.sol -vvvv
-
-export BEEFY_RPC_URL=... BEEFY_STRATEGY=0x...
+export BEEFY_RPC_URL=...
+export BEEFY_STRATEGY=0x3b7434ecaedD847fE2eF872dAf18094F4f386031
 forge test --match-path test/BeefyHarvest.t.sol -vvvv
 ```
-
-## Deployment
-
-`render.yaml` defines an optional Render cron job. GitHub Actions is the primary workflow; use the Actions tab to run `fork-tests` manually or on its configured six-hour schedule.
-
-## Configuration
-
-Liquity: `FORK_BLOCK`, `LIQ_BRANCH`, `MAX_SCAN`, `START_DROP_BPS`, `DROP_STEP_BPS`, `MAX_DROP_BPS`.
-Beefy: `BEEFY_FORK_BLOCK`, `WARP_SECONDS`, `BLOCK_TIME`.
