@@ -168,6 +168,8 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
         if chain_key == "ethereum":
             weth="0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
             chainlink="0x5f4ec3df9cbd43714fe2740f5e3616155c5b8419"
+            if not reward_token_address or reward_token_address.lower()!=weth:
+                raise ValueError("Ethereum strategy native() token is not verified as WETH; refusing mismatched reward valuation")
             historical_url=f"https://coins.llama.fi/prices/historical/{block_ts}/ethereum:{weth}?searchWidth=4h"
             llama=http_json(historical_url,timeout=25)
             coin=(llama.get("coins") or {}).get("ethereum:"+weth)
@@ -208,8 +210,8 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
                 "price_usd":native_price,"source_timestamp":datetime.fromtimestamp(native_source_ts,timezone.utc) if native_source_ts else None,
                 "block_number":int(fork_block),"confidence":None,"payload":price_payload})
         else:
-            # Polygon's native gas asset is POL. Beefy strategies expose their wrapped-native
-            # fee token; the wrapped/native peg is treated as 1:1 and stated explicitly.
+            # Polygon gas is paid in native POL. Price the strategy's actual native() reward
+            # token independently; only a known WMATIC contract may use an explicit peg fallback.
             if not reward_token_address:
                 raise ValueError("Beefy strategy did not expose native() reward-token address; refusing to assume a wrapped-native peg")
             reward_coin_id="polygon:"+reward_token_address.lower()
