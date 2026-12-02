@@ -200,7 +200,7 @@ def _scheduled_run(layer, operation):
             STATE.update({"status": status + ":" + layer, "finished_at": utc(),
                           "last_error": result.get("error") if failed else None})
         log(f"[scheduler:{layer}] finished duration={time.monotonic()-started:.2f}s result={json.dumps(result,default=str)[:1800]}")
-        return not failed
+        return result if not failed else None
     except Exception as exc:
         err = safe_error(exc)
         try:
@@ -210,7 +210,7 @@ def _scheduled_run(layer, operation):
         with LOCK:
             STATE.update({"status": "failed:" + layer, "finished_at": utc(), "last_error": err})
         log(f"[scheduler:{layer}] ERROR {err}")
-        return False
+        return None
     finally:
         RUN_LOCK.release()
 
@@ -220,11 +220,27 @@ def _rpc_layer(run_id):
             "successful": sum(1 for r in rows if r.get("success")),
             "failures": [r.get("chain_key") for r in rows if not r.get("success")]}
 
+_LAST_DISCOVERY_FINGERPRINT = None
+
 def _discovery_layer(run_id):
+    global _LAST_DISCOVERY_FINGERPRINT
     beefy = collect_beefy_catalog(STORE, run_id)
     defi = collect_defillama_protocols(STORE, run_id)
-    return {"ok": beefy.get("ok", False) and defi.get("ok", False),
-            "beefy": beefy, "defillama": defi}
+    ok = beefy.get("ok", False) and defi.get("ok", False)
+    fingerprints = {
+        "beefy": beefy.get("content_hashes"),
+        "defillama": defi.get("content_hash"),
+    }
+    changed = None
+    if ok:
+        fingerprint = json.dumps(fingerprints, sort_keys=True)
+        changed = _LAST_DISCOVERY_FINGERPRINT is not None and fingerprint != _LAST_DISCOVERY_FINGERPRINT
+        _LAST_DISCOVERY_FINGERPRINT = fingerprint
+    # Adapt only within a bounded range: changed catalogues get checked in 5m;
+    # stable catalogues back off to 30m. First successful pass establishes baseline.
+    next_interval = 600 if changed is None else (300 if changed else 1800)
+    return {"ok": ok, "beefy": beefy, "defillama": defi,
+            "catalogue_changed": changed, "next_interval_seconds": next_interval}
 
 def _economics_layer(run_id):
     # Revalue the most recent successful Beefy fork evidence; never fabricate a new simulation.
@@ -272,8 +288,9 @@ def scheduler():
         now = time.monotonic()
         for name, operation in operations.items():
             if now >= due[name]:
-                _scheduled_run(name, operation)
-                due[name] = time.monotonic() + SCHEDULE[name]
+                result = _scheduled_run(name, operation)
+                interval = result.get("next_interval_seconds", SCHEDULE[name]) if isinstance(result, dict) else SCHEDULE[name]
+                due[name] = time.monotonic() + max(30, int(interval))
         time.sleep(1)
 
 class Handler(BaseHTTPRequestHandler):
