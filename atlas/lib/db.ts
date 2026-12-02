@@ -2,7 +2,7 @@ import postgres from 'postgres';
 declare global { var kratosSql: ReturnType<typeof postgres> | undefined; }
 export function db() {
   if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is not configured');
-  if (!global.kratosSql) global.kratosSql = postgres(process.env.DATABASE_URL, { max: 3, idle_timeout: 20, connect_timeout: 8, prepare: false, ssl: 'require', application_name: 'kratos-atlas-readonly' });
+  if (!global.kratosSql) global.kratosSql = postgres(process.env.DATABASE_URL, { max: 3, idle_timeout: 20, connect_timeout: 8, prepare: false, ssl: 'require' });
   return global.kratosSql;
 }
 export function json(data: unknown, status = 200) {
