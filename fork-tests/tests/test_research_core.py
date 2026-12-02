@@ -1,7 +1,7 @@
 import io, json, unittest
 from decimal import Decimal
 from unittest.mock import patch
-from collectors import CHAINS, endpoint_label, rpc, collect_beefy_economics, beefy_config
+from collectors import CHAINS, endpoint_label, rpc, collect_beefy_economics, beefy_config, discover_beefy_fork_target
 from research_store import DDL
 
 class CollectorTests(unittest.TestCase):
@@ -13,6 +13,26 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(CHAINS["base"][1],8453)
         self.assertEqual(CHAINS["optimism"][1],10)
         self.assertEqual(CHAINS["polygon"][1],137)
+    def test_polygon_target_discovery_selects_active_highest_tvl_vault(self):
+        class FakeStore:
+            def __init__(self): self.artifacts=[]
+            def artifact(self,*args): self.artifacts.append(args)
+        vaults=[
+            {"id":"polygon-small","chain":"polygon","status":"active","earnContractAddress":"0x"+"11"*20,"name":"Small"},
+            {"id":"polygon-large","chain":"polygon","status":"active","earnContractAddress":"0x"+"22"*20,"name":"Large"},
+            {"id":"ethereum-large","chain":"ethereum","status":"active","earnContractAddress":"0x"+"33"*20,"name":"Wrong chain"}]
+        apys={"polygon-small":0.04,"polygon-large":0.08}
+        tvls={"polygon-small":100000,"polygon-large":900000}
+        with patch.dict("os.environ",{},clear=True), patch("collectors.http_json",side_effect=[vaults,apys,tvls]):
+            store=FakeStore()
+            result=discover_beefy_fork_target(store,"run-id","polygon")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["kind"],"vault")
+        self.assertEqual(result["vault_id"],"polygon-large")
+        self.assertEqual(result["address"],"0x"+"22"*20)
+        self.assertEqual(result["selection"],"highest_reported_tvl_active_polygon_vault")
+        self.assertEqual(len(store.artifacts),1)
+
     def test_polygon_beefy_config_never_falls_back_to_ethereum_strategy(self):
         with patch.dict("os.environ", {"POLYGON_RPC_URL":"https://polygon.invalid","BEEFY_STRATEGY":"0x"+"11"*20}, clear=True):
             cfg=beefy_config("polygon")
