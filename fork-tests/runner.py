@@ -276,21 +276,27 @@ def _deep_verification_layer(run_id):
             "suites": results}
 
 def scheduler():
-    # Independent clocks; each layer gets its own run/evidence record. A shared lock prevents overlap.
+    # Separate clocks and worker threads: a long fork test must not stall 2-minute RPC sampling.
     operations = {
         "rpc": _rpc_layer,
         "discovery": _discovery_layer,
         "economics": _economics_layer,
         "deep_verification": _deep_verification_layer,
     }
-    due = {name: 0.0 for name in operations}  # run each layer once after startup
+    due = {name: 0.0 for name in operations}
+
+    def execute_and_reschedule(name, operation):
+        result = _scheduled_run(name, operation)
+        interval = result.get("next_interval_seconds", SCHEDULE[name]) if isinstance(result, dict) else SCHEDULE[name]
+        due[name] = time.monotonic() + max(30, int(interval))
+
     while True:
         now = time.monotonic()
         for name, operation in operations.items():
             if now >= due[name]:
-                result = _scheduled_run(name, operation)
-                interval = result.get("next_interval_seconds", SCHEDULE[name]) if isinstance(result, dict) else SCHEDULE[name]
-                due[name] = time.monotonic() + max(30, int(interval))
+                due[name] = now + SCHEDULE[name]
+                threading.Thread(target=execute_and_reschedule, args=(name, operation),
+                                 daemon=True, name="research-" + name).start()
         time.sleep(1)
 
 class Handler(BaseHTTPRequestHandler):
