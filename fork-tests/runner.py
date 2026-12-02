@@ -169,7 +169,7 @@ def research_cycle():
     errors=[]; warnings=[]; results=[]
     try:
         STORE.migrate()
-        run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network
+        run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network; run_config["RESEARCH_LAYER"]="full_cycle"
         STORE.start_run(run_id,run_config,os.getenv("RENDER_GIT_COMMIT"))
         log(f"[run:{run_id}] started active_chain={network}")
         rpc_rows=collect_rpc(STORE,run_id)
@@ -241,7 +241,7 @@ def _scheduled_run(layer, operation):
                       "last_run_id": run_id, "last_error": None})
     network = STATE.get("active_chain", "polygon")
     try:
-        run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network
+        run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network; run_config["RESEARCH_LAYER"]=layer
         STORE.start_run(run_id, run_config, os.getenv("RENDER_GIT_COMMIT"))
         log(f"[scheduler:{layer}] started run={run_id} active_chain={network}")
         result = operation(run_id, network)
