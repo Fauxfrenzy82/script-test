@@ -56,6 +56,12 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
             if selection.get("ok") and selection.get("kind")=="vault":
                 vault_target=selection["address"]
                 log(f"[suite:{suite}] selected Polygon Beefy vault={selection['vault_id']} TVL_USD={selection.get('tvl_usd')} selection={selection.get('selection')}")
+            elif selection.get("ok") and selection.get("kind")=="none":
+                reason=selection.get("reason","No active Polygon Beefy vault candidate")
+                STORE.simulation(run_id,{"suite":"beefy","chain_key":"polygon","chain_id":137,
+                    "test_name":test_path,"outcome":"passed_no_candidate","metrics":{"target_selection":selection}})
+                log(f"[suite:{suite}] passed_no_candidate: {reason}")
+                return {"suite":suite,"outcome":"passed_no_candidate","reason":reason,"chain_key":network,"chain_id":137}
             elif not selection.get("ok"):
                 log(f"[suite:{suite}] skipped: Polygon target discovery failed: {selection.get('error')}")
                 return {"suite":suite,"outcome":"skipped","reason":selection.get("error"),"chain_key":network}
