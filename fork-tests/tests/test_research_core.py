@@ -49,7 +49,7 @@ class CollectorTests(unittest.TestCase):
         with patch("collectors.rpc",return_value={"timestamp":hex(ts)}), patch("collectors.http_json",return_value=fake_price):
             store=FakeStore()
             result=collect_beefy_economics(store,"run-id","https://polygon.invalid",123,10**18,2*10**18,
-                                           30_000_000_000,100_000,"polygon",reward_address)
+                                           30_000_000_000,100_000,"polygon",reward_address,18)
         self.assertTrue(result["ok"])
         self.assertEqual(result["chain_key"],"polygon")
         self.assertEqual(result["evidence_grade"],"partial_upper_bound_crosschecked")
@@ -79,7 +79,7 @@ class CollectorTests(unittest.TestCase):
             "price":3000.0,"timestamp":ts,"symbol":"WETH","confidence":0.99}}}
         store=FakeStore()
         with patch("collectors.rpc",side_effect=fake_rpc), patch("collectors.http_json",return_value=fake_price):
-            result=collect_beefy_economics(store,"run-id","https://rpc.invalid",123,10**15,10**15,chain_key="ethereum",reward_token_address="0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2")
+            result=collect_beefy_economics(store,"run-id","https://rpc.invalid",123,10**15,10**15,chain_key="ethereum",reward_token_address="0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",reward_token_decimals=18)
         self.assertTrue(result["ok"])
         self.assertEqual(result["evidence_grade"],"partial_upper_bound_crosschecked")
         self.assertEqual(store.estimate["source_observation_ids"],[1,2])
