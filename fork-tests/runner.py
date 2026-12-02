@@ -97,7 +97,7 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
             outcome="passed_no_candidate"
         block_match=re.search(r"fork chainid=(\d+) block=(\d+)",output)
         if not block_match: block_match=re.search(r"fork block=(\d+)",output)
-        chain_id=int(block_match.group(1)) if block_match and len(block_match.groups())>1 else (1 if suite=="liquity" else None)
+        chain_id=int(block_match.group(1)) if block_match and len(block_match.groups())>1 else (cfg["chain_id"] if suite=="beefy" else 1 if suite=="liquity" else None)
         fork_block=int(block_match.group(2)) if block_match and len(block_match.groups())>1 else (int(block_match.group(1)) if block_match else None)
         gas_match=re.search(r"(?:harvest ok|batchLiquidateTroves ok),? gas~(\d+)",output)
         reward_match=re.search(r"(?:fee-token|harvester native) delta=(\d+)",output)
