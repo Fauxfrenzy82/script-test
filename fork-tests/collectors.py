@@ -252,7 +252,7 @@ def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_
             spread_bps=(abs(reward_price-native_price)/((reward_price+native_price)/2))*Decimal(10000)
             reward_age=(block_ts-reward_source_ts) if reward_source_ts else 10**9
             native_age=(block_ts-native_source_ts) if native_source_ts else 10**9
-            fresh=(reward_age<=3600 and 0<=native_age<=3600)
+            fresh=(0<=reward_age<=3600 and 0<=native_age<=3600)
             grade="partial_upper_bound_crosschecked" if fresh and spread_bps<=100 else (
                 "price_disagreement" if spread_bps>100 else "stale_price_evidence")
             price_payload={"reward_price_record":coin,"chainlink_round_data":raw,
