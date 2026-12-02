@@ -3,7 +3,9 @@ FROM ghcr.io/foundry-rs/foundry:latest
 WORKDIR /app
 COPY . .
 
-# Python hosts the HTTP health/status/log endpoints required by Render web services.
+# The upstream Foundry image runs as an unprivileged user; switch to root only
+# for installing the small Python HTTP runtime used by Render's web-service port.
+USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 
