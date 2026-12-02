@@ -35,12 +35,22 @@ contract BeefyHarvestForkTest is Test {
         uint256 blk = vm.envOr("BEEFY_FORK_BLOCK", uint256(0));
         if (blk > 0) vm.createSelectFork(rpc, blk);
         else vm.createSelectFork(rpc);
-        strat = vm.envAddress("BEEFY_STRATEGY");
+        address explicitStrategy = vm.envOr("BEEFY_STRATEGY", address(0));
+        if (explicitStrategy != address(0)) {
+            strat = explicitStrategy;
+        } else {
+            address vault = vm.envAddress("BEEFY_VAULT_ADDRESS");
+            (bool strategyOk, bytes memory strategyData) = vault.staticcall(abi.encodeWithSignature("strategy()"));
+            require(strategyOk && strategyData.length >= 32, "Beefy vault strategy() lookup failed");
+            strat = abi.decode(strategyData, (address));
+            _log(string.concat("[vault] address=", vm.toString(vault)));
+        }
+        _log(string.concat("[resolved-strategy] address=", vm.toString(strat)));
         harvester = makeAddr("harvester");
         simulatedGasPrice = vm.envOr("SIM_GAS_PRICE_WEI", block.basefee);
         vm.txGasPrice(simulatedGasPrice);
         _log(string.concat("simulated gas price wei=", vm.toString(simulatedGasPrice), " basefee wei=", vm.toString(block.basefee)));
-        require(strat.code.length > 0, "BEEFY_STRATEGY has no code on this chain");
+        require(strat.code.length > 0, "Resolved Beefy strategy has no code on selected chain");
         (bool nativeOk, address nativeToken) = _tryAddr("native()");
         if (nativeOk) {
             _log(string.concat("[reward-asset] address=", vm.toString(nativeToken)));
