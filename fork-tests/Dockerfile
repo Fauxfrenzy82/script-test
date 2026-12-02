@@ -1,13 +1,17 @@
-# Used by Render (cron job) to run the same forge fork tests on a schedule.
 FROM ghcr.io/foundry-rs/foundry:latest
 
 WORKDIR /app
 COPY . .
 
-# vendor forge-std if the repo doesn't have it as a submodule
+# Python hosts the HTTP health/status/log endpoints required by Render web services.
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Vendor forge-std when it is not included as a git submodule.
 RUN [ -d lib/forge-std ] || git clone --depth 1 https://github.com/foundry-rs/forge-std lib/forge-std
 RUN mkdir -p logs
 
 ENV FOUNDRY_PROFILE=ci
-ENTRYPOINT ["/bin/sh", "-c"]
-CMD ["forge test --match-path 'test/LiquityLiquidate.t.sol' -vvvv; if [ -n \"$BEEFY_STRATEGY\" ]; then forge test --match-path 'test/BeefyHarvest.t.sol' -vvvv; fi"]
+ENV PORT=10000
+EXPOSE 10000
+CMD ["python3", "runner.py"]
