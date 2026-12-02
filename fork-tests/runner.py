@@ -95,6 +95,8 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         drop_match=re.search(r"simulated drop bps=(\d+)",output)
         liquidatable_match=re.search(r"liquidatable=(\d+)",output)
         preview_match=re.search(r"callReward\(\) preview=(\d+)",output)
+        reward_asset_match=re.search(r"\[reward-asset\] address=(0x[a-fA-F0-9]{40})",output)
+        reward_token_address=reward_asset_match.group(1) if reward_asset_match else None
         STORE.simulation(run_id,{
           "suite":suite,"chain_key":"ethereum" if suite=="liquity" else network,"chain_id":chain_id,
           "fork_block":fork_block,"target_address":target if suite=="beefy" else (os.getenv(target_env) if target_env else None),
@@ -109,6 +111,7 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
                      "actual_liquidation_executed":bool(re.search(r"liquidatable=\d+ at simulated drop",output)) if suite=="liquity" else None,
                      "no_candidate_reason":"single_trove_guard_or_none_in_scan" if suite=="liquity" and not re.search(r"liquidatable=\d+ at simulated drop",output) else None,
                      "call_reward_preview_base_units":preview_match.group(1) if preview_match else None,
+                     "reward_token_address":reward_token_address,
                      "net_fee_token_before_outer_overhead":net_fee_token,
                      
                      "economic_scope":"internal-call gas estimate only; USD valuation is stored separately in economic_estimates; excludes transaction intrinsic/outer overhead",
@@ -122,7 +125,7 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         return {"suite":suite,"outcome":outcome,"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),"artifact_id":artifact_id,
                 "fork_block":fork_block,"gas_used":int(gas_match.group(1)) if gas_match else None,
                 "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
-                "native_reward_delta_wei":reward_wei,"estimated_gas_cost_wei":gas_cost_wei}
+                "native_reward_delta_wei":reward_wei,"estimated_gas_cost_wei":gas_cost_wei,"reward_token_address":reward_token_address}
     except Exception as exc:
         err=safe_error(exc); STORE.artifact(run_id,"suite_error",suite+"-error.txt",err)
         STORE.simulation(run_id,{"suite":suite,"test_name":test_path,"outcome":"error","metrics":{"error":err}})
@@ -160,7 +163,7 @@ def research_cycle():
             economics=collect_beefy_economics(STORE,run_id,beefy_config(network).get("rpc_url"),
                 beefy_result.get("fork_block"),beefy_result.get("native_reward_delta_wei"),
                 beefy_result.get("estimated_gas_cost_wei"),beefy_result.get("simulated_gas_price_wei"),
-                beefy_result.get("gas_used"),network)
+                beefy_result.get("gas_used"),network,beefy_result.get("reward_token_address"))
             log(f"[run:{run_id}] Beefy economics={json.dumps(economics,sort_keys=True)}")
             if not economics.get("ok"): warnings.append("beefy_economics:"+economics.get("error","unavailable"))
         results.append(run_forge(run_id,"liquity","test/LiquityLiquidate.t.sol","MAINNET_RPC_URL") if network=="ethereum" else {"suite":"liquity","outcome":"skipped","reason":"Liquity V2 suite is Ethereum-specific","chain_key":"ethereum"})
@@ -271,7 +274,7 @@ def _economics_layer(run_id, network=None):
     with STORE.connect() as conn:
         row = conn.execute("""SELECT s.fork_block, s.native_reward_delta_wei,
             (s.estimated_gas_cost_native::numeric * 1000000000000000000)::numeric(78,0)::text,
-            s.simulated_gas_price_wei::text, s.gas_used, s.observed_at
+            s.simulated_gas_price_wei::text, s.gas_used, s.metrics->>'reward_token_address', s.observed_at
             FROM simulation_results s
             WHERE s.suite='beefy' AND s.chain_key=%s AND s.outcome='passed' AND s.fork_block IS NOT NULL
               AND s.native_reward_delta_wei IS NOT NULL AND s.estimated_gas_cost_native IS NOT NULL
@@ -281,10 +284,10 @@ def _economics_layer(run_id, network=None):
             ORDER BY observed_at DESC LIMIT 1""", (network,)).fetchone()
     if not row:
         return {"ok": True, "skipped": True, "reason": "no successful Beefy fork evidence yet"}
-    if latest_estimate and latest_estimate[0] >= row[5]:
+    if latest_estimate and latest_estimate[0] >= row[6]:
         return {"ok": True, "skipped": True, "reason": "latest simulation already has an economic estimate"}
     return collect_beefy_economics(STORE, run_id, beefy_config(network).get("rpc_url"),
-                                   row[0], str(row[1]), str(row[2]), row[3], row[4], network)
+                                   row[0], str(row[1]), str(row[2]), row[3], row[4], network, row[5])
 
 def _deep_verification_layer(run_id, network=None):
     rpc_rows = collect_rpc(STORE, run_id)
