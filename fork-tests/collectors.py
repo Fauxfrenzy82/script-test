@@ -4,13 +4,33 @@ import json, os, time, re, hashlib, math, urllib.request
 from decimal import Decimal
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
-from datetime import datetime, timezone
 
 CHAINS = {
  "ethereum": ("MAINNET_RPC_URL", 1), "arbitrum": ("ARBITRUM_RPC_URL",42161),
  "base": ("BASE_RPC_URL",8453), "optimism": ("OPTIMISM_RPC_URL",10),
  "polygon": ("POLYGON_RPC_URL",137)
 }
+CHAIN_IDS = {"ethereum": 1, "polygon": 137}
+POLYGON_NATIVE_PRICE_ID = "coingecko:polygon-ecosystem-token"
+POLYGON_NATIVE_TOKEN = "0x0000000000000000000000000000000000001010"
+
+def active_chain():
+    chain = os.getenv("ACTIVE_CHAIN", "polygon").strip().lower()
+    if chain not in CHAIN_IDS:
+        raise ValueError(f"Unsupported ACTIVE_CHAIN={chain!r}; supported: {', '.join(CHAIN_IDS)}")
+    return chain
+
+def beefy_config(chain=None):
+    chain = chain or active_chain()
+    if chain == "polygon":
+        return {"chain_key": chain, "chain_id": 137,
+                "rpc_url": os.getenv("BEEFY_RPC_URL_POLYGON") or os.getenv("POLYGON_RPC_URL"),
+                "strategy": os.getenv("BEEFY_STRATEGY_POLYGON"),
+                "gas_token_symbol": "POL", "reward_token_symbol": "WPOL"}
+    return {"chain_key": "ethereum", "chain_id": 1,
+            "rpc_url": os.getenv("BEEFY_RPC_URL_ETHEREUM") or os.getenv("BEEFY_RPC_URL") or os.getenv("MAINNET_RPC_URL"),
+            "strategy": os.getenv("BEEFY_STRATEGY_ETHEREUM") or os.getenv("BEEFY_STRATEGY"),
+            "gas_token_symbol": "ETH", "reward_token_symbol": "WETH"}
 def finite_number(value):
     return value if isinstance(value,(int,float)) and math.isfinite(value) else None
 
@@ -51,8 +71,11 @@ def collect_rpc(store,run_id):
         url=os.getenv(env)
         if url and url not in seen:
             seen.add(url); results.append(probe_rpc(store,run_id,chain,url,expected))
-    url=os.getenv("BEEFY_RPC_URL")
-    if url and url not in seen: results.append(probe_rpc(store,run_id,"beefy",url,None))
+    # Chain-specific Beefy endpoints are probed under their actual chain identity.
+    for chain, env_name in (("ethereum", "BEEFY_RPC_URL_ETHEREUM"), ("polygon", "BEEFY_RPC_URL_POLYGON")):
+        url=os.getenv(env_name)
+        if url and url not in seen:
+            seen.add(url); results.append(probe_rpc(store,run_id,chain,url,CHAIN_IDS[chain]))
     return results
 
 def http_json(url,timeout=25):
@@ -131,80 +154,120 @@ def collect_defillama_protocols(store,run_id):
         return {"ok":False,"error":type(exc).__name__+": "+str(exc)[:300]}
 
 
-def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_wei,gas_price_wei=None,gas_used=None):
-    """Value the harvester's WETH reward and ETH gas estimate at the exact fork block."""
-    weth="0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
-    chainlink="0x5f4ec3df9cbd43714fe2740f5e3616155c5b8419"
+def collect_beefy_economics(store,run_id,rpc_url,fork_block,reward_wei,gas_cost_wei,gas_price_wei=None,gas_used=None,chain_key="ethereum"):
+    """Value a Beefy wrapped-native reward and native gas at the exact fork block."""
     try:
+        if chain_key not in CHAIN_IDS:
+            raise ValueError(f"Unsupported Beefy economics chain: {chain_key}")
         if not rpc_url or fork_block is None or reward_wei is None or gas_cost_wei is None:
             raise ValueError("missing RPC URL, fork block, reward amount, or gas estimate")
         block=rpc(rpc_url,"eth_getBlockByNumber",[hex(int(fork_block)),False])
         if not block: raise ValueError("fork block unavailable from RPC")
         block_ts=int(block["timestamp"],16)
-        historical_url=f"https://coins.llama.fi/prices/historical/{block_ts}/ethereum:{weth}?searchWidth=4h"
-        llama=http_json(historical_url,timeout=25)
-        coin=(llama.get("coins") or {}).get("ethereum:"+weth)
-        if not coin or not isinstance(coin.get("price"),(int,float)) or coin["price"]<=0:
-            raise ValueError("DefiLlama has no valid historical WETH price for the fork block")
-        llama_ts=int(coin.get("timestamp") or 0)
-        # Chainlink AggregatorV3Interface: latestRoundData() and decimals(), both read at fork block.
-        raw=rpc(rpc_url,"eth_call",[{"to":chainlink,"data":"0xfeaf968c"},hex(int(fork_block))])
-        decimals=int(rpc(rpc_url,"eth_call",[{"to":chainlink,"data":"0x313ce567"},hex(int(fork_block))]),16)
-        if not isinstance(raw,str) or len(raw)<2+64*5: raise ValueError("unexpected Chainlink latestRoundData response")
-        answer=int(raw[2+64:2+128],16)
-        if answer >= 2**255: answer-=2**256
-        updated_at=int(raw[2+192:2+256],16)
-        eth_price=Decimal(answer)/(Decimal(10)**decimals)
-        weth_price=Decimal(str(coin["price"]))
-        if eth_price<=0: raise ValueError("Chainlink ETH/USD answer is not positive")
-        weth_source_ts=datetime.fromtimestamp(llama_ts,timezone.utc) if llama_ts else None
-        eth_source_ts=datetime.fromtimestamp(updated_at,timezone.utc) if updated_at else None
-        weth_id=store.price_observation(run_id,{"asset_key":"ethereum:WETH","chain_key":"ethereum",
-          "token_address":weth,"symbol":coin.get("symbol") or "WETH","source":"defillama-coins-historical",
-          "price_usd":weth_price,"source_timestamp":weth_source_ts,"block_number":int(fork_block),
-          "confidence":coin.get("confidence"),"payload":{"requested_block_timestamp":block_ts,"price_record":coin,
-          "endpoint":"coins.llama.fi/prices/historical"}})
-        eth_id=store.price_observation(run_id,{"asset_key":"ethereum:ETH","chain_key":"ethereum",
-          "token_address":chainlink,"symbol":"ETH/USD","source":"chainlink-aggregator-v3",
-          "price_usd":eth_price,"source_timestamp":eth_source_ts,"block_number":int(fork_block),
-          "confidence":None,"payload":{"feed":chainlink,"decimals":decimals,"round_data":raw,
-          "answer":str(answer),"updated_at":updated_at,"block_timestamp":block_ts}})
-        spread_bps=(abs(weth_price-eth_price)/((weth_price+eth_price)/2))*Decimal(10000)
-        weth_age=abs(block_ts-llama_ts) if llama_ts else 10**9
-        eth_age=(block_ts-updated_at) if updated_at else 10**9
-        fresh=(weth_age<=3600 and 0<=eth_age<=3600)
-        grade="partial_upper_bound_crosschecked" if fresh and spread_bps<=100 else (
-          "price_disagreement" if spread_bps>100 else "stale_price_evidence")
+
+        if chain_key == "ethereum":
+            weth="0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+            chainlink="0x5f4ec3df9cbd43714fe2740f5e3616155c5b8419"
+            historical_url=f"https://coins.llama.fi/prices/historical/{block_ts}/ethereum:{weth}?searchWidth=4h"
+            llama=http_json(historical_url,timeout=25)
+            coin=(llama.get("coins") or {}).get("ethereum:"+weth)
+            if not coin or not isinstance(coin.get("price"),(int,float)) or coin["price"]<=0:
+                raise ValueError("DefiLlama has no valid historical WETH price for the fork block")
+            llama_ts=int(coin.get("timestamp") or 0)
+            raw=rpc(rpc_url,"eth_call",[{"to":chainlink,"data":"0xfeaf968c"},hex(int(fork_block))])
+            decimals=int(rpc(rpc_url,"eth_call",[{"to":chainlink,"data":"0x313ce567"},hex(int(fork_block))]),16)
+            if not isinstance(raw,str) or len(raw)<2+64*5: raise ValueError("unexpected Chainlink latestRoundData response")
+            answer=int(raw[2+64:2+128],16)
+            if answer >= 2**255: answer-=2**256
+            updated_at=int(raw[2+192:2+256],16)
+            native_price=Decimal(answer)/(Decimal(10)**decimals)
+            reward_price=Decimal(str(coin["price"]))
+            if native_price<=0: raise ValueError("Chainlink ETH/USD answer is not positive")
+            reward_source_ts=llama_ts
+            native_source_ts=updated_at
+            reward_asset_key="ethereum:WETH"
+            native_asset_key="ethereum:ETH"
+            reward_token_address=weth
+            native_token_address=chainlink
+            reward_symbol="WETH"
+            native_symbol="ETH"
+            spread_bps=(abs(reward_price-native_price)/((reward_price+native_price)/2))*Decimal(10000)
+            reward_age=abs(block_ts-reward_source_ts) if reward_source_ts else 10**9
+            native_age=(block_ts-native_source_ts) if native_source_ts else 10**9
+            fresh=(reward_age<=3600 and 0<=native_age<=3600)
+            grade="partial_upper_bound_crosschecked" if fresh and spread_bps<=100 else (
+                "price_disagreement" if spread_bps>100 else "stale_price_evidence")
+            price_payload={"reward_price_record":coin,"chainlink_round_data":raw,
+                           "chainlink_feed":chainlink,"chainlink_decimals":decimals}
+            reward_price_id=store.price_observation(run_id,{"asset_key":reward_asset_key,"chain_key":chain_key,
+                "token_address":reward_token_address,"symbol":reward_symbol,"source":"defillama-coins-historical",
+                "price_usd":reward_price,"source_timestamp":datetime.fromtimestamp(reward_source_ts,timezone.utc) if reward_source_ts else None,
+                "block_number":int(fork_block),"confidence":coin.get("confidence"),"payload":price_payload})
+            native_price_id=store.price_observation(run_id,{"asset_key":native_asset_key,"chain_key":chain_key,
+                "token_address":native_token_address,"symbol":native_symbol,"source":"chainlink-aggregator-v3",
+                "price_usd":native_price,"source_timestamp":datetime.fromtimestamp(native_source_ts,timezone.utc) if native_source_ts else None,
+                "block_number":int(fork_block),"confidence":None,"payload":price_payload})
+        else:
+            # Polygon's native gas asset is POL. Beefy strategies expose their wrapped-native
+            # fee token; the wrapped/native peg is treated as 1:1 and stated explicitly.
+            price_url=f"https://coins.llama.fi/prices/historical/{block_ts}/{POLYGON_NATIVE_PRICE_ID}?searchWidth=4h"
+            price_data=http_json(price_url,timeout=25)
+            coin=(price_data.get("coins") or {}).get(POLYGON_NATIVE_PRICE_ID)
+            if not coin or not isinstance(coin.get("price"),(int,float)) or coin["price"]<=0:
+                raise ValueError("DefiLlama has no valid historical POL price for the Polygon fork block")
+            price_ts=int(coin.get("timestamp") or 0)
+            native_price=Decimal(str(coin["price"]))
+            reward_price=native_price
+            reward_source_ts=native_source_ts=price_ts
+            reward_asset_key="polygon:wrapped-native"
+            native_asset_key="polygon:POL"
+            reward_token_address=None
+            native_token_address=POLYGON_NATIVE_TOKEN
+            reward_symbol="WPOL"
+            native_symbol="POL"
+            spread_bps=Decimal(0)
+            reward_age=native_age=abs(block_ts-price_ts) if price_ts else 10**9
+            fresh=reward_age<=3600
+            grade="partial_single_source_wrapped_native_assumption" if fresh else "stale_price_evidence"
+            price_payload={"price_record":coin,"price_id":POLYGON_NATIVE_PRICE_ID,
+                           "wrapped_native_assumption":"1 WPOL = 1 POL; verify strategy native() token"}
+            reward_price_id=store.price_observation(run_id,{"asset_key":reward_asset_key,"chain_key":chain_key,
+                "token_address":reward_token_address,"symbol":reward_symbol,"source":"defillama-coingecko-historical",
+                "price_usd":reward_price,"source_timestamp":datetime.fromtimestamp(price_ts,timezone.utc) if price_ts else None,
+                "block_number":int(fork_block),"confidence":coin.get("confidence"),"payload":price_payload})
+            native_price_id=store.price_observation(run_id,{"asset_key":native_asset_key,"chain_key":chain_key,
+                "token_address":native_token_address,"symbol":native_symbol,"source":"defillama-coingecko-historical",
+                "price_usd":native_price,"source_timestamp":datetime.fromtimestamp(price_ts,timezone.utc) if price_ts else None,
+                "block_number":int(fork_block),"confidence":coin.get("confidence"),"payload":price_payload})
+
         reward_native=Decimal(int(reward_wei))/Decimal(10**18)
         gas_native=Decimal(int(gas_cost_wei))/Decimal(10**18)
-        gross_usd=reward_native*weth_price
-        gas_usd=gas_native*eth_price
+        gross_usd=reward_native*reward_price
+        gas_usd=gas_native*native_price
         net_usd=gross_usd-gas_usd
         estimate_id=store.economic_estimate(run_id,{"opportunity_key":"beefy-harvest-caller-reward",
-          "chain_key":"ethereum","protocol":"beefy","gross_revenue_usd":gross_usd,
+          "chain_key":chain_key,"protocol":"beefy","gross_revenue_usd":gross_usd,
           "gas_cost_usd":gas_usd,"slippage_usd":Decimal(0),"protocol_fees_usd":Decimal(0),
-          "other_costs_usd":None,"net_profit_usd":net_usd if grade=="partial_upper_bound_crosschecked" else None,"capital_committed_usd":None,
-          "duration_seconds":None,"annualized_return":None,"evidence_grade":grade,
-          "source_observation_ids":[weth_id,eth_id],"assumptions":{
-            "fork_block":int(fork_block),"fork_block_timestamp":block_ts,
-            "gross_reward_token":"WETH","gross_reward_wei":str(reward_wei),
-            "gas_token":"ETH","internal_gas_cost_wei":str(gas_cost_wei),
+          "other_costs_usd":None,"net_profit_usd":net_usd if fresh and grade not in ("price_disagreement","stale_price_evidence") else None,
+          "capital_committed_usd":None,"duration_seconds":None,"annualized_return":None,"evidence_grade":grade,
+          "source_observation_ids":[reward_price_id,native_price_id],"assumptions":{
+            "chain_key":chain_key,"chain_id":CHAIN_IDS[chain_key],"fork_block":int(fork_block),
+            "fork_block_timestamp":block_ts,"gross_reward_token":reward_symbol,"gross_reward_wei":str(reward_wei),
+            "gas_token":native_symbol,"internal_gas_cost_wei":str(gas_cost_wei),
             "simulated_gas_price_wei":str(gas_price_wei) if gas_price_wei is not None else None,
-            "internal_gas_used":gas_used,
-            "gas_price_source":"eth_gasPrice from configured BEEFY_RPC_URL unless SIM_GAS_PRICE_WEI overrides it",
-            "weth_usd_price":str(weth_price),"eth_usd_price":str(eth_price),
-            "weth_price_timestamp":llama_ts,"chainlink_updated_at":updated_at,
-            "price_spread_bps":str(spread_bps),"weth_price_age_seconds":weth_age,
-            "chainlink_price_age_seconds":eth_age,
-            "gas_scope":"internal-call gas estimate only; excludes transaction intrinsic gas and outer execution overhead",
+            "internal_gas_used":gas_used,"reward_usd_price":str(reward_price),"native_usd_price":str(native_price),
+            "price_source_timestamp":reward_source_ts,"price_age_seconds":reward_age,
+            "price_spread_bps":str(spread_bps),"gas_scope":"internal-call gas estimate only; excludes transaction intrinsic gas and outer execution overhead",
             "calculated_net_before_overhead_usd":str(net_usd),
-            "net_profit_interpretation":"optimistic upper bound before unmeasured transaction overhead and other costs; stored in net_profit_usd only when both price sources are fresh and cross-checked",
+            "net_profit_interpretation":"upper-bound estimate before unmeasured transaction overhead and other costs",
+            "wrapped_native_assumption":"1 WPOL = 1 POL" if chain_key=="polygon" else "1 WETH = 1 ETH",
             "no_swap":"harvest reward is paid directly; no swap slippage applied",
             "no_annualization":"single-run observation only"}})
-        return {"ok":True,"estimate_id":estimate_id,"gross_reward_usd":str(gross_usd),
-          "estimated_gas_cost_usd":str(gas_usd),"net_before_outer_overhead_usd":str(net_usd),
-          "price_spread_bps":str(spread_bps),"evidence_grade":grade,"price_observation_ids":[weth_id,eth_id]}
+        return {"ok":True,"estimate_id":estimate_id,"chain_key":chain_key,
+          "gross_reward_usd":str(gross_usd),"estimated_gas_cost_usd":str(gas_usd),
+          "net_before_outer_overhead_usd":str(net_usd),"price_spread_bps":str(spread_bps),
+          "evidence_grade":grade,"price_observation_ids":[reward_price_id,native_price_id]}
     except Exception as exc:
         error=type(exc).__name__+": "+str(exc)[:500]
-        store.artifact(run_id,"collector_error","beefy-economics-error.txt",error)
+        store.artifact(run_id,"collector_error",f"{chain_key}-beefy-economics-error.txt",error)
         return {"ok":False,"error":error}
