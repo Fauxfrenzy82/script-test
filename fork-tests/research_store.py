@@ -63,7 +63,10 @@ DDL = [
  capital_committed_usd numeric, duration_seconds numeric, annualized_return numeric,
  evidence_grade text NOT NULL, assumptions jsonb NOT NULL, source_observation_ids bigint[] NOT NULL DEFAULT '{}'
 )""",
-"""CREATE INDEX IF NOT EXISTS economic_estimates_key_idx ON economic_estimates(opportunity_key, observed_at)"""
+"""CREATE INDEX IF NOT EXISTS economic_estimates_key_idx ON economic_estimates(opportunity_key, observed_at)""",
+"""CREATE TABLE IF NOT EXISTS system_settings (
+ key text PRIMARY KEY, value text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
+)"""
 ]
 
 def utcnow():
@@ -96,6 +99,7 @@ class ResearchStore:
                     ("initial append-only research schema",)
                 )
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (2, %s) ON CONFLICT (version) DO NOTHING", ("historical price evidence and USD economics",))
+                cur.execute("INSERT INTO schema_migrations(version, description) VALUES (3, %s) ON CONFLICT (version) DO NOTHING", ("persistent active network selection",))
                 # Render deployments can terminate an in-flight worker. Preserve that run as interrupted
                 # instead of leaving a permanent 'running' row that corrupts later run accounting.
                 cur.execute("""UPDATE research_runs
@@ -112,6 +116,18 @@ class ResearchStore:
                 (run_id, started_at, status, git_sha, service_name, config_fingerprint, config_public)
                 VALUES (%s, %s, 'running', %s, 'script-test', %s, %s)""",
                 (run_id, utcnow(), git_sha, fingerprint, Jsonb(public)))
+            conn.commit()
+
+    def get_setting(self, key: str):
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT value FROM system_settings WHERE key=%s", (key,))
+            row=cur.fetchone()
+            return row[0] if row else None
+
+    def set_setting(self, key: str, value: str):
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("""INSERT INTO system_settings(key,value,updated_at) VALUES (%s,%s,now())
+                ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()""", (key,value))
             conn.commit()
 
     def finish_run(self, run_id: str, status: str, error: str | None = None):

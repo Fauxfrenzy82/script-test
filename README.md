@@ -1,32 +1,60 @@
-# Script Test — DeFi Capital Intelligence Research
+# KRATOS — DeFi Capital Intelligence Research
 
-This repository is evolving from isolated Foundry fork tests into an evidence-first DeFi research system.
+KRATOS is an evidence-first DeFi research system. It discovers protocol and vault candidates, measures chain conditions, runs isolated fork simulations, and evaluates economics without disguising missing evidence as certainty.
 
-## Runtime
-- Render Docker web service: starts a research cycle, exposes ping/health/status/log endpoints, and repeats every six hours while running.
-- Neon PostgreSQL: append-only evidence store. DATABASE_URL is read only by the server; credentials are never written to logs or repository files.
+## Network model
+
+- Polygon (chain ID 137) is the default active research network.
+- Ethereum (chain ID 1) remains available through the persistent network selector.
+- The active network is stored in Neon and survives worker restarts.
+- Historical observations and artifacts from both networks remain preserved; switching never deletes or rewrites evidence.
+- The active network controls the Beefy fork-test target and its economic valuation. Broad catalogue discovery remains multi-chain.
+- Ethereum-specific Liquity V2 tests are explicitly skipped while Polygon is active.
+- A chain-specific Beefy strategy is mandatory. An Ethereum strategy is never reused on Polygon.
+
+## Runtime architecture
+
+- Render worker: four independent clocks — RPC sampling (2m), discovery (adaptive 5–30m), economics (15m), and deep fork verification (20m).
+- Neon PostgreSQL: append-only evidence store, including persistent system settings.
 - Foundry: isolated fork simulations only. No live transaction submission or wallet private keys.
-- Historical WETH pricing from DefiLlama is cross-checked against Chainlink ETH/USD at the fork block; only fresh, agreeing prices produce a preliminary upper-bound USD estimate.
-- GitHub Actions: root-level workflows under .github/workflows validate fork tests and ping the lightweight Render endpoint every ten minutes. This is best-effort protection against free-instance idle shutdown; scheduled actions can be delayed.
+- KRATOS Research Atlas: Vercel dashboard with live active-network status and an authenticated Polygon/Ethereum switch.
+- GitHub Actions: repository workflows validate code and provide best-effort Render keepalive pings; keepalive is not a research clock.
 
 ## Required Render variables
-- DATABASE_URL — Neon PostgreSQL connection string.
-- BEEFY_RPC_URL and BEEFY_STRATEGY — enable the Beefy harvest fork test.
-- MAINNET_RPC_URL — Ethereum mainnet RPC for Liquity V2 fork test.
-- Optional ARBITRUM_RPC_URL, BASE_RPC_URL, OPTIMISM_RPC_URL, POLYGON_RPC_URL — add RPC health and chain-state measurements.
-- Optional SIM_GAS_PRICE_WEI, RUN_INTERVAL_SECONDS (default 21600), FORGE_TIMEOUT_SECONDS (default 1800), CONTROL_TOKEN.
 
-## Runtime endpoints
-- GET /ping — lightweight keepalive; does not query Neon.
-- GET /health — process and database health.
-- GET /status — latest cycle state.
-- GET /logs — recent runner logs.
-- POST /run — queue a manual cycle; requires CONTROL_TOKEN and Authorization: Bearer <token>.
+- `DATABASE_URL`: Neon PostgreSQL connection string.
+- `POLYGON_RPC_URL`: Polygon RPC, used by default.
+- `BEEFY_STRATEGY_POLYGON`: Polygon Beefy strategy contract address; without it, Polygon discovery and RPC research continue but the Beefy fork suite is skipped.
+- `MAINNET_RPC_URL`: Ethereum RPC for Ethereum fork tests and Liquity V2.
+- `BEEFY_STRATEGY` or `BEEFY_STRATEGY_ETHEREUM`: Ethereum Beefy strategy address.
+- `CONTROL_TOKEN`: protects worker network switching and manual research execution.
+- Optional: `BEEFY_RPC_URL_POLYGON`, `BEEFY_RPC_URL_ETHEREUM`, `ARBITRUM_RPC_URL`, `BASE_RPC_URL`, `OPTIMISM_RPC_URL`, `SIM_GAS_PRICE_WEI`, `FORGE_TIMEOUT_SECONDS`.
+
+## Network control
+
+- `GET /network`: active chain, chain ID, RPC readiness, and Beefy strategy readiness.
+- `POST /network`: switch with JSON `{"chain":"polygon"}` or `{"chain":"ethereum"}`, authenticated using `Authorization: Bearer <CONTROL_TOKEN>`.
+- KRATOS Atlas exposes the same switch. It asks for the control token at the time of switching and does not save it.
+- Every operation captures its network at start; a switch does not change an in-flight simulation.
+
+## Worker endpoints
+
+- `GET /ping`: lightweight keepalive.
+- `GET /health`: verifies Neon connectivity.
+- `GET /status`: worker state and independent schedule.
+- `GET /logs`: recent worker logs.
+- `POST /run`: authenticated manual research cycle.
 
 ## Local validation
-From fork-tests:
-    python3 -m unittest discover -s tests -v
-    forge test --match-path test/BeefyHarvest.t.sol -vvvv
-    forge test --match-path test/LiquityLiquidate.t.sol -vvvv
 
-See fork-tests/RESEARCH_SPEC.md for the measurement model, database evidence model, economic definitions, next research stages, and acceptance gates.
+From `fork-tests`:
+
+```bash
+python3 -m py_compile runner.py research_store.py collectors.py
+python3 -m unittest discover -s tests -v
+forge build
+forge test --match-path test/BeefyHarvest.t.sol -vvvv
+forge test --match-path test/LiquityLiquidate.t.sol -vvvv
+```
+
+See [fork-tests/README.md](fork-tests/README.md) and [fork-tests/RESEARCH_SPEC.md](fork-tests/RESEARCH_SPEC.md) for implementation details, measurement standards, and limitations.

@@ -6,13 +6,13 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from research_store import ResearchStore
-from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics
+from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
 OUTPUT_LOG=LOG_DIR/"research-runner.log"
 STATE={"status":"starting","started_at":None,"finished_at":None,"last_run_id":None,
-       "last_error":None,"db":"unknown","next_interval_seconds":int(os.getenv("RUN_INTERVAL_SECONDS","21600"))}
+       "last_error":None,"db":"unknown","active_chain":os.getenv("ACTIVE_CHAIN","polygon").lower(),"next_interval_seconds":int(os.getenv("RUN_INTERVAL_SECONDS","21600"))}
 LOCK=threading.Lock()
 RUN_LOCK=threading.Lock()
 STORE=None
@@ -35,21 +35,40 @@ def redact(text):
 
 def safe_error(exc):
     msg=str(exc)
-    for key in ("DATABASE_URL","MAINNET_RPC_URL","BEEFY_RPC_URL","ARBITRUM_RPC_URL","BASE_RPC_URL","OPTIMISM_RPC_URL","POLYGON_RPC_URL"):
+    for key in ("DATABASE_URL","MAINNET_RPC_URL","BEEFY_RPC_URL","BEEFY_RPC_URL_POLYGON","BEEFY_RPC_URL_ETHEREUM","ARBITRUM_RPC_URL","BASE_RPC_URL","OPTIMISM_RPC_URL","POLYGON_RPC_URL"):
         value=os.getenv(key)
         if value: msg=msg.replace(value,"[REDACTED]")
     return (type(exc).__name__+": "+msg)[:1500]
 
-def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_price=None):
-    rpc=os.getenv(rpc_env)
+def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_price=None, network=None):
+    network = network or STATE.get("active_chain", "polygon")
+    cfg = beefy_config(network) if suite == "beefy" else {}
+    if suite == "beefy":
+        rpc = cfg.get("rpc_url")
+        target = cfg.get("strategy")
+        if not rpc:
+            log(f"[suite:{suite}] skipped: no {network} Beefy RPC configured")
+            return {"suite":suite,"outcome":"skipped","reason":f"{network} Beefy RPC not configured","chain_key":network}
+        if not target:
+            log(f"[suite:{suite}] skipped: BEEFY_STRATEGY_{network.upper()} not configured; refusing cross-chain strategy reuse")
+            return {"suite":suite,"outcome":"skipped","reason":f"BEEFY_STRATEGY_{network.upper()} not configured","chain_key":network}
+    else:
+        rpc=os.getenv(rpc_env)
+        target=os.getenv(target_env) if target_env else None
     if not rpc:
         log(f"[suite:{suite}] skipped: {rpc_env} not configured")
         return {"suite":suite,"outcome":"skipped","reason":f"{rpc_env} not configured"}
-    if target_env and not os.getenv(target_env):
+    if target_env and suite != "beefy" and not target:
         log(f"[suite:{suite}] skipped: {target_env} not configured")
         return {"suite":suite,"outcome":"skipped","reason":f"{target_env} not configured"}
     cmd=["forge","test","--match-path",test_path,"-vvvv"]
     env=os.environ.copy(); env.setdefault("FOUNDRY_PROFILE","ci")
+    if suite == "beefy":
+        env["BEEFY_RPC_URL"] = rpc
+        env["BEEFY_STRATEGY"] = target
+        env["BEEFY_CHAIN_KEY"] = network
+        env["BEEFY_GAS_TOKEN_SYMBOL"] = cfg["gas_token_symbol"]
+        env["BEEFY_REWARD_TOKEN_SYMBOL"] = cfg["reward_token_symbol"]
     if not env.get("SIM_GAS_PRICE_WEI") and measured_gas_price: env["SIM_GAS_PRICE_WEI"]=str(measured_gas_price)
     log(f"[suite:{suite}] start path={test_path}")
     started=time.monotonic()
@@ -76,9 +95,13 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         drop_match=re.search(r"simulated drop bps=(\d+)",output)
         liquidatable_match=re.search(r"liquidatable=(\d+)",output)
         preview_match=re.search(r"callReward\(\) preview=(\d+)",output)
+        reward_asset_match=re.search(r"\[reward-asset\] address=(0x[a-fA-F0-9]{40})",output)
+        reward_token_address=reward_asset_match.group(1) if reward_asset_match else None
+        reward_decimals_match=re.search(r"\[reward-asset\] decimals=(\d+)",output)
+        reward_token_decimals=int(reward_decimals_match.group(1)) if reward_decimals_match else None
         STORE.simulation(run_id,{
-          "suite":suite,"chain_key":"ethereum" if suite=="liquity" else "beefy","chain_id":chain_id,
-          "fork_block":fork_block,"target_address":os.getenv(target_env) if target_env else None,
+          "suite":suite,"chain_key":"ethereum" if suite=="liquity" else network,"chain_id":chain_id,
+          "fork_block":fork_block,"target_address":target if suite=="beefy" else (os.getenv(target_env) if target_env else None),
           "test_name":test_path,"outcome":outcome,"gas_used":int(gas_match.group(1)) if gas_match else None,
           "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
           "estimated_gas_cost_native":(gas_cost_wei/1e18) if gas_cost_wei is not None else None,
@@ -90,12 +113,13 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
                      "actual_liquidation_executed":bool(re.search(r"liquidatable=\d+ at simulated drop",output)) if suite=="liquity" else None,
                      "no_candidate_reason":"single_trove_guard_or_none_in_scan" if suite=="liquity" and not re.search(r"liquidatable=\d+ at simulated drop",output) else None,
                      "call_reward_preview_base_units":preview_match.group(1) if preview_match else None,
+                     "reward_token_address":reward_token_address,"reward_token_decimals":reward_token_decimals,
                      "net_fee_token_before_outer_overhead":net_fee_token,
                      
                      "economic_scope":"internal-call gas estimate only; USD valuation is stored separately in economic_estimates; excludes transaction intrinsic/outer overhead",
-                     "reward_token_symbol":"WETH","gas_token_symbol":"ETH",
-                     "net_eth_equivalent_before_outer_overhead":net_fee_token,
-                     "net_equivalence_assumption":"diagnostic only: treats WETH and ETH as 1:1; use USD economic estimate for cross-priced comparison",
+                     "reward_token_symbol":cfg["reward_token_symbol"] if suite=="beefy" else "WETH","gas_token_symbol":cfg["gas_token_symbol"] if suite=="beefy" else "ETH",
+                     "net_native_equivalent_before_outer_overhead":net_fee_token,
+                     "net_equivalence_assumption":"diagnostic only: reward and gas units are native/wrapped-native; use chain-specific USD valuation for comparison",
                      "trace_artifact_id":artifact_id}
         })
         log(f"[suite:{suite}] {outcome} exit={proc.returncode} duration={time.monotonic()-started:.2f}s artifact={artifact_id}")
@@ -103,14 +127,17 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         return {"suite":suite,"outcome":outcome,"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),"artifact_id":artifact_id,
                 "fork_block":fork_block,"gas_used":int(gas_match.group(1)) if gas_match else None,
                 "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
-                "native_reward_delta_wei":reward_wei,"estimated_gas_cost_wei":gas_cost_wei}
+                "native_reward_delta_wei":reward_wei,"estimated_gas_cost_wei":gas_cost_wei,"reward_token_address":reward_token_address,"reward_token_decimals":reward_token_decimals}
     except Exception as exc:
         err=safe_error(exc); STORE.artifact(run_id,"suite_error",suite+"-error.txt",err)
-        STORE.simulation(run_id,{"suite":suite,"test_name":test_path,"outcome":"error","metrics":{"error":err}})
+        STORE.simulation(run_id,{"suite":suite,"chain_key":network if suite=="beefy" else "ethereum",
+            "chain_id":137 if suite=="beefy" and network=="polygon" else 1 if suite=="beefy" or suite=="liquity" else None,
+            "test_name":test_path,"outcome":"error","metrics":{"error":err}})
         log(f"[suite:{suite}] ERROR {err}")
         return {"suite":suite,"outcome":"error","error":err}
 
 def research_cycle():
+    network=STATE.get("active_chain","polygon")
     if not RUN_LOCK.acquire(blocking=False):
         return {"started":False,"reason":"cycle already running"}
     run_id=str(uuid.uuid4())
@@ -119,8 +146,9 @@ def research_cycle():
     errors=[]; warnings=[]; results=[]
     try:
         STORE.migrate()
-        STORE.start_run(run_id,dict(os.environ),os.getenv("RENDER_GIT_COMMIT"))
-        log(f"[run:{run_id}] started")
+        run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network
+        STORE.start_run(run_id,run_config,os.getenv("RENDER_GIT_COMMIT"))
+        log(f"[run:{run_id}] started active_chain={network}")
         rpc_rows=collect_rpc(STORE,run_id)
         log(f"[run:{run_id}] rpc endpoints checked={len(rpc_rows)} successful={sum(1 for r in rpc_rows if r.get('success'))}")
         for r in rpc_rows:
@@ -131,19 +159,18 @@ def research_cycle():
         defi=collect_defillama_protocols(STORE,run_id)
         log(f"[run:{run_id}] DefiLlama catalog={json.dumps(defi,sort_keys=True)}")
         if not defi.get("ok"): errors.append("defillama_catalog:"+defi.get("error","failed"))
-        gas_row=next((r for r in rpc_rows if r.get("chain_key")=="beefy" and r.get("gas_price_wei")),None)
-        if not gas_row: gas_row=next((r for r in rpc_rows if r.get("chain_key")=="ethereum" and r.get("gas_price_wei")),None)
+        gas_row=next((r for r in rpc_rows if r.get("chain_key")==network and r.get("gas_price_wei")),None)
         measured_gas=gas_row.get("gas_price_wei") if gas_row else None
-        beefy_result=run_forge(run_id,"beefy","test/BeefyHarvest.t.sol","BEEFY_RPC_URL","BEEFY_STRATEGY",measured_gas)
+        beefy_result=run_forge(run_id,"beefy","test/BeefyHarvest.t.sol","BEEFY_RPC_URL","BEEFY_STRATEGY",measured_gas,network)
         results.append(beefy_result)
         if beefy_result.get("outcome")=="passed":
-            economics=collect_beefy_economics(STORE,run_id,os.getenv("BEEFY_RPC_URL"),
+            economics=collect_beefy_economics(STORE,run_id,beefy_config(network).get("rpc_url"),
                 beefy_result.get("fork_block"),beefy_result.get("native_reward_delta_wei"),
                 beefy_result.get("estimated_gas_cost_wei"),beefy_result.get("simulated_gas_price_wei"),
-                beefy_result.get("gas_used"))
+                beefy_result.get("gas_used"),network,beefy_result.get("reward_token_address"),beefy_result.get("reward_token_decimals"))
             log(f"[run:{run_id}] Beefy economics={json.dumps(economics,sort_keys=True)}")
             if not economics.get("ok"): warnings.append("beefy_economics:"+economics.get("error","unavailable"))
-        results.append(run_forge(run_id,"liquity","test/LiquityLiquidate.t.sol","MAINNET_RPC_URL"))
+        results.append(run_forge(run_id,"liquity","test/LiquityLiquidate.t.sol","MAINNET_RPC_URL") if network=="ethereum" else {"suite":"liquity","outcome":"skipped","reason":"Liquity V2 suite is Ethereum-specific","chain_key":"ethereum"})
         failed=[r for r in results if r["outcome"] in ("failed","error")]
         skipped=[r for r in results if r["outcome"]=="skipped"]
         status="completed_with_errors" if errors or failed else ("completed_partial" if skipped else "completed")
@@ -189,10 +216,12 @@ def _scheduled_run(layer, operation):
     with LOCK:
         STATE.update({"status": "running:" + layer, "started_at": utc(),
                       "last_run_id": run_id, "last_error": None})
+    network = STATE.get("active_chain", "polygon")
     try:
-        STORE.start_run(run_id, dict(os.environ), os.getenv("RENDER_GIT_COMMIT"))
-        log(f"[scheduler:{layer}] started run={run_id}")
-        result = operation(run_id)
+        run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network
+        STORE.start_run(run_id, run_config, os.getenv("RENDER_GIT_COMMIT"))
+        log(f"[scheduler:{layer}] started run={run_id} active_chain={network}")
+        result = operation(run_id, network)
         failed = isinstance(result, dict) and result.get("ok") is False
         status = "completed_with_errors" if failed else "completed"
         STORE.artifact(run_id, "scheduled_layer_summary", layer + "-summary.json",
@@ -216,7 +245,7 @@ def _scheduled_run(layer, operation):
     finally:
         layer_lock.release()
 
-def _rpc_layer(run_id):
+def _rpc_layer(run_id, network=None):
     rows = collect_rpc(STORE, run_id)
     return {"ok": bool(rows) and all(r.get("success") for r in rows), "endpoints_checked": len(rows),
             "successful": sum(1 for r in rows if r.get("success")),
@@ -224,7 +253,7 @@ def _rpc_layer(run_id):
 
 _LAST_DISCOVERY_FINGERPRINT = None
 
-def _discovery_layer(run_id):
+def _discovery_layer(run_id, network=None):
     global _LAST_DISCOVERY_FINGERPRINT
     beefy = collect_beefy_catalog(STORE, run_id)
     defi = collect_defillama_protocols(STORE, run_id)
@@ -241,39 +270,40 @@ def _discovery_layer(run_id):
     # Adapt only within a bounded range: changed catalogues get checked in 5m;
     # stable catalogues back off to 30m. First successful pass establishes baseline.
     next_interval = 600 if changed is None else (300 if changed else 1800)
-    return {"ok": ok, "beefy": beefy, "defillama": defi,
+    return {"ok": ok, "active_chain": network, "beefy": beefy, "defillama": defi,
             "catalogue_changed": changed, "next_interval_seconds": next_interval}
 
-def _economics_layer(run_id):
+def _economics_layer(run_id, network=None):
     # Process only fresh simulation evidence; a 15m scheduler tick must not duplicate old estimates.
     with STORE.connect() as conn:
         row = conn.execute("""SELECT s.fork_block, s.native_reward_delta_wei,
             (s.estimated_gas_cost_native::numeric * 1000000000000000000)::numeric(78,0)::text,
-            s.simulated_gas_price_wei::text, s.gas_used, s.observed_at
+            s.simulated_gas_price_wei::text, s.gas_used, s.metrics->>'reward_token_address', s.metrics->>'reward_token_decimals', s.observed_at
             FROM simulation_results s
-            WHERE s.suite='beefy' AND s.outcome='passed' AND s.fork_block IS NOT NULL
+            WHERE s.suite='beefy' AND s.chain_key=%s AND s.outcome='passed' AND s.fork_block IS NOT NULL
               AND s.native_reward_delta_wei IS NOT NULL AND s.estimated_gas_cost_native IS NOT NULL
-            ORDER BY s.observed_at DESC LIMIT 1""").fetchone()
+            ORDER BY s.observed_at DESC LIMIT 1""", (network,)).fetchone()
         latest_estimate = conn.execute("""SELECT observed_at FROM economic_estimates
-            WHERE opportunity_key='beefy-harvest-caller-reward'
-            ORDER BY observed_at DESC LIMIT 1""").fetchone()
+            WHERE opportunity_key='beefy-harvest-caller-reward' AND chain_key=%s
+            ORDER BY observed_at DESC LIMIT 1""", (network,)).fetchone()
     if not row:
         return {"ok": True, "skipped": True, "reason": "no successful Beefy fork evidence yet"}
-    if latest_estimate and latest_estimate[0] >= row[5]:
+    if latest_estimate and latest_estimate[0] >= row[7]:
         return {"ok": True, "skipped": True, "reason": "latest simulation already has an economic estimate"}
-    return collect_beefy_economics(STORE, run_id, os.getenv("BEEFY_RPC_URL"),
-                                   row[0], str(row[1]), str(row[2]), row[3], row[4])
+    return collect_beefy_economics(STORE, run_id, beefy_config(network).get("rpc_url"),
+                                   row[0], str(row[1]), str(row[2]), row[3], row[4], network, row[5], int(row[6]) if row[6] is not None else None)
 
-def _deep_verification_layer(run_id):
+def _deep_verification_layer(run_id, network=None):
     rpc_rows = collect_rpc(STORE, run_id)
-    gas_row = next((r for r in rpc_rows if r.get("chain_key") == "beefy" and r.get("gas_price_wei")), None)
-    if not gas_row: gas_row = next((r for r in rpc_rows if r.get("chain_key") == "ethereum" and r.get("gas_price_wei")), None)
+    gas_row = next((r for r in rpc_rows if r.get("chain_key") == network and r.get("gas_price_wei")), None)
     measured_gas = gas_row.get("gas_price_wei") if gas_row else None
-    beefy_result = run_forge(run_id, "beefy", "test/BeefyHarvest.t.sol", "BEEFY_RPC_URL", "BEEFY_STRATEGY", measured_gas)
+    beefy_result = run_forge(run_id, "beefy", "test/BeefyHarvest.t.sol", "BEEFY_RPC_URL", "BEEFY_STRATEGY", measured_gas, network)
     results = [beefy_result]
-    results.append(run_forge(run_id, "liquity", "test/LiquityLiquidate.t.sol", "MAINNET_RPC_URL"))
-    return {"ok": all(r.get("outcome") not in ("failed", "error") for r in results),
-            "suites": results}
+    results.append(run_forge(run_id, "liquity", "test/LiquityLiquidate.t.sol", "MAINNET_RPC_URL") if network=="ethereum" else {"suite":"liquity","outcome":"skipped","reason":"Liquity V2 suite is Ethereum-specific","chain_key":"ethereum"})
+    beefy_ok=beefy_result.get("outcome") in ("passed","passed_no_candidate")
+    liquity=results[1]
+    liquity_ok=liquity.get("outcome") in ("passed","passed_no_candidate","skipped")
+    return {"ok": beefy_ok and liquity_ok, "active_chain":network, "suites": results}
 
 def scheduler():
     # Separate clocks and worker threads: a long fork test must not stall 2-minute RPC sampling.
@@ -334,11 +364,36 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200 if payload["ok"] else 503,json.dumps(payload))
         elif self.path=="/status":
             with LOCK: self.respond(200,json.dumps(STATE,default=str))
+        elif self.path=="/network":
+            network=STATE.get("active_chain","polygon")
+            cfg=beefy_config(network)
+            self.respond(200,json.dumps({"ok":True,"active_chain":network,"supported_chains":{"polygon":137,"ethereum":1},
+                "chain_id":cfg["chain_id"],"rpc_configured":bool(cfg.get("rpc_url")),
+                "strategy_configured":bool(cfg.get("strategy")),"strategy_required_for_fork_test":True}))
         elif self.path=="/logs":
             content=OUTPUT_LOG.read_text(errors="replace")[-100000:] if OUTPUT_LOG.exists() else "No logs yet."
             self.respond(200,content,"text/plain; charset=utf-8")
         else: self.respond(404,json.dumps({"error":"not_found"}))
     def do_POST(self):
+        if self.path=="/network":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+                body=json.loads(self.rfile.read(length).decode("utf-8"))
+                network=str(body.get("chain","")).lower()
+                if network not in ("polygon","ethereum"):
+                    self.respond(400,json.dumps({"error":"unsupported_chain","supported":["polygon","ethereum"]})); return
+                STORE.set_setting("active_chain",network)
+                with LOCK:
+                    STATE["active_chain"]=network
+                    STATE["network_changed_at"]=utc()
+                log(f"[network] active chain switched to {network}; in-flight runs retain their captured network")
+                self.respond(200,json.dumps({"ok":True,"active_chain":network,"chain_id":137 if network=="polygon" else 1}))
+            except Exception as exc:
+                self.respond(400,json.dumps({"error":safe_error(exc)}))
+            return
         if self.path!="/run": self.respond(404,json.dumps({"error":"not_found"})); return
         token=os.getenv("CONTROL_TOKEN")
         if not token or self.headers.get("Authorization")!="Bearer "+token:
@@ -351,7 +406,12 @@ if __name__=="__main__":
     STORE=ResearchStore()
     try:
         STORE.migrate()
-        with LOCK: STATE["db"]="connected"
+        persisted_chain=STORE.get_setting("active_chain")
+        selected_chain=persisted_chain or os.getenv("ACTIVE_CHAIN","polygon").lower()
+        if selected_chain not in ("polygon","ethereum"): selected_chain="polygon"
+        with LOCK:
+            STATE["db"]="connected"
+            STATE["active_chain"]=selected_chain
     except Exception as exc:
         with LOCK: STATE.update({"db":"error","last_error":safe_error(exc)})
         log("[startup] database unavailable: "+safe_error(exc))

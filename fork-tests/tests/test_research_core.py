@@ -1,6 +1,7 @@
 import io, json, unittest
+from decimal import Decimal
 from unittest.mock import patch
-from collectors import CHAINS, endpoint_label, rpc, collect_beefy_economics
+from collectors import CHAINS, endpoint_label, rpc, collect_beefy_economics, beefy_config
 from research_store import DDL
 
 class CollectorTests(unittest.TestCase):
@@ -12,6 +13,14 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(CHAINS["base"][1],8453)
         self.assertEqual(CHAINS["optimism"][1],10)
         self.assertEqual(CHAINS["polygon"][1],137)
+    def test_polygon_beefy_config_never_falls_back_to_ethereum_strategy(self):
+        with patch.dict("os.environ", {"POLYGON_RPC_URL":"https://polygon.invalid","BEEFY_STRATEGY":"0x"+"11"*20}, clear=True):
+            cfg=beefy_config("polygon")
+        self.assertEqual(cfg["chain_id"],137)
+        self.assertEqual(cfg["rpc_url"],"https://polygon.invalid")
+        self.assertIsNone(cfg["strategy"])
+        self.assertEqual(cfg["gas_token_symbol"],"POL")
+
     def test_rpc_json_response(self):
         payload=json.dumps({"jsonrpc":"2.0","id":1,"result":"0x89"}).encode()
         class Response(io.BytesIO):
@@ -24,6 +33,30 @@ class CollectorTests(unittest.TestCase):
         for table in ("research_runs","rpc_observations","protocol_observations","simulation_results","raw_artifacts","economic_estimates"):
             self.assertIn("CREATE TABLE IF NOT EXISTS "+table,sql)
 
+
+    def test_polygon_historical_pol_price_is_recorded_as_single_source(self):
+        class FakeStore:
+            def __init__(self): self.prices=[]; self.estimate=None; self.artifacts=[]
+            def price_observation(self,run_id,row): self.prices.append(row); return len(self.prices)
+            def economic_estimate(self,run_id,row): self.estimate=row; return 88
+            def artifact(self,*args): self.artifacts.append(args)
+        ts=1_800_000_000
+        key="coingecko:polygon-ecosystem-token"
+        reward_address="0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270"
+        reward_key="polygon:"+reward_address
+        fake_price={"coins":{
+            key:{"price":0.25,"timestamp":ts,"symbol":"POL","confidence":0.99},
+            reward_key:{"price":0.249,"timestamp":ts,"symbol":"WMATIC","confidence":0.99}}}
+        with patch("collectors.rpc",return_value={"timestamp":hex(ts)}), patch("collectors.http_json",return_value=fake_price):
+            store=FakeStore()
+            result=collect_beefy_economics(store,"run-id","https://polygon.invalid",123,10**18,2*10**18,
+                                           30_000_000_000,100_000,"polygon",reward_address,18)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["chain_key"],"polygon")
+        self.assertEqual(result["evidence_grade"],"partial_upper_bound_crosschecked")
+        self.assertEqual(store.estimate["chain_key"],"polygon")
+        self.assertEqual(store.estimate["gross_revenue_usd"],Decimal("0.249"))
+        self.assertEqual(store.estimate["gas_cost_usd"],Decimal("0.5"))
 
     def test_historical_price_crosscheck_produces_partial_upper_bound(self):
         class FakeStore:
@@ -47,7 +80,7 @@ class CollectorTests(unittest.TestCase):
             "price":3000.0,"timestamp":ts,"symbol":"WETH","confidence":0.99}}}
         store=FakeStore()
         with patch("collectors.rpc",side_effect=fake_rpc), patch("collectors.http_json",return_value=fake_price):
-            result=collect_beefy_economics(store,"run-id","https://rpc.invalid",123,10**15,10**15)
+            result=collect_beefy_economics(store,"run-id","https://rpc.invalid",123,10**15,10**15,chain_key="ethereum",reward_token_address="0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",reward_token_decimals=18)
         self.assertTrue(result["ok"])
         self.assertEqual(result["evidence_grade"],"partial_upper_bound_crosschecked")
         self.assertEqual(store.estimate["source_observation_ids"],[1,2])

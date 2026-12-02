@@ -7,6 +7,8 @@ services:
     healthCheckPath: /health
     plan: free
     envVars:
+      - key: ACTIVE_CHAIN
+        value: "polygon"
       - key: DATABASE_URL
         sync: false
       - key: MAINNET_RPC_URL
@@ -15,6 +17,8 @@ services:
         sync: false
       - key: BEEFY_STRATEGY
         value: "0x3b7434ecaedD847fE2eF872dAf18094F4f386031"
+      - key: BEEFY_STRATEGY_POLYGON
+        sync: false
       - key: ARBITRUM_RPC_URL
         sync: false
       - key: BASE_RPC_URL

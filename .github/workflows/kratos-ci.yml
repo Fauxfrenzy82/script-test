@@ -1,0 +1,55 @@
+name: KRATOS network-switch validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "fork-tests/**"
+      - "atlas/**"
+      - ".github/workflows/kratos-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "fork-tests/**"
+      - "atlas/**"
+      - ".github/workflows/kratos-ci.yml"
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fork-tests
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install worker dependencies
+        run: python -m pip install --disable-pip-version-check "psycopg[binary]>=3.2,<4"
+      - name: Compile Python
+        run: python -m py_compile runner.py research_store.py collectors.py
+      - name: Run collector and schema tests
+        run: python -m unittest discover -s tests -v
+      - name: Build Foundry suites
+        run: |
+          [ -d lib/forge-std ] || forge install foundry-rs/forge-std
+          forge build
+
+  atlas:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: atlas
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Build KRATOS Atlas
+        run: npm run build
