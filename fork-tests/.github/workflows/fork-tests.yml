@@ -1,0 +1,61 @@
+name: fork-tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Which suite to run"
+        type: choice
+        options: [both, liquity, beefy]
+        default: both
+      fork_block:
+        description: "Mainnet block to pin for Liquity (blank = latest)"
+        required: false
+      beefy_strategy:
+        description: "Beefy strategy address (blank = repo variable BEEFY_STRATEGY)"
+        required: false
+      warp_seconds:
+        description: "Seconds to warp before harvest"
+        required: false
+        default: "3600"
+  schedule:
+    - cron: "0 */6 * * *"
+
+jobs:
+  fork-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FOUNDRY_PROFILE: ci
+      MAINNET_RPC_URL: ${{ secrets.MAINNET_RPC_URL }}
+      BEEFY_RPC_URL: ${{ secrets.BEEFY_RPC_URL }}
+      BEEFY_STRATEGY: ${{ inputs.beefy_strategy || vars.BEEFY_STRATEGY }}
+      WARP_SECONDS: ${{ inputs.warp_seconds || '3600' }}
+      FORK_BLOCK: ${{ inputs.fork_block }}
+    steps:
+      - uses: actions/checkout@24
+        with:
+          submodules: recursive
+
+      - uses: foundry-rs/foundry-toolchain@v1
+
+      - name: Install forge-std if not vendored
+        run: |
+          [ -d lib/forge-std ] || forge install foundry-rs/forge-std
+          mkdir -p logs
+
+      - name: Liquity v2 batchLiquidateTroves
+        if: ${{ inputs.suite != 'beefy' }}
+        run: forge test --match-path test/LiquityLiquidate.t.sol -vvvv 2>&1 | tee logs/liquity-forge-output.txt
+
+      - name: Beefy strategy.harvest
+        if: ${{ inputs.suite != 'liquity' && env.BEEFY_STRATEGY != '' }}
+        run: forge test --match-path test/BeefyHarvest.t.sol -vvvv 2>&1 | tee logs/beefy-forge-output.txt
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-test-logs-${{ github.run_id }}
+          path: logs/
+          if-no-files-found: warn
