@@ -117,7 +117,7 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
                      "economic_scope":"internal-call gas estimate only; USD valuation is stored separately in economic_estimates; excludes transaction intrinsic/outer overhead",
                      "reward_token_symbol":cfg["reward_token_symbol"] if suite=="beefy" else "WETH","gas_token_symbol":cfg["gas_token_symbol"] if suite=="beefy" else "ETH",
                      "net_native_equivalent_before_outer_overhead":net_fee_token,
-                     "net_equivalence_assumption":"diagnostic only: treats WETH and ETH as 1:1; use USD economic estimate for cross-priced comparison",
+                     "net_equivalence_assumption":"diagnostic only: reward and gas units are native/wrapped-native; use chain-specific USD valuation for comparison",
                      "trace_artifact_id":artifact_id}
         })
         log(f"[suite:{suite}] {outcome} exit={proc.returncode} duration={time.monotonic()-started:.2f}s artifact={artifact_id}")
