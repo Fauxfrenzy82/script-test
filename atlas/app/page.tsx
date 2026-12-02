@@ -12,7 +12,7 @@ export default function AtlasPage(){
  const refresh=useCallback(async(quiet=false)=>{if(!quiet)setRefreshing(true);try{const keys=['overview','research','delta','economics','evidence','observatory'];const values=await Promise.all(keys.map(async k=>{const r=await fetch('/api/'+k,{cache:'no-store'});if(!r.ok)throw new Error(k+' returned '+r.status);return [k,await r.json()] as const;}));setData(Object.fromEntries(values));setLastRefresh(new Date());setError('');}catch(e){setError(e instanceof Error?e.message:'Refresh failed');}finally{setLoading(false);setRefreshing(false);}},[]);
  useEffect(()=>{refresh();const t=window.setInterval(()=>refresh(true),20000);return()=>window.clearInterval(t);},[refresh]);
  const o=data.overview||{},runs=data.research?.runs||[],econ=data.economics?.estimates||[],artifacts=data.evidence?.artifacts||[],rpc=o.rpc||[],latest=o.latestRun||{},cmp=data.delta?.comparison||{},sources=data.delta?.sources||[];
- const age=latest.finished_at?Math.max(0,Math.floor((Date.now()-new Date(latest.finished_at).getTime())/60000)):null;
+ const completedAt=o.lastCompletedRun?.finished_at; const age=completedAt?Math.max(0,Math.floor((Date.now()-new Date(completedAt).getTime())/60000)):null;
  const freshness=age==null?'NO RUN':age<90?'RECENT':age<420?'AGING':'STALE',estimate=econ[0];
  const openArtifact=async(id:number)=>{try{const r=await fetch('/api/evidence?id='+id,{cache:'no-store'});const p=await r.json();if(p.artifact)setSelectedArtifact(p.artifact);}catch{setError('Artifact could not be opened.');}};
  return <main className="atlas-shell">
