@@ -1,0 +1,18 @@
+[profile.default]
+src = "src"
+test = "test"
+libs = ["lib"]
+solc_version = "0.8.24"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+via_ir = true
+# fork tests make a lot of RPC calls; don't let forge abort on slow nodes
+fork_retries = 5
+fork_retry_backoff = 1000
+# allow cheatcodes to read env vars / write logs
+ffi = false
+fs_permissions = [{ access = "read-write", path = "./logs" }]
+
+[profile.ci]
+verbosity = 4
