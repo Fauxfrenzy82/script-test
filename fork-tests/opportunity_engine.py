@@ -128,6 +128,15 @@ def _token_prices(payload):
         return {}
     if not base or not quote or base_price <= 0 or quote_price <= 0:
         return {}
+    cross=payload.get("cross_source") or {}
+    try:
+        dex_price=Decimal(str(cross.get("price_usd")))
+        if dex_price > 0:
+            divergence=abs(base_price-dex_price)/max(base_price,dex_price)
+            if divergence > Decimal(os.getenv("OPPORTUNITY_MAX_TOKEN_PRICE_DIVERGENCE_PCT","15"))/100:
+                return {}
+    except (InvalidOperation, TypeError):
+        dex_price=None
     return {base: base_price, quote: quote_price}
 
 
@@ -360,7 +369,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
         gas_price_wei = int(rpc(url, "eth_gasPrice"), 16)
         with store.connect() as conn:
             rows = conn.execute("""SELECT DISTINCT ON (product_id)
-                product_id,protocol,status,tvl_usd,payload
+                product_id,protocol,status,tvl_usd,payload,observed_at
                 FROM protocol_observations
                 WHERE chain_key='polygon'
                   AND source IN ('geckoterminal','dexscreener')
@@ -370,7 +379,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
         low_tvl=Decimal(os.getenv("OPPORTUNITY_MIN_POOL_TVL_USD","1000"))
         low_volume=Decimal(os.getenv("OPPORTUNITY_MIN_POOL_VOLUME_24H_USD","1000"))
         low_tx=int(os.getenv("OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H","20"))
-        for product_id, protocol, status, tvl, payload in rows:
+        for product_id, protocol, status, tvl, payload, source_observed_at in rows:
             if not isinstance(payload, dict):
                 payload = json.loads(payload)
             tx=payload.get("transactions_24h") or {}
@@ -388,7 +397,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
             if not payload.get("cross_source", {}).get("corroborated"):
                 continue
             candidates.append({"product_id": product_id, "protocol": protocol, "status": status,
-                               "tvl_usd": tvl, "payload": payload})
+                               "tvl_usd": tvl, "payload": payload, "source_observed_at": source_observed_at})
         max_pools = max(2, min(100, int(os.getenv("OPPORTUNITY_MAX_POOLS", "40"))))
         candidates = sorted(candidates, key=lambda x: float(x.get("tvl_usd") or 0), reverse=True)[:max_pools]
         decimals_cache = {}
@@ -475,7 +484,9 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                 product_id = hashlib.sha256(identity.encode()).hexdigest()
                 payload = {
                     "kind": "cycle_arbitrage", "chain_id": 137, "block_number": block_number,
-                    "block_tag": block_tag, "rpc_mode": rpc_mode, "start_token": start_token,
+                    "block_tag": block_tag, "rpc_mode": rpc_mode, "market_observation_at": str(token_meta.get("source_observed_at")),
+                    "token_price_source": "GeckoTerminal, with DexScreener base-token cross-check where available",
+                    "start_token": start_token,
                     "start_token_decimals": start_decimals, "start_token_price_usd": str(start_price),
                     "notional_usd": notional, "amount_in_base_units": str(amount_in),
                     "amount_in_original_base_units": str(amount_in), "amount_out_base_units": str(amount),
