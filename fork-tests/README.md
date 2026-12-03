@@ -90,3 +90,13 @@ See `RESEARCH_SPEC.md` for research standards, measurement model, limitations, a
 - GeckoTerminal is limited to one primary top-pools request per discovery cycle.
 - If GeckoTerminal returns no pool data (including HTTP 429), KRATOS refreshes the last-known pool addresses through the independent DexScreener API, stores those observations under `source=dexscreener`, and marks the result as a fallback refresh rather than a complete new-pool discovery pass.
 - The Atlas Markets API reads the latest run from either source and shows the actual source beside each pool.
+
+## Continuous opportunity engine (new)
+
+- `opportunity_engine.py` performs read-only Polygon pool-state reads at one pinned block. It validates the RPC chain ID, reads `token0()`, `token1()`, ERC-20 decimals and reserves, and supports constant-product V2 pools only where the DEX fee is explicitly known (QuickSwap V2, SushiSwap, and Uniswap V2). Uniswap V3 pools are quoted through the official Polygon QuoterV2 contract using `eth_call`; unknown AMM families and fee models are skipped.
+- The scanner builds two-pool cross-venue cycles and three-pool triangular cycles. It tests actual input sizes beginning at USD 0.50 (default ladder: $0.50, $1, $2, $5, $10, $25), using integer base-unit arithmetic.
+- Every on-chain read in a scan is pinned to the same block. The quote engine estimates gas per hop, includes transaction intrinsic gas and a 25% gas margin, values POL gas through DefiLlama's public price endpoint, and deducts an additional uncertainty buffer from gross edge.
+- Token risk is screened through GoPlus's public Polygon token-security endpoint. Unknown token-security results never pass the screen. This is a risk signal, not an audit or guarantee.
+- Results are persisted as `source=cycle-arbitrage`, with route, pools, fees, block, notional, input/output, gross edge, estimated gas, buffer, net estimate, token-security results and explicit execution blockers.
+- The opportunity scan runs every 5 minutes by default (`OPPORTUNITY_SCAN_INTERVAL_SECONDS`) and is also included in the full research cycle. It uses the configured Polygon RPC when present and falls back to public Polygon RPC endpoints when absent; no user-supplied API key is required.
+- A positive estimate is **not execution-ready**. Fee-on-transfer behaviour, exact router calldata, end-to-end fork execution, wallet balance/allowance, transaction inclusion cost and MEV protection remain hard gates. The current worker remains read-only and never requests a signature or broadcasts a transaction.
