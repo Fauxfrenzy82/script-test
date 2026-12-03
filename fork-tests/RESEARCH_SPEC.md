@@ -63,3 +63,9 @@ Simulate representative capital sizes and multiple routes. Include gas, intrinsi
 - Every numeric economic claim has a source, unit, timestamp/block, and assumptions.
 - No opportunity is labelled profitable until all major costs and exit constraints are measured.
 - Failed, empty, reverted, stale, and unavailable results remain queryable.
+
+## Implemented engineering layer — on-chain quote and cycle opportunity research
+
+The Polygon opportunity engine now reads verified pool state at a pinned block and searches two-pool cross-venue and three-pool triangular cycles. It supports known-fee constant-product V2 venues and official Uniswap V3 QuoterV2 reads; unsupported pool families are deliberately skipped. Input sizes start at USD 0.50 and use integer token base units. Net estimates deduct estimated gas, transaction intrinsic gas, a gas margin, and an uncertainty reserve. GoPlus public token-security screening is recorded per token. Each result is appended as a `cycle-arbitrage` observation with its block, route, quote method, costs, security evidence and execution blockers.
+
+A positive result is an **indicative lead**, not a profit claim or a permission to trade. It is not promoted to execution-eligible until exact router calldata, transfer-tax behaviour, wallet balances/allowances, a full end-to-end fork simulation, fresh quote validation, and MEV/inclusion costs are verified. The worker has no signing key and performs no live transaction submission. Public RPC fallback means the scanner can operate without the user sourcing provider credentials; public endpoints may rate-limit, so failures are retained as unavailable rather than replaced with invented values.
