@@ -197,7 +197,21 @@ def corroborate_with_dexscreener(rows):
         if confirmed: corroborated+=1
         row["payload"]["cross_source"]={"source":"dexscreener","matched":True,"corroborated":confirmed,
           "liquidity_usd":liquidity,"volume_24h_usd":volume,"price_usd":pair.get("priceUsd"),
+          "price_native":pair.get("priceNative"),"base_token_address":(pair.get("baseToken") or {}).get("address"),
+          "quote_token_address":(pair.get("quoteToken") or {}).get("address"),
           "transactions_24h":{"buys":buys,"sells":sells},"dex_id":pair.get("dexId"),"liquidity_relative_difference":difference,"pair_url":pair.get("url")}
+        payload=row["payload"]
+        base=payload.get("base_token_address"); quote=payload.get("quote_token_address")
+        dex_base=_addr((pair.get("baseToken") or {}).get("address"))
+        dex_quote=_addr((pair.get("quoteToken") or {}).get("address"))
+        dex_price=_number(pair.get("priceUsd")); dex_native=_number(pair.get("priceNative"))
+        if dex_price and dex_native and dex_native>0:
+            if dex_base==base and dex_quote==quote:
+                payload["base_token_price_usd"]=payload.get("base_token_price_usd") or dex_price
+                payload["quote_token_price_usd"]=payload.get("quote_token_price_usd") or dex_price/dex_native
+            elif dex_base==quote and dex_quote==base:
+                payload["quote_token_price_usd"]=payload.get("quote_token_price_usd") or dex_price
+                payload["base_token_price_usd"]=payload.get("base_token_price_usd") or dex_price/dex_native
     return {"matched":matched,"corroborated":corroborated,"errors":errors}
 
 
@@ -357,7 +371,8 @@ def _token_info(value):
         return {"address":None}
     address=value.get("id") or value.get("address") or value.get("token_address")
     if isinstance(address,str) and not re.fullmatch(r"0x[a-fA-F0-9]{40}",address):
-        address=None
+        match=re.search(r"(0x[a-fA-F0-9]{40})$",address)
+        address=match.group(1) if match else None
     return {"address":address.lower() if address else None,
             "symbol":value.get("symbol"),"name":value.get("name"),
             "decimals":value.get("decimals"),
@@ -391,7 +406,7 @@ def normalize_dexpaprika_pools(payload, endpoint, min_tvl, min_volume, min_trans
         price_native=_number(item.get("price_0"))
         if (not quote_price and base_price and price_native and price_native>0):
             quote_price=base_price/price_native
-        if not base_price or not quote_price or base_price<=0 or quote_price<=0:
+        if (base_price is not None and base_price<=0) or (quote_price is not None and quote_price<=0):
             continue
         liquidity=_number(item.get("liquidity_usd") or item.get("reserve_in_usd") or item.get("tvl_usd"))
         volume=_number(item.get("volume_usd_24h") or item.get("volume_24h_usd"))
