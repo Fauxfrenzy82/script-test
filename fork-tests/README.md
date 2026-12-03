@@ -71,3 +71,9 @@ See `RESEARCH_SPEC.md` for research standards, measurement model, limitations, a
 - Default screen: reserve at least USD 50,000, 24-hour volume at least USD 100,000, and at least 100 24-hour transactions.
 - Thresholds can be configured using `POOL_MIN_TVL_USD`, `POOL_MIN_VOLUME_24H_USD`, and `POOL_MIN_TRANSACTIONS_24H`.
 - Passing the screen does not prove executable depth, route availability, gas-adjusted profit, MEV resistance, or a trade opportunity.
+
+### Candidate verification
+
+- Top screened Polygon pools (bounded by `POOL_MAX_CONTRACT_VERIFICATIONS`, default 12) are checked against the configured Polygon RPC: chain ID must be 137 and the pool address must return non-empty bytecode. The bytecode SHA-256 is retained.
+- All discovered pool addresses are cross-checked against the independent public DexScreener pair endpoint. Market liquidity is considered corroborated only when the second source returns a pair, non-zero liquidity and volume, and (when both sources report liquidity) the relative liquidity difference is at most 50%.
+- Neither code verification nor two-source market corroboration proves token safety, route execution, or profitability.

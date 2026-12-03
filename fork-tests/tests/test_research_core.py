@@ -2,7 +2,7 @@ import io, json, unittest
 from decimal import Decimal
 from unittest.mock import patch
 from collectors import CHAINS, endpoint_label, rpc, collect_beefy_economics, beefy_config, discover_beefy_fork_target, collect_beefy_catalog
-from market_discovery import normalize_pools
+from market_discovery import normalize_pools, verify_pool_contracts, corroborate_with_dexscreener
 from research_store import DDL
 
 class CollectorTests(unittest.TestCase):
@@ -70,6 +70,25 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(rows[0]["status"],"candidate")
         self.assertEqual(rows[1]["status"],"observed")
         self.assertTrue(rows[0]["payload"]["screening"]["candidate_is_not_profitability_claim"])
+
+
+    def test_pool_contract_verification_checks_polygon_chain_and_bytecode(self):
+        row={"product_id":"0x"+"11"*20,"contract_address":"0x"+"11"*20,"status":"candidate","tvl_usd":200000,"payload":{}}
+        with patch.dict("os.environ",{"POLYGON_RPC_URL":"https://rpc.invalid"}), patch("market_discovery.rpc",side_effect=["0x89","0x6001"]):
+            result=verify_pool_contracts([row])
+        self.assertEqual(result["verified"],1)
+        self.assertEqual(row["payload"]["contract_verification"]["status"],"verified")
+
+    def test_dexscreener_cross_source_corroboration(self):
+        address="0x"+"11"*20
+        row={"product_id":address,"tvl_usd":100000,"payload":{}}
+        payload={"pairs":[{"pairAddress":address,"liquidity":{"usd":110000},"volume":{"h24":200000},
+            "priceUsd":"1.0","dexId":"quickswap","url":"https://dexscreener.com/polygon/"+address}]}
+        with patch("market_discovery._get",return_value=payload):
+            result=corroborate_with_dexscreener([row])
+        self.assertEqual(result["matched"],1)
+        self.assertEqual(result["corroborated"],1)
+        self.assertTrue(row["payload"]["cross_source"]["corroborated"])
 
     def test_polygon_beefy_config_never_falls_back_to_ethereum_strategy(self):
         with patch.dict("os.environ", {"POLYGON_RPC_URL":"https://polygon.invalid","BEEFY_STRATEGY":"0x"+"11"*20}, clear=True):
