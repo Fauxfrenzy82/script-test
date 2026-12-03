@@ -3,10 +3,10 @@ from __future__ import annotations
 import hashlib, json, math, os, re, urllib.request
 from datetime import datetime, timezone
 
-BASE = "https://api.geckoterminal.com/api/v2/networks/polygon"
+BASE = "https://api.geckoterminal.com/api/v2/networks/polygon_pos"
 
 def _get(url: str, timeout: int = 30):
-    req=urllib.request.Request(url,headers={"Accept":"application/json","User-Agent":"KRATOS-research/1.0"})
+    req=urllib.request.Request(url,headers={"Accept":"application/json;version=20230203","User-Agent":"KRATOS-research/1.0"})
     with urllib.request.urlopen(req,timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 
@@ -62,13 +62,13 @@ def collect_market_discovery(store, run_id, chain_key="polygon"):
     min_tvl=float(os.getenv("POOL_MIN_TVL_USD","50000"))
     min_volume=float(os.getenv("POOL_MIN_VOLUME_24H_USD","100000"))
     min_tx=int(os.getenv("POOL_MIN_TRANSACTIONS_24H","100"))
-    endpoints=[BASE+"/trending_pools?page=1",BASE+"/pools?page=1"]
+    endpoints=[BASE+"/trending_pools?page=1&duration=24h&include=base_token,quote_token,dex",BASE+"/pools?page=1&sort=h24_volume_usd_desc&include=base_token,quote_token,dex",BASE+"/new_pools?page=1&include=base_token,quote_token,dex"]
     all_rows=[]; snapshots=[]; errors=[]
     for endpoint in endpoints:
         try:
             payload=_get(endpoint)
             body=json.dumps(payload,sort_keys=True,separators=(",",":"))
-            label="trending" if "trending_pools" in endpoint else "top"
+            label="trending" if "trending_pools" in endpoint else "new" if "new_pools" in endpoint else "top"
             store.artifact(run_id,"source_snapshot","geckoterminal-"+label+"-polygon.json",body)
             rows=normalize_pools(payload,endpoint,min_tvl,min_volume,min_tx)
             snapshots.append({"endpoint":endpoint,"pools":len(rows),
