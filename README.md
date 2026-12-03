@@ -50,7 +50,7 @@ KRATOS is an evidence-first DeFi research system. It discovers protocol and vaul
 From `fork-tests`:
 
 ```bash
-python3 -m py_compile runner.py research_store.py collectors.py
+python3 -m py_compile runner.py research_store.py collectors.py advanced_research.py
 python3 -m unittest discover -s tests -v
 forge build
 forge test --match-path test/BeefyHarvest.t.sol -vvvv

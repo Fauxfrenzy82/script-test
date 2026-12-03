@@ -76,3 +76,23 @@ Discovery now combines two GeckoTerminal pages with the first keyless DexPaprika
 ### Worker uptime
 
 A GitHub Actions keepalive workflow pings the Render `/health` endpoint every five minutes to prevent the Free web service's 15-minute idle spin-down. This is an uptime mitigation, not an always-on guarantee: Render can restart free instances, and the workspace's 750 monthly free instance hours are shared across its free services. The worker is designed to resume from Neon-backed state after restart.
+
+
+## Advanced research workflow
+
+The advanced research layer runs as an independent 15-minute research clock and during full cycles. It uses the existing append-only protocol observation and artifact stores. Sources are labelled by provider and chain; every source result includes retrieval context and explicit interpretation limits.
+
+### 0x route-price observations
+0x Swap API v2 is used in read-only price mode on Base and Polygon. The collector samples configured USDC/native wrapped-token pairs, records request latency, returned amounts, gas fields, route fills and issues, and does not request a signature or broadcast a transaction. A missing API key is a recorded configuration state, not silently treated as a zero quote.
+
+### Base market and lending infrastructure
+Base has an independent GeckoTerminal discovery pass, bounded DexScreener corroboration and on-chain pool bytecode verification. Morpho Blue and the current Blue Bundles V1 Base deployment are checked by chain ID and bytecode. The Bundles architecture is assessed according to its documented fixed, caller-position-scoped entrypoints. No deprecated Bundler3 or legacy adapter is part of this system.
+
+### Rewards evidence
+Merkl API v4 live opportunities and attached campaigns are sampled on Base and Polygon. Provider APR and TVL are retained as observations only. Net return requires separate evidence for eligibility, incremental capital, reward-token depth, price impact, claim costs, dilution, time-to-claim and exit costs. A reward campaign is never automatically classified as profitable.
+
+### Solver infrastructure evidence
+The worker samples RPC block-number round-trip latency five times on Base and Polygon and persists p50/p95, endpoint class, block spread and failures. These measurements are not solver-grade latency. Order-flow access, websocket freshness, private relay response, simulation throughput, inclusion competitiveness and uptime remain unmeasured. Solver participation stays disabled until those dimensions are separately established.
+
+### Scope boundary
+KRATOS measures native asset and USD-equivalent research economics. Fiat/mobile-money settlement is outside the system. All collectors are read-only; no live transaction submission, wallet key, allowance or signature is used.

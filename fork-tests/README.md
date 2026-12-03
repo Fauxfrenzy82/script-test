@@ -55,7 +55,7 @@ Neon stores RPC observations, protocol catalogue observations, fork simulation r
 ## Local checks
 
 ```bash
-python3 -m py_compile runner.py research_store.py collectors.py
+python3 -m py_compile runner.py research_store.py collectors.py advanced_research.py
 python3 -m unittest discover -s tests -v
 forge build
 forge test --match-path test/BeefyHarvest.t.sol -vvvv

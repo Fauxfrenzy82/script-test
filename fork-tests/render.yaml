@@ -25,6 +25,14 @@ services:
         sync: false
       - key: BASE_RPC_URL
         sync: false
+      - key: ZEROX_API_KEY
+        sync: false
+      - key: ZEROX_RESEARCH_TAKER
+        sync: false
+      - key: ADVANCED_RESEARCH_INTERVAL_SECONDS
+        value: "900"
+      - key: BASE_POOL_CODE_CHECKS
+        value: "15"
       - key: OPTIMISM_RPC_URL
         sync: false
       - key: POLYGON_RPC_URL
