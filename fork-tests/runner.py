@@ -236,7 +236,7 @@ SCHEDULE = {
     "economics": _interval("ECONOMICS_INTERVAL_SECONDS", 900),
     "deep_verification": _interval("DEEP_VERIFICATION_INTERVAL_SECONDS", 1200),
     "market_quotes": _interval("MARKET_QUOTE_INTERVAL_SECONDS", 21600),
-    "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 300),
+    "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 120),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["next_interval_seconds"] = min(SCHEDULE.values())
