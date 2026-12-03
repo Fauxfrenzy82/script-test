@@ -234,7 +234,7 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
         return {"ok":False,"reason":"POLYGON_RPC_URL is not configured","attempted":0}
     with store.connect() as conn:
         recent={row[0] for row in conn.execute(
-            "SELECT DISTINCT product_id FROM protocol_observations WHERE source='lifi-quote' AND chain_key='polygon' AND (payload->'route_quote'->>'notional_target_usd')::numeric=%s AND ((status IN ('quoted','no_route') AND observed_at>now()-(%s * interval '1 hour')) OR (status='error' AND observed_at>now()-interval '15 minutes'))",
+            "SELECT DISTINCT product_id FROM protocol_observations WHERE source='lifi-quote' AND chain_key='polygon' AND (payload->'route_quote'->>'notional_target_usd')::numeric=%s AND payload->'route_quote'->>'quote_model_version'='v2-independent-token-prices' AND ((status IN ('quoted','no_route') AND observed_at>now()-(%s * interval '1 hour')) OR (status='error' AND observed_at>now()-interval '15 minutes'))",
             (notional,ttl_hours)).fetchall()}
         candidates=conn.execute("""SELECT product_id,payload,tvl_usd FROM protocol_observations
           WHERE source IN ('geckoterminal','dexscreener','dexpaprika') AND chain_key='polygon'
@@ -263,10 +263,24 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
         base=payload.get("base_token_address"); quote=payload.get("quote_token_address")
         base_price=_number(payload.get("base_token_price_usd"))
         quote_price=_number(payload.get("quote_token_price_usd"))
-        result={"pool_address":product_id,"notional_target_usd":float(notional),"provider":"LI.FI"}
+        cross=payload.get("cross_source") or {}
+        cross_base_price=_number(cross.get("price_usd"))
+        cross_quote_price=_number(cross.get("quote_price_usd"))
+        result={"pool_address":product_id,"notional_target_usd":float(notional),
+                "quote_model_version":"v2-independent-token-prices","provider":"LI.FI"}
         try:
+            if cross_base_price and base_price:
+                divergence=abs(base_price-cross_base_price)/max(base_price,cross_base_price)
+                if divergence>0.15:
+                    raise ValueError("Base token USD price diverges from DexScreener by more than 15%")
+            if cross_quote_price and quote_price:
+                divergence=abs(quote_price-cross_quote_price)/max(quote_price,cross_quote_price)
+                if divergence>0.15:
+                    raise ValueError("Quote token USD price diverges from DexScreener by more than 15%")
+            base_price=cross_base_price or base_price
+            quote_price=cross_quote_price or quote_price
             if not base or not quote or not base_price or not quote_price:
-                raise ValueError("Missing token addresses or USD reference prices")
+                raise ValueError("Missing token addresses or independently corroborated USD prices")
             base_decimals=token_decimals(base); quote_decimals=token_decimals(quote)
             raw_amount=int((notional/Decimal(str(base_price)))*(Decimal(10)**base_decimals))
             if raw_amount<=0: raise ValueError("Calculated input amount is zero")
@@ -289,13 +303,15 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
             output_amount=Decimal(to_amount)/(Decimal(10)**quote_decimals)
             input_usd=float(input_amount*Decimal(str(base_price)))
             output_usd=float(output_amount*Decimal(str(quote_price)))
-            route_cost=input_usd-output_usd+gas_usd+fee_usd
+            reference_delta=output_usd-input_usd-gas_usd-fee_usd
             result.update({"status":"quoted","tool":quote_data.get("tool"),
               "from_token":base,"to_token":quote,"from_decimals":base_decimals,"to_decimals":quote_decimals,
               "from_amount":str(raw_amount),"to_amount":str(to_amount),"to_amount_min":str(min_amount),
               "input_usd":input_usd,"output_usd_at_reference_price":output_usd,
-              "gas_cost_usd":gas_usd,"fee_cost_usd":fee_usd,"estimated_route_cost_usd":route_cost,
-              "estimated_route_cost_pct":(route_cost/input_usd*100) if input_usd else None,
+              "gas_cost_usd":gas_usd,"fee_cost_usd":fee_usd,
+              "reference_value_delta_after_costs_usd":reference_delta,
+              "reference_value_delta_after_costs_pct":(reference_delta/input_usd*100) if input_usd else None,
+              "price_reference":"DexScreener corroborated token USD prices",
               "price_impact":estimate.get("priceImpact"),"execution_duration_seconds":estimate.get("executionDuration"),
               "quote_id":quote_data.get("id"),"route_steps":[{"tool":s.get("tool"),"action":s.get("action",{}).get("description")}
                 for s in (quote_data.get("includedSteps") or []) if isinstance(s,dict)],
@@ -309,7 +325,7 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
                 if exc.code==429:
                     rate_limited=True
         except Exception as exc:
-            result.update({"status":"error","error":type(exc).__name__+": "+str(exc)[:220]})
+            result.update({"status":"skipped_price_or_quote","error":type(exc).__name__+": "+str(exc)[:220]})
             errors.append(product_id+": "+result["error"])
         out.append({"source":"lifi-quote","chain_key":"polygon","protocol":result.get("tool") or "lifi-aggregator",
           "product_id":product_id,"status":result["status"],"payload":{"route_quote":result}})
@@ -407,11 +423,10 @@ def normalize_dexpaprika_pools(payload, endpoint, min_tvl, min_volume, min_trans
             continue
         base_symbol=base_info.get("symbol") or item.get("token_0_symbol")
         quote_symbol=quote_info.get("symbol") or item.get("token_1_symbol")
-        base_price=base_info.get("price_usd") or _number(item.get("price_0_usd") or item.get("base_token_price_usd") or item.get("price_usd"))
-        quote_price=quote_info.get("price_usd") or _number(item.get("price_1_usd") or item.get("quote_token_price_usd"))
-        price_native=_number(item.get("price_0"))
-        if (not quote_price and base_price and price_native and price_native>0):
-            quote_price=base_price/price_native
+        # DexPaprika's pool-level price_usd is not guaranteed to map to tokens[0].
+        # Only accept explicitly token-scoped prices here; DexScreener fills missing values later.
+        base_price=base_info.get("price_usd") or _number(item.get("price_0_usd") or item.get("token_0_price_usd"))
+        quote_price=quote_info.get("price_usd") or _number(item.get("price_1_usd") or item.get("token_1_price_usd"))
         if (base_price is not None and base_price<=0) or (quote_price is not None and quote_price<=0):
             continue
         liquidity=_number(item.get("liquidity_usd") or item.get("reserve_in_usd") or item.get("tvl_usd"))
