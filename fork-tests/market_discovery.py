@@ -195,23 +195,29 @@ def corroborate_with_dexscreener(rows):
         difference=(abs(liquidity-gt_liquidity)/max(liquidity,gt_liquidity)) if liquidity and gt_liquidity else None
         confirmed=bool(liquidity and volume is not None and (difference is None or difference<=0.50))
         if confirmed: corroborated+=1
-        row["payload"]["cross_source"]={"source":"dexscreener","matched":True,"corroborated":confirmed,
-          "liquidity_usd":liquidity,"volume_24h_usd":volume,"price_usd":pair.get("priceUsd"),
-          "price_native":pair.get("priceNative"),"base_token_address":(pair.get("baseToken") or {}).get("address"),
-          "quote_token_address":(pair.get("quoteToken") or {}).get("address"),
-          "transactions_24h":{"buys":buys,"sells":sells},"dex_id":pair.get("dexId"),"liquidity_relative_difference":difference,"pair_url":pair.get("url")}
         payload=row["payload"]
         base=payload.get("base_token_address"); quote=payload.get("quote_token_address")
         dex_base=str((pair.get("baseToken") or {}).get("address") or "").lower()
         dex_quote=str((pair.get("quoteToken") or {}).get("address") or "").lower()
         dex_price=_number(pair.get("priceUsd")); dex_native=_number(pair.get("priceNative"))
+        cross_base_price=cross_quote_price=None
         if dex_price and dex_native and dex_native>0:
             if dex_base==base and dex_quote==quote:
-                payload["base_token_price_usd"]=payload.get("base_token_price_usd") or dex_price
-                payload["quote_token_price_usd"]=payload.get("quote_token_price_usd") or dex_price/dex_native
+                cross_base_price=dex_price
+                cross_quote_price=dex_price/dex_native
             elif dex_base==quote and dex_quote==base:
-                payload["quote_token_price_usd"]=payload.get("quote_token_price_usd") or dex_price
-                payload["base_token_price_usd"]=payload.get("base_token_price_usd") or dex_price/dex_native
+                cross_quote_price=dex_price
+                cross_base_price=dex_price/dex_native
+        row["payload"]["cross_source"]={"source":"dexscreener","matched":True,"corroborated":confirmed,
+          "liquidity_usd":liquidity,"volume_24h_usd":volume,"price_usd":cross_base_price,
+          "quote_price_usd":cross_quote_price,"dex_price_usd":dex_price,"price_native":pair.get("priceNative"),
+          "base_token_address":base,"quote_token_address":quote,
+          "transactions_24h":{"buys":buys,"sells":sells},"dex_id":pair.get("dexId"),
+          "liquidity_relative_difference":difference,"pair_url":pair.get("url")}
+        if cross_base_price:
+            payload["base_token_price_usd"]=payload.get("base_token_price_usd") or cross_base_price
+        if cross_quote_price:
+            payload["quote_token_price_usd"]=payload.get("quote_token_price_usd") or cross_quote_price
     return {"matched":matched,"corroborated":corroborated,"errors":errors}
 
 
