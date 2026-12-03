@@ -122,3 +122,5 @@ A GitHub Actions keepalive workflow pings the Render `/health` endpoint every fi
 - Fiat conversion and off-ramp workflows are outside KRATOS's research scope. Collectors are read-only and do not sign or broadcast transactions.
 
 - Morpho Base market research uses the current public Read API (not the legacy GraphQL API), samples up to five Base Blue markets by default, and records state, available liquidity, utilization, 24h/7d realized supply and borrow APY averages, token metadata and USD estimates when price/decimals are available. Morpho native APY excludes Merkl rewards; these remain separately recorded.
+
+- Morpho Base market screening now includes the documented cbBTC/USDC seed market, collateral-token metadata, indexer block lag, and explicit flags for zero supply, implausible supply valuation, negligible immediate liquidity, near-full utilization, missing APY history and unverified token metadata. Flagged markets are never promoted as trade candidates.

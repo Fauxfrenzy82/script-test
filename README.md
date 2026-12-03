@@ -66,3 +66,5 @@ The worker includes read-only 0x Swap API v2 route-price sampling, independent B
 
 
 The Base research track now includes Morpho's public Read API for bounded Blue market sampling (state, liquidity, utilization, historical APY averages and token valuation context), alongside current contract verification and Merkl reward campaign analysis. Legacy Morpho GraphQL is not used.
+
+Market observations include quality flags for anomalous valuation, low liquidity, high utilization, missing APY history and indexer lag; the dashboard exposes the underlying evidence rather than treating every Morpho market as an opportunity.

@@ -100,3 +100,7 @@ KRATOS measures native asset and USD-equivalent research economics. Fiat/mobile-
 
 ### Morpho Blue market state on Base
 The current Morpho Read API is used instead of the legacy GraphQL endpoint. The collector lists Base Blue markets and samples a bounded number of markets, then reads state, liquidity and historical APY averages. It preserves raw integer amounts, token decimals/prices, utilization, LLTV and fee fields. Supply/borrow APY values are historical window averages (for example 24h and 7d), not instantaneous rates, and exclude Merkl rewards. No API action endpoint or transaction builder is called.
+
+
+### Morpho market quality controls
+The market collector prioritizes the documented Base cbBTC/USDC market alongside a bounded sample of listed markets. It reads loan and collateral token metadata, verifies token metadata where exposed, compares Morpho's last indexed block with the Base RPC head, and flags zero supply, supply-value outliers, low immediate liquidity, near-full utilization, missing APY history and stale indexer state. These flags are evidence-quality and liquidity warnings, not a token audit. No sampled market is automatically promoted to execution.

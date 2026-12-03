@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 BASE_RPC_FALLBACK = "https://mainnet.base.org"
 POLYGON_RPC_FALLBACK = "https://polygon-bor-rpc.publicnode.com"
 MORPHO_BLUE_BASE = "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb"
+MORPHO_BASE_SEED_MARKET_ID = "0x9103c3b4e834476c9a62ea009ba2c884ee42e94e6e314a26f04d312434191836"
 MORPHO_BLUE_BUNDLES_BASE = "0x4D28D900e381eCE4B351302f1Abe588496793A2b"
 MORPHO_ADDRESSES_SOURCE = "https://docs.morpho.org/developers/contracts/addresses/"
 MORPHO_BUNDLES_DOCS = "https://docs.morpho.org/developers/contracts/bundles/"
@@ -253,10 +254,27 @@ def _morpho_market_metrics(state, liquidity, apy, token, token_price):
         "supply_apy_7d_fraction":_safe_float(supply_apy.get("7d")),
         "borrow_apy_7d_fraction":_safe_float(borrow_apy.get("7d"))}
 
+def _morpho_market_flags(metrics, indexer_block_lag=None, loan_verified=None, collateral_verified=None):
+    flags=[]
+    supply=metrics.get("total_supply_usd_estimate")
+    liquidity=metrics.get("market_liquidity_usd_estimate")
+    utilization=metrics.get("utilization_fraction")
+    if supply is None: flags.append("supply_valuation_unavailable")
+    elif supply<=0: flags.append("zero_supply")
+    elif supply>10_000_000_000: flags.append("supply_value_outlier")
+    if liquidity is None: flags.append("liquidity_valuation_unavailable")
+    elif liquidity<1_000: flags.append("low_immediate_liquidity")
+    if utilization is not None and utilization>=0.99: flags.append("near_full_utilization")
+    if metrics.get("supply_apy_24h_fraction") is None: flags.append("no_24h_apy_history")
+    if loan_verified is False: flags.append("loan_token_unverified")
+    if collateral_verified is False: flags.append("collateral_token_unverified")
+    if indexer_block_lag is not None and indexer_block_lag>1_000: flags.append("indexer_lag_high")
+    return flags
+
 def collect_morpho_base_markets(store, run_id):
     base="https://api.morpho.org"
     summary={"ok":False,"chain_id":8453,"markets_observed":0,"errors":[],"api":"Morpho Read API (public, no key)",
-        "graphql_used":False,"limit":0}
+        "graphql_used":False,"limit":0,"trade_candidate_enabled":False}
     try:
         limit=max(1,min(20,int(os.getenv("MORPHO_BASE_MARKET_LIMIT","5"))))
         response=_http_json(base+"/v0/blue/markets?"+urllib.parse.urlencode({"chain_id":8453,"limit":100}),timeout=25)
@@ -264,50 +282,91 @@ def collect_morpho_base_markets(store, run_id):
         if isinstance(body,dict): markets=body.get("data") or body.get("markets") or []
         else: markets=body if isinstance(body,list) else []
         summary["limit"]=limit
+        summary["market_list_total"]=len(markets)
+        market_by_id={str(m.get("market_id")):m for m in markets if isinstance(m,dict) and m.get("market_id")}
+        if MORPHO_BASE_SEED_MARKET_ID not in market_by_id:
+            try:
+                seed=_morpho_data(_http_json(base+"/v0/blue/markets/8453:"+MORPHO_BASE_SEED_MARKET_ID,timeout=18))
+                if isinstance(seed,dict) and seed.get("market_id"):
+                    market_by_id[MORPHO_BASE_SEED_MARKET_ID]=seed
+            except Exception as exc:
+                summary["errors"].append("documented_seed_market:"+type(exc).__name__+":"+str(exc)[:180])
+        ordered_ids=[MORPHO_BASE_SEED_MARKET_ID]+[str(m.get("market_id")) for m in markets if isinstance(m,dict) and m.get("market_id") and str(m.get("market_id"))!=MORPHO_BASE_SEED_MARKET_ID]
+        market_ids=list(dict.fromkeys(ordered_ids))[:limit]
         token_cache={}
+        rpc_url=os.getenv("BASE_RPC_URL") or BASE_RPC_FALLBACK
+        current_block=None
+        try:
+            if int(_rpc(rpc_url,"eth_chainId"),16)==8453:
+                current_block=int(_rpc(rpc_url,"eth_blockNumber"),16)
+        except Exception:
+            pass
         rows=[]
-        for market in markets[:limit]:
-            market_id=market.get("market_id")
-            if not market_id: continue
+        for market_id in market_ids:
+            market=market_by_id.get(market_id)
+            if not market: continue
             selector="8453:"+str(market_id)
             try:
                 state=_morpho_data(_http_json(base+"/v0/blue/markets/"+selector+"/state",timeout=18))
                 liquidity=_morpho_data(_http_json(base+"/v0/blue/markets/"+selector+"/liquidity",timeout=18))
                 apy=_morpho_data(_http_json(base+"/v0/blue/markets/"+selector+"/apy-averages",timeout=18))
-                loan_token=market.get("loan_token")
-                token={}; token_price={}
-                if loan_token:
-                    key=str(loan_token).lower()
+                def token_context(address):
+                    if not address: return {},{}
+                    key=str(address).lower()
                     if key not in token_cache:
-                        token_data=_morpho_data(_http_json(base+"/v0/tokens/8453:"+str(loan_token),timeout=15))
-                        price_data=_morpho_data(_http_json(base+"/v0/tokens/8453:"+str(loan_token)+"/price",timeout=15))
-                        token_cache[key]=(token_data if isinstance(token_data,dict) else {},price_data if isinstance(price_data,dict) else {})
-                    token,token_price=token_cache[key]
-                metrics=_morpho_market_metrics(state,liquidity,apy,token,token_price)
+                        try:
+                            td=_morpho_data(_http_json(base+"/v0/tokens/8453:"+str(address),timeout=15))
+                            pd=_morpho_data(_http_json(base+"/v0/tokens/8453:"+str(address)+"/price",timeout=15))
+                            token_cache[key]=(td if isinstance(td,dict) else {},pd if isinstance(pd,dict) else {})
+                        except Exception:
+                            token_cache[key]=({}, {})
+                    return token_cache[key]
+                loan_token=market.get("loan_token")
+                collateral_token=market.get("collateral_token")
+                loan_meta,loan_price=token_context(loan_token)
+                collateral_meta,collateral_price=token_context(collateral_token)
+                metrics=_morpho_market_metrics(state,liquidity,apy,loan_meta,loan_price)
                 lltv=_safe_float(market.get("lltv_wad"))
                 if lltv is not None: lltv/=1e18
                 fee=_safe_float(state.get("fee_wad")) if isinstance(state,dict) else None
                 if fee is not None: fee/=1e18
+                indexed_blocks=[]
+                for obj in (state,liquidity,apy):
+                    if isinstance(obj,dict) and obj.get("last_indexed_block") is not None:
+                        try: indexed_blocks.append(int(obj["last_indexed_block"]))
+                        except (TypeError,ValueError): pass
+                indexed_block=min(indexed_blocks) if indexed_blocks else None
+                indexer_lag=max(0,current_block-indexed_block) if current_block is not None and indexed_block is not None else None
+                loan_verified=loan_meta.get("verified") if isinstance(loan_meta,dict) else None
+                collateral_verified=collateral_meta.get("verified") if isinstance(collateral_meta,dict) else None
+                flags=_morpho_market_flags(metrics,indexer_lag,loan_verified,collateral_verified)
                 payload={"chain_id":8453,"market_id":market_id,"loan_token":loan_token,
-                    "collateral_token":market.get("collateral_token"),"oracle_address":market.get("oracle_address"),
+                    "collateral_token":collateral_token,"oracle_address":market.get("oracle_address"),
                     "irm_address":market.get("irm_address"),"lltv_fraction":lltv,"fee_fraction":fee,
                     "last_accrual_timestamp":state.get("last_accrual_timestamp") if isinstance(state,dict) else None,
+                    "current_base_block":current_block,"last_indexed_block":indexed_block,"indexer_block_lag":indexer_lag,
                     "reallocatable_liquidity_raw":liquidity.get("reallocatable_liquidity") if isinstance(liquidity,dict) else None,
                     "borrow_amount_to_target_utilization_raw":liquidity.get("borrow_amount_to_target_utilization") if isinstance(liquidity,dict) else None,
+                    "collateral_token_metadata":{"symbol":collateral_meta.get("symbol"),"decimals":collateral_meta.get("decimals"),
+                        "verified":collateral_verified,"price_usd":_safe_float(collateral_price.get("price")) if isinstance(collateral_price,dict) else None},
+                    "loan_token_verified":loan_verified,"market_flags":flags,
+                    "research_classification":"flagged_no_trade_candidate" if flags else "research_watch_only",
                     **metrics,"market_config":market,"state_raw":state,"liquidity_raw":liquidity,"apy_averages_raw":apy,
                     "apy_semantics":"Morpho APY values are realized historical averages; 24h/7d windows are fractions and exclude Merkl rewards.",
                     "reward_included":False,"source_docs":"https://docs.morpho.org/api/"}
-                _record(store,run_id,"morpho-blue-market","base",str(market_id),"Morpho Blue","observed",payload,
-                    MORPHO_BLUE_BASE,metrics.get("total_supply_usd_estimate"),
-                    metrics.get("supply_apy_24h_fraction"))
+                _record(store,run_id,"morpho-blue-market","base",str(market_id),"Morpho Blue",
+                    "flagged" if flags else "observed",payload,MORPHO_BLUE_BASE,
+                    metrics.get("total_supply_usd_estimate"),metrics.get("supply_apy_24h_fraction"))
                 rows.append({"market_id":market_id,"loan_token":metrics.get("loan_token_symbol"),
                     "supply_usd":metrics.get("total_supply_usd_estimate"),
                     "liquidity_usd":metrics.get("market_liquidity_usd_estimate"),
                     "utilization":metrics.get("utilization_fraction"),
-                    "supply_apy_24h":metrics.get("supply_apy_24h_fraction")})
+                    "supply_apy_24h":metrics.get("supply_apy_24h_fraction"),"flags":flags})
             except Exception as exc:
                 summary["errors"].append(str(market_id)+":"+type(exc).__name__+":"+str(exc)[:180])
         summary["markets_observed"]=len(rows)
+        summary["flagged_markets"]=sum(1 for row in rows if row["flags"])
+        summary["research_watch_markets"]=len(rows)-summary["flagged_markets"]
         summary["markets"]=rows
         summary["ok"]=bool(rows)
     except Exception as exc:

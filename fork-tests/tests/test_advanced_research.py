@@ -1,5 +1,5 @@
 import unittest
-from advanced_research import _p95, _safe_float, _gecko_pool_rows, _campaign_evidence, _morpho_market_metrics, ZEROX_PAIRS, MORPHO_BLUE_BASE, MORPHO_BLUE_BUNDLES_BASE
+from advanced_research import _p95, _safe_float, _gecko_pool_rows, _campaign_evidence, _morpho_market_metrics, _morpho_market_flags, ZEROX_PAIRS, MORPHO_BLUE_BASE, MORPHO_BLUE_BUNDLES_BASE
 
 class AdvancedResearchTests(unittest.TestCase):
     def test_percentile_uses_nearest_rank(self):
@@ -19,6 +19,16 @@ class AdvancedResearchTests(unittest.TestCase):
     def test_current_morpho_base_addresses_are_well_formed(self):
         for address in (MORPHO_BLUE_BASE,MORPHO_BLUE_BUNDLES_BASE):
             self.assertRegex(address,r"^0x[a-fA-F0-9]{40}$")
+
+    def test_morpho_market_flags_reject_implausible_or_illiquid_markets(self):
+        metrics={"total_supply_usd_estimate":1_000_000_000_000,
+            "market_liquidity_usd_estimate":0.01,"utilization_fraction":0.999,
+            "supply_apy_24h_fraction":None}
+        flags=_morpho_market_flags(metrics,indexer_block_lag=10,loan_verified=True,collateral_verified=True)
+        self.assertIn("supply_value_outlier",flags)
+        self.assertIn("low_immediate_liquidity",flags)
+        self.assertIn("near_full_utilization",flags)
+        self.assertIn("no_24h_apy_history",flags)
 
     def test_morpho_market_metrics_scale_raw_units_and_keep_apy_fraction(self):
         metrics=_morpho_market_metrics(
