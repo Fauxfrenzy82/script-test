@@ -1,7 +1,7 @@
 import unittest
 from decimal import Decimal
 from unittest.mock import patch
-from opportunity_engine import _quote_v2, _cycles, _security_grade, _quote_algebra, QUICKSWAP_V3_QUOTER, ALGEBRA_QUOTE_SELECTOR
+from opportunity_engine import _quote_v2, _cycles, _security_grade, _quote_algebra, _rpc_read, _RPC_VALIDATED, _RPC_FAILOVERS, PUBLIC_POLYGON_RPCS, QUICKSWAP_V3_QUOTER, ALGEBRA_QUOTE_SELECTOR
 
 
 class OpportunityEngineTests(unittest.TestCase):
@@ -44,6 +44,24 @@ class OpportunityEngineTests(unittest.TestCase):
         self.assertEqual(result[0],amount_out)
         self.assertEqual(result[2]["dynamic_fee_raw"],dynamic_fee)
         self.assertEqual(call.call_args.args[2][:10],ALGEBRA_QUOTE_SELECTOR)
+    def test_rpc_reader_fails_over_after_rate_limit(self):
+        primary, fallback = PUBLIC_POLYGON_RPCS[:2]
+        _RPC_VALIDATED.clear()
+        _RPC_FAILOVERS.clear()
+        def fake_rpc(url, method, params=None):
+            if method == "eth_chainId":
+                return "0x89"
+            if method == "eth_blockNumber" and url == primary:
+                raise RuntimeError("HTTP 429 Too Many Requests")
+            if method == "eth_blockNumber" and url == fallback:
+                return "0x1234"
+            raise AssertionError((url, method))
+        with patch("opportunity_engine.rpc", side_effect=fake_rpc):
+            result = _rpc_read(primary, "eth_blockNumber")
+        self.assertEqual(result, "0x1234")
+        self.assertIn(fallback, _RPC_FAILOVERS)
+        _RPC_VALIDATED.clear()
+        _RPC_FAILOVERS.clear()
     def test_security_unknown_is_not_passed(self):
         result = _security_grade(["0x" + "11" * 20], {})
         self.assertEqual(result["0x" + "11" * 20]["status"], "unknown")
