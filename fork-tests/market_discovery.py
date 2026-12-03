@@ -374,21 +374,23 @@ def normalize_dexpaprika_pools(payload, endpoint, min_tvl, min_volume, min_trans
         if isinstance(tokens,list) and len(tokens)>=2:
             base_info,quote_info=_token_info(tokens[0]),_token_info(tokens[1])
         else:
-            base_info=_token_info(item.get("token0") or item.get("base_token"))
-            quote_info=_token_info(item.get("token1") or item.get("quote_token"))
+            base_info=_token_info(item.get("token_0") or item.get("token0") or item.get("base_token"))
+            quote_info=_token_info(item.get("token_1") or item.get("token1") or item.get("quote_token"))
         base,quote=base_info.get("address"),quote_info.get("address")
         if not base or not quote or base==quote:
             continue
-        base_price=base_info.get("price_usd") or _number(item.get("base_token_price_usd") or item.get("price_usd"))
-        quote_price=quote_info.get("price_usd") or _number(item.get("quote_token_price_usd"))
-        price_native=_number(item.get("price_native"))
+        base_symbol=base_info.get("symbol") or item.get("token_0_symbol")
+        quote_symbol=quote_info.get("symbol") or item.get("token_1_symbol")
+        base_price=base_info.get("price_usd") or _number(item.get("price_0_usd") or item.get("base_token_price_usd") or item.get("price_usd"))
+        quote_price=quote_info.get("price_usd") or _number(item.get("price_1_usd") or item.get("quote_token_price_usd"))
+        price_native=_number(item.get("price_0"))
         if (not quote_price and base_price and price_native and price_native>0):
             quote_price=base_price/price_native
         if not base_price or not quote_price or base_price<=0 or quote_price<=0:
             continue
         liquidity=_number(item.get("liquidity_usd") or item.get("reserve_in_usd") or item.get("tvl_usd"))
         volume=_number(item.get("volume_usd_24h") or item.get("volume_24h_usd"))
-        tx=item.get("txns_24h") or item.get("transactions_24h") or {}
+        tx=item.get("transactions_24h") or item.get("txns_24h") or {}
         if isinstance(tx,dict):
             buys=_number(tx.get("buys")) or 0
             sells=_number(tx.get("sells")) or 0
@@ -405,7 +407,7 @@ def normalize_dexpaprika_pools(payload, endpoint, min_tvl, min_volume, min_trans
             "status":"candidate" if all(checks.values()) else "observed","tvl_usd":liquidity,
             "payload":{"pool_address":address.lower(),"dex_id":str(dex),
                 "base_token_address":base,"quote_token_address":quote,
-                "base_token_symbol":base_info.get("symbol"),"quote_token_symbol":quote_info.get("symbol"),
+                "base_token_symbol":base_symbol,"quote_token_symbol":quote_symbol,
                 "base_token_price_usd":base_price,"quote_token_price_usd":quote_price,
                 "reserve_in_usd":liquidity,"volume_usd_24h":volume,
                 "transactions_24h":{"buys":buys,"sells":sells,"total":total},
