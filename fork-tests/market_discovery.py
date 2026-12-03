@@ -253,7 +253,7 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
     headers={"Accept":"application/json","User-Agent":"KRATOS-research/1.0"}
     api_key=os.getenv("LIFI_API_KEY")
     if api_key: headers["x-lifi-api-key"]=api_key
-    out=[]; errors=[]; attempted=0; rate_limited=False
+    out=[]; errors=[]; attempted=0; rate_limited=False; skipped=0
     for product_id,payload,tvl in candidates:
         if product_id in recent: continue
         if len(out)>=limit: break
@@ -324,8 +324,11 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
                 errors.append(product_id+": "+result["error"])
                 if exc.code==429:
                     rate_limited=True
+        except ValueError as exc:
+            result.update({"status":"skipped_price_or_quote","reason":str(exc)[:220]})
+            skipped+=1
         except Exception as exc:
-            result.update({"status":"skipped_price_or_quote","error":type(exc).__name__+": "+str(exc)[:220]})
+            result.update({"status":"error","error":type(exc).__name__+": "+str(exc)[:220]})
             errors.append(product_id+": "+result["error"])
         out.append({"source":"lifi-quote","chain_key":"polygon","protocol":result.get("tool") or "lifi-aggregator",
           "product_id":product_id,"status":result["status"],"payload":{"route_quote":result}})
@@ -334,7 +337,7 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
     persisted=store.protocol_observations(run_id,out) if out else 0
     summary={"ok":True,"provider":"LI.FI public quote API","attempted":attempted,
       "persisted":persisted,"quoted":sum(1 for x in out if x["status"]=="quoted"),
-      "no_route":sum(1 for x in out if x["status"]=="no_route"),"errors":errors,"skipped_fresh":len(recent),"max_quotes_per_run":limit,
+      "no_route":sum(1 for x in out if x["status"]=="no_route"),"skipped_price_or_quote":skipped,"errors":errors,"skipped_fresh":len(recent),"max_quotes_per_run":limit,
       "cache_ttl_hours":ttl_hours,"notional_target_usd":float(notional),"rate_limited":rate_limited,
       "interpretation":"Quotes are executable-route references for token pairs, not pool-isolated prices, transaction simulations, or profit claims."}
     store.artifact(run_id,"market_quote_summary","polygon-market-quotes.json",json.dumps(summary,sort_keys=True))
