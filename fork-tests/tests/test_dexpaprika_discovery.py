@@ -58,6 +58,23 @@ class DexPaprikaDiscoveryTests(unittest.TestCase):
         self.assertEqual(result["corroborated"], 1)
         self.assertEqual(rows[0]["payload"]["base_token_price_usd"], 2)
         self.assertEqual(rows[0]["payload"]["quote_token_price_usd"], 1)
+    def test_reversed_dexscreener_pair_orientation_is_normalized(self):
+        pool = "0x" + "11" * 20
+        token_a = "0x" + "22" * 20
+        token_b = "0x" + "33" * 20
+        payload = {"results": [{"id": pool, "dex_id": "quickswap",
+            "token_0": token_a, "token_1": token_b, "liquidity_usd": 1200,
+            "volume_usd_24h": 900, "transactions_24h": 35}]}
+        rows = normalize_dexpaprika_pools(payload, "endpoint", 500, 250, 10)
+        pair = {"pairAddress": pool, "baseToken": {"address": token_b},
+            "quoteToken": {"address": token_a}, "priceUsd": "1", "priceNative": "0.5",
+            "liquidity": {"usd": 1200}, "volume": {"h24": 900},
+            "txns": {"h24": {"buys": 20, "sells": 15}}, "dexId": "quickswap"}
+        with patch("market_discovery._get", return_value={"pairs": [pair]}):
+            result = corroborate_with_dexscreener(rows)
+        self.assertEqual(result["corroborated"], 1)
+        self.assertEqual(rows[0]["payload"]["base_token_price_usd"], 2)
+        self.assertEqual(rows[0]["payload"]["quote_token_price_usd"], 1)
     def test_rejects_unparseable_pool_records(self):
         with self.assertRaises(ValueError):
             normalize_dexpaprika_pools({"data": []}, "endpoint", 1, 1, 1)
