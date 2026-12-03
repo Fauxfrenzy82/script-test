@@ -360,6 +360,8 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
             "OPPORTUNITY_NOTIONALS_USD", ",".join(str(x) for x in DEFAULT_NOTIONALS_USD)).split(",")
             if x.strip()]
         notional_values = sorted(set(x for x in notional_values if math.isfinite(x) and 0.1 <= x <= 1000))
+        if not notional_values:
+            notional_values = list(DEFAULT_NOTIONALS_USD)
         if notional_values[0] > 0.50:
             notional_values.insert(0, 0.50)
         cycles = _cycles(pools, max(1, min(5000, int(os.getenv("OPPORTUNITY_MAX_CYCLES", "1200")))))
@@ -410,7 +412,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                     "kind": "cycle_arbitrage", "chain_id": 137, "block_number": block_number,
                     "block_tag": block_tag, "rpc_mode": rpc_mode, "start_token": start_token,
                     "start_token_decimals": start_decimals, "start_token_price_usd": str(start_price),
-                    "notional_usd": notional, "amount_in_base_units": str(amount),
+                    "notional_usd": notional, "amount_in_base_units": str(amount_in),
                     "amount_in_original_base_units": str(amount_in), "amount_out_base_units": str(amount),
                     "route": route, "route_hops": len(hops), "gross_profit_usd": str(gross_usd),
                     "gas_price_wei": str(gas_price_wei), "gas_units_estimate_with_buffer": gas_units,
