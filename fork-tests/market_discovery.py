@@ -202,8 +202,8 @@ def corroborate_with_dexscreener(rows):
           "transactions_24h":{"buys":buys,"sells":sells},"dex_id":pair.get("dexId"),"liquidity_relative_difference":difference,"pair_url":pair.get("url")}
         payload=row["payload"]
         base=payload.get("base_token_address"); quote=payload.get("quote_token_address")
-        dex_base=_addr((pair.get("baseToken") or {}).get("address"))
-        dex_quote=_addr((pair.get("quoteToken") or {}).get("address"))
+        dex_base=str((pair.get("baseToken") or {}).get("address") or "").lower()
+        dex_quote=str((pair.get("quoteToken") or {}).get("address") or "").lower()
         dex_price=_number(pair.get("priceUsd")); dex_native=_number(pair.get("priceNative"))
         if dex_price and dex_native and dex_native>0:
             if dex_base==base and dex_quote==quote:
