@@ -8,6 +8,7 @@ import statistics
 import time
 import urllib.parse
 import urllib.request
+from decimal import Decimal
 from datetime import datetime, timezone
 
 BASE_RPC_FALLBACK = "https://mainnet.base.org"
@@ -211,6 +212,109 @@ def collect_base_market_research(store, run_id):
     store.artifact(run_id,"base_market_discovery","base-market-discovery.json",json.dumps(summary,sort_keys=True,default=str))
     return summary
 
+
+def _morpho_data(response):
+    if not isinstance(response,dict): return response
+    return response.get("data",response)
+
+def _morpho_market_metrics(state, liquidity, apy, token, token_price):
+    state=state if isinstance(state,dict) else {}
+    liquidity=liquidity if isinstance(liquidity,dict) else {}
+    apy=apy if isinstance(apy,dict) else {}
+    token=token if isinstance(token,dict) else {}
+    decimals=token.get("decimals")
+    price=_safe_float((token_price or {}).get("price") if isinstance(token_price,dict) else None)
+    supply_raw=state.get("total_supply_assets")
+    borrow_raw=state.get("total_borrow_assets")
+    liquidity_raw=liquidity.get("market_liquidity")
+    try:
+        supply_int=int(str(supply_raw)) if supply_raw is not None else None
+        borrow_int=int(str(borrow_raw)) if borrow_raw is not None else None
+        liquidity_int=int(str(liquidity_raw)) if liquidity_raw is not None else None
+    except (TypeError,ValueError):
+        supply_int=borrow_int=liquidity_int=None
+    supply_usd=borrow_usd=liquidity_usd=None
+    if decimals is not None and price is not None:
+        scale=Decimal(10) ** int(decimals)
+        if supply_int is not None: supply_usd=float((Decimal(supply_int)/scale)*Decimal(str(price)))
+        if borrow_int is not None: borrow_usd=float((Decimal(borrow_int)/scale)*Decimal(str(price)))
+        if liquidity_int is not None: liquidity_usd=float((Decimal(liquidity_int)/scale)*Decimal(str(price)))
+    utilization=(borrow_int/supply_int) if supply_int and borrow_int is not None else None
+    supply_apy=apy.get("supply_apy_averages") or {}
+    borrow_apy=apy.get("borrow_apy_averages") or {}
+    return {"loan_token_decimals":decimals,"loan_token_symbol":token.get("symbol"),
+        "loan_token_price_usd":price,"total_supply_assets_raw":supply_raw,
+        "total_borrow_assets_raw":borrow_raw,"market_liquidity_raw":liquidity_raw,
+        "total_supply_usd_estimate":supply_usd,"total_borrow_usd_estimate":borrow_usd,
+        "market_liquidity_usd_estimate":liquidity_usd,"utilization_fraction":utilization,
+        "supply_apy_averages":supply_apy,"borrow_apy_averages":borrow_apy,
+        "supply_apy_24h_fraction":_safe_float(supply_apy.get("24h")),
+        "borrow_apy_24h_fraction":_safe_float(borrow_apy.get("24h")),
+        "supply_apy_7d_fraction":_safe_float(supply_apy.get("7d")),
+        "borrow_apy_7d_fraction":_safe_float(borrow_apy.get("7d"))}
+
+def collect_morpho_base_markets(store, run_id):
+    base="https://api.morpho.org"
+    summary={"ok":False,"chain_id":8453,"markets_observed":0,"errors":[],"api":"Morpho Read API (public, no key)",
+        "graphql_used":False,"limit":0}
+    try:
+        limit=max(1,min(20,int(os.getenv("MORPHO_BASE_MARKET_LIMIT","5"))))
+        response=_http_json(base+"/v0/blue/markets?"+urllib.parse.urlencode({"chain_id":8453,"limit":100}),timeout=25)
+        body=_morpho_data(response)
+        if isinstance(body,dict): markets=body.get("data") or body.get("markets") or []
+        else: markets=body if isinstance(body,list) else []
+        summary["limit"]=limit
+        token_cache={}
+        rows=[]
+        for market in markets[:limit]:
+            market_id=market.get("market_id")
+            if not market_id: continue
+            selector="8453:"+str(market_id)
+            try:
+                state=_morpho_data(_http_json(base+"/v0/blue/markets/"+selector+"/state",timeout=18))
+                liquidity=_morpho_data(_http_json(base+"/v0/blue/markets/"+selector+"/liquidity",timeout=18))
+                apy=_morpho_data(_http_json(base+"/v0/blue/markets/"+selector+"/apy-averages",timeout=18))
+                loan_token=market.get("loan_token")
+                token={}; token_price={}
+                if loan_token:
+                    key=str(loan_token).lower()
+                    if key not in token_cache:
+                        token_data=_morpho_data(_http_json(base+"/v0/tokens/8453:"+str(loan_token),timeout=15))
+                        price_data=_morpho_data(_http_json(base+"/v0/tokens/8453:"+str(loan_token)+"/price",timeout=15))
+                        token_cache[key]=(token_data if isinstance(token_data,dict) else {},price_data if isinstance(price_data,dict) else {})
+                    token,token_price=token_cache[key]
+                metrics=_morpho_market_metrics(state,liquidity,apy,token,token_price)
+                lltv=_safe_float(market.get("lltv_wad"))
+                if lltv is not None: lltv/=1e18
+                fee=_safe_float(state.get("fee_wad")) if isinstance(state,dict) else None
+                if fee is not None: fee/=1e18
+                payload={"chain_id":8453,"market_id":market_id,"loan_token":loan_token,
+                    "collateral_token":market.get("collateral_token"),"oracle_address":market.get("oracle_address"),
+                    "irm_address":market.get("irm_address"),"lltv_fraction":lltv,"fee_fraction":fee,
+                    "last_accrual_timestamp":state.get("last_accrual_timestamp") if isinstance(state,dict) else None,
+                    "reallocatable_liquidity_raw":liquidity.get("reallocatable_liquidity") if isinstance(liquidity,dict) else None,
+                    "borrow_amount_to_target_utilization_raw":liquidity.get("borrow_amount_to_target_utilization") if isinstance(liquidity,dict) else None,
+                    **metrics,"market_config":market,"state_raw":state,"liquidity_raw":liquidity,"apy_averages_raw":apy,
+                    "apy_semantics":"Morpho APY values are realized historical averages; 24h/7d windows are fractions and exclude Merkl rewards.",
+                    "reward_included":False,"source_docs":"https://docs.morpho.org/api/"}
+                _record(store,run_id,"morpho-blue-market","base",str(market_id),"Morpho Blue","observed",payload,
+                    market.get("collateral_token"),metrics.get("total_supply_usd_estimate"),
+                    metrics.get("supply_apy_24h_fraction"))
+                rows.append({"market_id":market_id,"loan_token":metrics.get("loan_token_symbol"),
+                    "supply_usd":metrics.get("total_supply_usd_estimate"),
+                    "liquidity_usd":metrics.get("market_liquidity_usd_estimate"),
+                    "utilization":metrics.get("utilization_fraction"),
+                    "supply_apy_24h":metrics.get("supply_apy_24h_fraction")})
+            except Exception as exc:
+                summary["errors"].append(str(market_id)+":"+type(exc).__name__+":"+str(exc)[:180])
+        summary["markets_observed"]=len(rows)
+        summary["markets"]=rows
+        summary["ok"]=bool(rows)
+    except Exception as exc:
+        summary["errors"].append(type(exc).__name__+":"+str(exc)[:400])
+    store.artifact(run_id,"morpho_base_markets","morpho-base-markets.json",json.dumps(summary,sort_keys=True,default=str))
+    return summary
+
 def collect_morpho_base_readiness(store, run_id):
     rpc_url=os.getenv("BASE_RPC_URL") or BASE_RPC_FALLBACK
     chain_id=None; block=None; errors=[]
@@ -351,7 +455,7 @@ def collect_solver_readiness(store, run_id):
 def collect_advanced_research(store, run_id):
     results={}
     for name,fn in (("0x",collect_0x_research),("base_markets",collect_base_market_research),
-                    ("morpho_base",collect_morpho_base_readiness),("rewards",collect_merkl_rewards),
+                    ("morpho_base",collect_morpho_base_readiness),("morpho_markets",collect_morpho_base_markets),("rewards",collect_merkl_rewards),
                     ("solver_readiness",collect_solver_readiness)):
         try:
             results[name]=fn(store,run_id)

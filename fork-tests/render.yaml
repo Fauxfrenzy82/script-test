@@ -35,6 +35,8 @@ services:
         value: "15"
       - key: BASE_DISCOVERY_PAGES
         value: "1"
+      - key: MORPHO_BASE_MARKET_LIMIT
+        value: "5"
       - key: OPTIMISM_RPC_URL
         sync: false
       - key: POLYGON_RPC_URL

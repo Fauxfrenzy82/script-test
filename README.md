@@ -63,3 +63,6 @@ See [fork-tests/README.md](fork-tests/README.md) and [fork-tests/RESEARCH_SPEC.m
 ## Advanced research layer
 
 The worker includes read-only 0x Swap API v2 route-price sampling, independent Base pool discovery, current Morpho Blue and Blue Bundles V1 bytecode verification, Merkl opportunity and campaign analysis, and RPC latency baselines. ZEROX_API_KEY activates 0x requests; otherwise the worker records the missing-key state and continues. Fiat conversion is outside the research scope. No transactions are signed or broadcast.
+
+
+The Base research track now includes Morpho's public Read API for bounded Blue market sampling (state, liquidity, utilization, historical APY averages and token valuation context), alongside current contract verification and Merkl reward campaign analysis. Legacy Morpho GraphQL is not used.

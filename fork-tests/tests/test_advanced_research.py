@@ -1,5 +1,5 @@
 import unittest
-from advanced_research import _p95, _safe_float, _gecko_pool_rows, _campaign_evidence, ZEROX_PAIRS, MORPHO_BLUE_BASE, MORPHO_BLUE_BUNDLES_BASE
+from advanced_research import _p95, _safe_float, _gecko_pool_rows, _campaign_evidence, _morpho_market_metrics, ZEROX_PAIRS, MORPHO_BLUE_BASE, MORPHO_BLUE_BUNDLES_BASE
 
 class AdvancedResearchTests(unittest.TestCase):
     def test_percentile_uses_nearest_rank(self):
@@ -19,6 +19,17 @@ class AdvancedResearchTests(unittest.TestCase):
     def test_current_morpho_base_addresses_are_well_formed(self):
         for address in (MORPHO_BLUE_BASE,MORPHO_BLUE_BUNDLES_BASE):
             self.assertRegex(address,r"^0x[a-fA-F0-9]{40}$")
+
+    def test_morpho_market_metrics_scale_raw_units_and_keep_apy_fraction(self):
+        metrics=_morpho_market_metrics(
+            {"total_supply_assets":"2000000000","total_borrow_assets":"1500000000"},
+            {"market_liquidity":"500000000"},
+            {"supply_apy_averages":{"24h":0.05},"borrow_apy_averages":{"24h":0.08}},
+            {"decimals":6,"symbol":"USDC"},{"price":1.0})
+        self.assertEqual(metrics["total_supply_usd_estimate"],2000.0)
+        self.assertEqual(metrics["market_liquidity_usd_estimate"],500.0)
+        self.assertEqual(metrics["utilization_fraction"],0.75)
+        self.assertEqual(metrics["supply_apy_24h_fraction"],0.05)
 
     def test_campaign_evidence_keeps_budget_and_apr_units_explicit(self):
         campaign={"id":"campaign-1","campaignType":60,"rewardToken":"0x"+"d"*40,

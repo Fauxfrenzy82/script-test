@@ -96,3 +96,7 @@ The worker samples RPC block-number round-trip latency five times on Base and Po
 
 ### Scope boundary
 KRATOS measures native asset and USD-equivalent research economics. Fiat/mobile-money settlement is outside the system. All collectors are read-only; no live transaction submission, wallet key, allowance or signature is used.
+
+
+### Morpho Blue market state on Base
+The current Morpho Read API is used instead of the legacy GraphQL endpoint. The collector lists Base Blue markets and samples a bounded number of markets, then reads state, liquidity and historical APY averages. It preserves raw integer amounts, token decimals/prices, utilization, LLTV and fee fields. Supply/borrow APY values are historical window averages (for example 24h and 7d), not instantaneous rates, and exclude Merkl rewards. No API action endpoint or transaction builder is called.
