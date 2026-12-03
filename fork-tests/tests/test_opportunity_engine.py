@@ -1,7 +1,7 @@
 import unittest
 from decimal import Decimal
 from unittest.mock import patch
-from opportunity_engine import _quote_v2, _cycles, _security_grade, _quote_algebra, _rpc_read, _RPC_VALIDATED, _RPC_FAILOVERS, PUBLIC_POLYGON_RPCS, QUICKSWAP_V3_QUOTER, ALGEBRA_QUOTE_SELECTOR
+from opportunity_engine import _quote_v2, _cycles, _security_grade, _quote_algebra, _rpc_read, _token_prices, _RPC_VALIDATED, _RPC_FAILOVERS, PUBLIC_POLYGON_RPCS, QUICKSWAP_V3_QUOTER, ALGEBRA_QUOTE_SELECTOR
 
 
 class OpportunityEngineTests(unittest.TestCase):
@@ -62,6 +62,11 @@ class OpportunityEngineTests(unittest.TestCase):
         self.assertIn(fallback, _RPC_FAILOVERS)
         _RPC_VALIDATED.clear()
         _RPC_FAILOVERS.clear()
+    def test_token_price_gate_checks_quote_token_too(self):
+        payload={"base_token_address":"0x"+"11"*20,"quote_token_address":"0x"+"22"*20,
+          "base_token_price_usd":"2","quote_token_price_usd":"1",
+          "cross_source":{"price_usd":"2","quote_price_usd":"4"}}
+        self.assertEqual(_token_prices(payload),{})
     def test_security_unknown_is_not_passed(self):
         result = _security_grade(["0x" + "11" * 20], {})
         self.assertEqual(result["0x" + "11" * 20]["status"], "unknown")
