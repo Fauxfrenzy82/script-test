@@ -105,3 +105,7 @@ See `RESEARCH_SPEC.md` for research standards, measurement model, limitations, a
 - The discovery layer now combines GeckoTerminal with a second, independent DexPaprika pool index, then cross-checks pool identity/liquidity/activity against DexScreener and verifies bytecode/factory on Polygon. DexPaprika is keyless for its first search page; its free data can lag by up to 60 seconds, so it broadens discovery but never replaces fresh on-chain quotes.
 - GeckoTerminal discovery reads two pages by default. The low-capital path independently admits pools from $500 TVL, $250 24-hour volume and 10 transactions; the original $50k/$100k/100 market-screen remains a separate higher-activity classification.
 - The quote scan defaults to a 120-second interval, up to 60 pools / 180 cycles, and notional sizes from $0.50 upward. LI.FI reference quotes now default to $0.50 and the cache key includes the notional, so old $50 quotes cannot suppress small-size quotes.
+
+### Worker uptime
+
+A GitHub Actions keepalive workflow pings the Render `/health` endpoint every five minutes to prevent the Free web service's 15-minute idle spin-down. This is an uptime mitigation, not an always-on guarantee: Render can restart free instances, and the workspace's 750 monthly free instance hours are shared across its free services. The worker is designed to resume from Neon-backed state after restart.
