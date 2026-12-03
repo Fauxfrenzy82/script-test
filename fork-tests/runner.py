@@ -346,7 +346,7 @@ def scheduler():
         "economics": _economics_layer,
         "deep_verification": _deep_verification_layer,
     }
-    due = {name: 0.0 for name in operations}
+    due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
 
     def execute_and_reschedule(name, operation):
         result = _scheduled_run(name, operation)
@@ -452,6 +452,9 @@ if __name__=="__main__":
     except Exception as exc:
         with LOCK: STATE.update({"db":"error","last_error":safe_error(exc)})
         log("[startup] database unavailable: "+safe_error(exc))
+    # Run one complete evidence cycle immediately after boot; stagger independent clocks
+    # from their configured intervals so startup cannot race the first full cycle.
+    threading.Thread(target=research_cycle,daemon=True,name="startup-research-cycle").start()
     threading.Thread(target=scheduler,daemon=True,name="research-scheduler").start()
     port=int(os.getenv("PORT","10000"))
     log(f"HTTP service listening on 0.0.0.0:{port}")
