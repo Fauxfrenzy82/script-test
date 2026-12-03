@@ -37,6 +37,11 @@ def normalize_pools(payload, endpoint, min_tvl, min_volume, min_transactions):
         sells=_number(tx24.get("sells")) if isinstance(tx24,dict) else None
         total=(buys or 0)+(sells or 0)
         relationships=item.get("relationships") or {}
+        base_id=((relationships.get("base_token") or {}).get("data") or {}).get("id") if isinstance(relationships,dict) else None
+        quote_id=((relationships.get("quote_token") or {}).get("data") or {}).get("id") if isinstance(relationships,dict) else None
+        def resource_address(value):
+            match=re.search(r"(0x[a-fA-F0-9]{40})$",value) if isinstance(value,str) else None
+            return match.group(1) if match else None
         dex=((relationships.get("dex") or {}).get("data") or {}).get("id") if isinstance(relationships,dict) else None
         checks={"liquidity":reserve is not None and reserve>=min_tvl,
                 "volume":volume is not None and volume>=min_volume,
