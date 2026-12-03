@@ -41,6 +41,17 @@ class AdvancedResearchTests(unittest.TestCase):
         self.assertEqual(metrics["utilization_fraction"],0.75)
         self.assertEqual(metrics["supply_apy_24h_fraction"],0.05)
 
+    def test_priceable_reward_campaign_gets_budget_usd_estimate(self):
+        campaign={"id":"usdc-campaign","amount":"4989","computeChainId":8453,"distributionChainId":8453,
+            "rewardToken":{"address":"0x"+"a"*40,"symbol":"USDC","type":"TOKEN","chainId":8453,"decimals":6,"price":1.0},
+            "dailyRewardsBreakdown":[{"avg":0.004989}],
+            "params":{"duration":3533,"distributionMethodParameters":{"distributionMethod":"DUTCH_AUCTION","distributionSettings":{}}}}
+        row=_campaign_evidence(campaign,8453,"opportunity-1")
+        self.assertAlmostEqual(row["budget_usd_estimate"],0.004989)
+        self.assertFalse(row["reward_delivery_cross_chain"])
+        self.assertTrue(row["reward_token_market_price_available"])
+        self.assertAlmostEqual(row["daily_rewards_breakdown"][0]["average_reward_usd_estimate"],0.004989)
+
     def test_campaign_evidence_keeps_budget_and_apr_units_explicit(self):
         campaign={"id":"campaign-1","campaignId":"0x"+"a"*64,"type":"ERC20LOGPROCESSOR",
             "amount":"3100000000000000000000000000","startTimestamp":100,"endTimestamp":200,

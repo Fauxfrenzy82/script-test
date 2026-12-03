@@ -431,10 +431,15 @@ def _campaign_evidence(campaign, chain_id, opportunity_id):
         budget_units=None
     method=str(distribution.get("distributionMethod") or "")
     apr_raw=_safe_float(settings.get("apr"))
+    reward_price=_safe_float(reward_token.get("price"))
+    budget_usd=(budget_units*reward_price) if budget_units is not None and reward_price is not None else None
     daily_values=[]
     for item in daily if isinstance(daily,list) else []:
         if isinstance(item,dict):
+            average_units=_safe_float(item.get("avg"))
             daily_values.append({"average":item.get("avg"),"min":item.get("min"),"max":item.get("max"),
+                "average_reward_token_units":average_units,
+                "average_reward_usd_estimate":average_units*reward_price if average_units is not None and reward_price is not None else None,
                 "value":item.get("value"),"amount_raw":item.get("amount"),"timestamp":item.get("timestamp"),
                 "token":item.get("token")})
     return {"chain_id":chain_id,"opportunity_id":str(opportunity_id),
@@ -447,9 +452,12 @@ def _campaign_evidence(campaign, chain_id, opportunity_id):
         "reward_token_type":reward_token.get("type"),
         "reward_token_chain_id":reward_token.get("chainId"),
         "reward_token_decimals":reward_decimals,
-        "reward_token_price_usd":_safe_float(reward_token.get("price")),
-        "reward_token_market_price_available":reward_token.get("price") is not None,
-        "budget_raw":budget_raw,"budget_token_units":budget_units,
+        "reward_token_price_usd":reward_price,
+        "reward_token_market_price_available":reward_price is not None,
+        "reward_token_is_points":str(reward_token.get("type") or "").upper()=="POINT",
+        "reward_delivery_cross_chain":bool(reward_token.get("chainId") and campaign.get("computeChainId") and int(reward_token.get("chainId"))!=int(campaign.get("computeChainId"))),
+        "budget_raw":budget_raw,"budget_token_units":budget_units,"budget_usd_estimate":budget_usd,
+        "budget_valuation_basis":"raw campaign amount scaled by reward-token decimals and multiplied by current provider token price; indicative budget valuation, not expected earnings or claimable value",
         "target_token_address":params.get("targetToken") or campaign.get("targetToken"),
         "target_token_symbol":params.get("symbolTargetToken"),
         "target_token_decimals":params.get("decimalsTargetToken"),

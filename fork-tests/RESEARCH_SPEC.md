@@ -104,3 +104,5 @@ The current Morpho Read API is used instead of the legacy GraphQL endpoint. The 
 
 ### Morpho market quality controls
 The market collector prioritizes the documented Base cbBTC/USDC market alongside a bounded sample of listed markets. It reads loan and collateral token metadata, verifies token metadata where exposed, compares Morpho's last indexed block with the Base RPC head, and flags zero supply, supply-value outliers, low immediate liquidity, near-full utilization, missing APY history and stale indexer state. These flags are evidence-quality and liquidity warnings, not a token audit. No sampled market is automatically promoted to execution.
+
+Campaign reward budgets are scaled using the reward token's decimals and valued only when Merkl supplies a token price. The resulting USD figure is labelled an indicative budget valuation, not expected earnings. Points rewards without a market price remain unpriced; reward-token chain and distribution chain are retained to expose cross-chain claim/settlement requirements.
