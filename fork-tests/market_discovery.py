@@ -180,7 +180,7 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
         return {"ok":True,"skipped":True,"reason":"LI.FI quote adapter currently targets Polygon"}
     limit=min(10,max(1,int(os.getenv("POOL_QUOTE_MAX_CANDIDATES","10"))))
     ttl_hours=max(2,int(os.getenv("LIFI_QUOTE_TTL_HOURS","6")))
-    notional=Decimal(os.getenv("POOL_QUOTE_NOTIONAL_USD","50"))
+    notional=Decimal(os.getenv("POOL_QUOTE_NOTIONAL_USD","0.5"))
     rpc_url=_polygon_rpc_url()
     if not rpc_url:
         return {"ok":False,"reason":"POLYGON_RPC_URL is not configured","attempted":0}
