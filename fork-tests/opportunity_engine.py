@@ -35,6 +35,8 @@ DECIMALS_SELECTOR = "0x313ce567"
 FEE_SELECTOR = "0xddca3f43"
 V3_QUOTE_SELECTOR = "0xc6a5026a"
 POLYGON_NATIVE_PRICE_ID = "coingecko:polygon-ecosystem-token"
+_RPC_VALIDATED = set()
+_RPC_FAILOVERS = []
 
 # Only venues whose V2 swap fee is a known protocol parameter are admitted.
 # Unknown fee schedules are skipped rather than guessed.
@@ -88,10 +90,6 @@ def _address_word(data):
     return "0x" + data[-40:].lower()
 
 
-def _call(url, to, data, block_tag):
-    return rpc(url, "eth_call", [{"to": to, "data": data}, block_tag])
-
-
 def resolve_polygon_rpc():
     configured = os.getenv("POLYGON_RPC_URL")
     candidates = ([configured] if configured else []) + list(PUBLIC_POLYGON_RPCS)
@@ -99,6 +97,7 @@ def resolve_polygon_rpc():
     for url in candidates:
         try:
             if int(rpc(url, "eth_chainId"), 16) == 137:
+                _RPC_VALIDATED.add(url)
                 return url, "configured" if url == configured else "public_fallback"
             errors.append("chain_id_mismatch")
         except Exception as exc:
@@ -106,9 +105,37 @@ def resolve_polygon_rpc():
     raise RuntimeError("No usable Polygon RPC endpoint: " + ",".join(errors[-5:]))
 
 
+def _rpc_read(preferred, method, params=None):
+    configured=os.getenv("POLYGON_RPC_URL")
+    candidates=[]
+    for endpoint in ([preferred] if preferred else [])+([configured] if configured else [])+list(PUBLIC_POLYGON_RPCS):
+        if endpoint and endpoint not in candidates:
+            candidates.append(endpoint)
+    errors=[]
+    for endpoint in candidates:
+        try:
+            if endpoint not in _RPC_VALIDATED:
+                chain=int(rpc(endpoint,"eth_chainId"),16)
+                if chain!=137:
+                    errors.append(endpoint+":chain_id_mismatch")
+                    continue
+                _RPC_VALIDATED.add(endpoint)
+            result=rpc(endpoint,method,params)
+            if preferred and endpoint!=preferred:
+                _RPC_FAILOVERS.append(endpoint)
+            return result
+        except Exception as exc:
+            errors.append(endpoint+":"+type(exc).__name__)
+    raise RuntimeError("All Polygon RPC endpoints failed for "+method+": "+", ".join(errors[-5:]))
+
+
+def _call(url, to, data, block_tag):
+    return _rpc_read(url, "eth_call", [{"to": to, "data": data}, block_tag])
+
+
 def _token_decimals(url, token, block_tag, cache):
     if token not in cache:
-        code = rpc(url, "eth_getCode", [token, block_tag])
+        code = _rpc_read(url, "eth_getCode", [token, block_tag])
         if not isinstance(code, str) or len(code) <= 2:
             raise ValueError("token address has no bytecode at pinned block")
         value = _word(_call(url, token, DECIMALS_SELECTOR, block_tag))
@@ -155,7 +182,7 @@ def _read_pool(url, row, block_tag, decimals_cache):
     if token0 not in prices or token1 not in prices:
         return None
     dex = str((payload.get("cross_source") or {}).get("dex_id") or payload.get("dex_id") or row.get("protocol") or "").lower()
-    code = rpc(url, "eth_getCode", [pool_address, block_tag])
+    code = _rpc_read(url, "eth_getCode", [pool_address, block_tag])
     if not isinstance(code, str) or len(code) <= 2:
         return None
     factory = _addr(_address_word(_call(url, pool_address, FACTORY_SELECTOR, block_tag)))
@@ -364,9 +391,9 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
         return {"ok": True, "skipped": True, "reason": "On-chain cycle scanner currently Polygon-specific"}
     try:
         url, rpc_mode = resolve_polygon_rpc()
-        block_number = int(rpc(url, "eth_blockNumber"), 16)
+        block_number = int(_rpc_read(url, "eth_blockNumber"), 16)
         block_tag = hex(block_number)
-        gas_price_wei = int(rpc(url, "eth_gasPrice"), 16)
+        gas_price_wei = int(_rpc_read(url, "eth_gasPrice"), 16)
         with store.connect() as conn:
             rows = conn.execute("""SELECT DISTINCT ON (product_id)
                 product_id,protocol,status,tvl_usd,payload,observed_at
@@ -484,7 +511,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                 product_id = hashlib.sha256(identity.encode()).hexdigest()
                 payload = {
                     "kind": "cycle_arbitrage", "chain_id": 137, "block_number": block_number,
-                    "block_tag": block_tag, "rpc_mode": rpc_mode, "market_observation_at": str(token_meta.get("source_observed_at")),
+                    "block_tag": block_tag, "rpc_mode": rpc_mode, "rpc_failover_endpoints": sorted(set(x.split("/")[2] for x in _RPC_FAILOVERS)), "market_observation_at": str(token_meta.get("source_observed_at")),
                     "token_price_source": "GeckoTerminal, with DexScreener base-token cross-check where available",
                     "start_token": start_token,
                     "start_token_decimals": start_decimals, "start_token_price_usd": str(start_price),
@@ -517,7 +544,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
         persisted = store.protocol_observations(run_id, observations) if observations else 0
         positives = [x for x in observations if x["status"] == "indicative_positive"]
         summary = {"ok": True, "chain_key": "polygon", "chain_id": 137, "block_number": block_number,
-            "rpc_mode": rpc_mode, "candidate_pools": len(candidates), "quoteable_pools": len(pools),
+            "rpc_mode": rpc_mode, "rpc_failover_endpoints": sorted(set(x.split("/")[2] for x in _RPC_FAILOVERS)), "candidate_pools": len(candidates), "quoteable_pools": len(pools),
             "quote_types": {kind: sum(1 for p in pools if p["quote_type"] == kind)
                             for kind in sorted(set(p["quote_type"] for p in pools))},
             "cycles_tested": len(cycles), "sizes_tested": len(notional_values),
