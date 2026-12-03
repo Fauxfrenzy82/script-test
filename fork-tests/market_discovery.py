@@ -189,7 +189,7 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
             "SELECT DISTINCT product_id FROM protocol_observations WHERE source='lifi-quote' AND chain_key='polygon' AND observed_at>now()-(%s * interval '1 hour') AND (payload->'route_quote'->>'notional_target_usd')::numeric=%s",
             (ttl_hours,notional)).fetchall()}
         candidates=conn.execute("""SELECT product_id,payload,tvl_usd FROM protocol_observations
-          WHERE source IN ('geckoterminal','dexscreener') AND chain_key='polygon'
+          WHERE source IN ('geckoterminal','dexscreener','dexpaprika') AND chain_key='polygon'
             AND run_id=(SELECT run_id FROM protocol_observations WHERE source IN ('geckoterminal','dexscreener')
                         AND chain_key='polygon' ORDER BY observed_at DESC LIMIT 1)
             AND status='candidate'
@@ -436,6 +436,28 @@ def collect_market_discovery(store, run_id, chain_key="polygon"):
         if prior is None or (row["status"]=="candidate" and prior["status"]!="candidate"):
             unique[key]=row
     rows=list(unique.values())
+    dexp=collect_dexpaprika_pools(run_id,
+        float(os.getenv("OPPORTUNITY_MIN_POOL_TVL_USD","500")),
+        float(os.getenv("OPPORTUNITY_MIN_POOL_VOLUME_24H_USD","250")),
+        int(os.getenv("OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H","10")))
+    if dexp.get("ok"):
+        store.artifact(run_id,"source_snapshot","dexpaprika-polygon-pools.json",dexp.get("body","{}"))
+        known={r["product_id"]:r for r in rows}
+        for discovered in dexp.get("rows",[]):
+            prior=known.get(discovered["product_id"])
+            if prior:
+                prior["payload"]["dexpaprika_crosscheck"]={
+                    "source":"DexPaprika","liquidity_usd":discovered["tvl_usd"],
+                    "volume_24h_usd":discovered["payload"].get("volume_usd_24h"),
+                    "base_token_price_usd":discovered["payload"].get("base_token_price_usd"),
+                    "quote_token_price_usd":discovered["payload"].get("quote_token_price_usd"),
+                    "dex_id":discovered["payload"].get("dex_id")}
+                prior["payload"]["independent_discovery_sources"]=["GeckoTerminal","DexPaprika"]
+            else:
+                rows.append(discovered)
+                known[discovered["product_id"]]=discovered
+    else:
+        errors.extend(["DexPaprika: "+e for e in dexp.get("errors",[])])
     if not rows:
         fallback=_dexscreener_fallback(store,run_id,min_tvl,min_volume,min_tx)
         fallback["chain_key"]="polygon"
@@ -446,9 +468,12 @@ def collect_market_discovery(store, run_id, chain_key="polygon"):
     cross_source=corroborate_with_dexscreener(rows) if rows else {"matched":0,"corroborated":0,"errors":[]}
     errors.extend(cross_source["errors"])
     persisted=store.protocol_observations(run_id,rows) if rows else 0
-    summary={"ok":bool(snapshots) and not (errors and not rows),"chain_key":"polygon",
-      "source":"GeckoTerminal public API","endpoints":snapshots,"pools_observed":len(rows),
+    summary={"ok":bool(snapshots or dexp.get("ok")) and not (errors and not rows),"chain_key":"polygon",
+      "source":"GeckoTerminal + DexPaprika discovery; DexScreener corroboration",
+      "endpoints":snapshots,"dexpaprika":{k:v for k,v in dexp.items() if k not in ("body","rows")},
+      "pools_observed":len(rows),
       "screened_candidates":sum(1 for row in rows if row["status"]=="candidate"),
+      "low_capital_pool_leads":sum(1 for row in rows if row["payload"].get("contract_verification",{}).get("status")=="verified" and row["status"]!="candidate"),
       "contract_verification":verification,"dexscreener":cross_source,
       "thresholds":{"min_tvl_usd":min_tvl,"min_volume_24h_usd":min_volume,"min_transactions_24h":min_tx},
       "persisted":persisted,"errors":errors,
