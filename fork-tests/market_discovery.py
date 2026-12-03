@@ -1,6 +1,6 @@
 """Public Polygon DEX market discovery. Screened pools are leads, never profit claims."""
 from __future__ import annotations
-import hashlib, json, math, os, re, urllib.request
+import hashlib, json, math, os, re, urllib.request, urllib.error
 from urllib.parse import urlencode
 from decimal import Decimal
 from collectors import CHAINS, rpc
@@ -191,9 +191,9 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
                     "slippage":"0.005","skipSimulation":"true"}
             url="https://li.quest/v1/quote?"+urlencode(params)
             req=urllib.request.Request(url,headers=headers)
+            attempted+=1
             with urllib.request.urlopen(req,timeout=25) as response:
                 quote_data=json.loads(response.read().decode("utf-8"))
-            attempted+=1
             estimate=quote_data.get("estimate") or {}
             to_amount=int(estimate.get("toAmount") or 0)
             min_amount=int(estimate.get("toAmountMin") or 0)
@@ -217,16 +217,19 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
                 for s in (quote_data.get("includedSteps") or []) if isinstance(s,dict)],
               "transaction_request_available":bool(quote_data.get("transactionRequest")),
               "note":"Aggregator reference quote for this token pair; not a quote isolated to the observed pool and not an arbitrage profit estimate."})
+        except urllib.error.HTTPError as exc:
+            result.update({"status":"no_route" if exc.code in (400,404,422) else "error",
+                           "http_status":exc.code,"error":type(exc).__name__+": "+str(exc)[:220]})
+            if result["status"]=="error": errors.append(product_id+": "+result["error"])
         except Exception as exc:
-            result.update({"status":"no_route" if "HTTP Error 404" in str(exc) else "error",
-                           "error":type(exc).__name__+": "+str(exc)[:220]})
+            result.update({"status":"error","error":type(exc).__name__+": "+str(exc)[:220]})
             errors.append(product_id+": "+result["error"])
         out.append({"source":"lifi-quote","chain_key":"polygon","protocol":result.get("tool") or "lifi-aggregator",
           "product_id":product_id,"status":result["status"],"payload":{"route_quote":result}})
     persisted=store.protocol_observations(run_id,out) if out else 0
     summary={"ok":True,"provider":"LI.FI public quote API","attempted":attempted,
       "persisted":persisted,"quoted":sum(1 for x in out if x["status"]=="quoted"),
-      "errors":errors,"skipped_fresh":len(recent),"max_quotes_per_run":limit,
+      "no_route":sum(1 for x in out if x["status"]=="no_route"),"errors":errors,"skipped_fresh":len(recent),"max_quotes_per_run":limit,
       "cache_ttl_hours":ttl_hours,"notional_target_usd":float(notional),
       "interpretation":"Quotes are executable-route references for token pairs, not pool-isolated prices, transaction simulations, or profit claims."}
     store.artifact(run_id,"market_quote_summary","polygon-market-quotes.json",json.dumps(summary,sort_keys=True))
