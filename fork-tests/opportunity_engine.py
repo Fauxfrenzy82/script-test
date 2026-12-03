@@ -159,20 +159,15 @@ def _token_prices(payload):
     max_divergence=Decimal(os.getenv("OPPORTUNITY_MAX_TOKEN_PRICE_DIVERGENCE_PCT","15"))/100
     try:
         dex_price=Decimal(str(cross.get("price_usd")))
-        if dex_price > 0:
-            divergence=abs(base_price-dex_price)/max(base_price,dex_price)
-            if divergence > max_divergence:
-                return {}
-    except (InvalidOperation, TypeError):
-        dex_price=None
-    try:
         dex_quote_price=Decimal(str(cross.get("quote_price_usd")))
-        if dex_quote_price > 0:
-            divergence=abs(quote_price-dex_quote_price)/max(quote_price,dex_quote_price)
-            if divergence > max_divergence:
-                return {}
-    except (InvalidOperation, TypeError):
-        dex_quote_price=None
+        if dex_price<=0 or dex_quote_price<=0:
+            return {}
+        if abs(base_price-dex_price)/max(base_price,dex_price)>max_divergence:
+            return {}
+        if abs(quote_price-dex_quote_price)/max(quote_price,dex_quote_price)>max_divergence:
+            return {}
+    except (InvalidOperation, TypeError, ZeroDivisionError):
+        return {}
     return {base: base_price, quote: quote_price}
 
 
