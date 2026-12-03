@@ -309,7 +309,7 @@ def collect_market_discovery(store, run_id, chain_key="polygon"):
         if prior is None or (row["status"]=="candidate" and prior["status"]!="candidate"):
             unique[key]=row
     rows=list(unique.values())
-    if not rows and not snapshots:
+    if not rows:
         fallback=_dexscreener_fallback(store,run_id,min_tvl,min_volume,min_tx)
         fallback["chain_key"]="polygon"
         fallback["geckoterminal_errors"]=errors
