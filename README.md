@@ -70,3 +70,6 @@ The Base research track now includes Morpho's public Read API for bounded Blue m
 Market observations include quality flags for anomalous valuation, low liquidity, high utilization, missing APY history and indexer lag; the dashboard exposes the underlying evidence rather than treating every Morpho market as an opportunity.
 
 Merkl campaign evidence distinguishes priced tokens from unpriced points, preserves cross-chain reward delivery, and values raw campaign budgets only when token decimals and provider price are available.
+
+
+Storage controls now defer full catalog snapshots near the Neon project limit and deduplicate identical raw artifact content while preserving per-run references. No historical evidence is deleted by this change.

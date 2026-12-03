@@ -559,15 +559,20 @@ def collect_solver_readiness(store, run_id):
     store.artifact(run_id,"solver_readiness_summary","solver-readiness.json",json.dumps(summary,sort_keys=True,default=str))
     return summary
 
-def collect_advanced_research(store, run_id):
+def collect_advanced_research(store, run_id, include_base_markets=True):
     results={}
-    for name,fn in (("0x",collect_0x_research),("base_markets",collect_base_market_research),
-                    ("morpho_base",collect_morpho_base_readiness),("morpho_markets",collect_morpho_base_markets),("rewards",collect_merkl_rewards),
-                    ("solver_readiness",collect_solver_readiness)):
+    sources=[("0x",collect_0x_research)]
+    if include_base_markets:
+        sources.append(("base_markets",collect_base_market_research))
+    else:
+        results["base_markets"]={"ok":True,"skipped":True,"reason":"Base pool discovery runs on its independent hourly clock"}
+    sources.extend((("morpho_base",collect_morpho_base_readiness),("morpho_markets",collect_morpho_base_markets),
+                    ("rewards",collect_merkl_rewards),("solver_readiness",collect_solver_readiness)))
+    for name,fn in sources:
         try:
             results[name]=fn(store,run_id)
         except Exception as exc:
             results[name]={"ok":False,"error_class":type(exc).__name__,"error":str(exc)[:600]}
-    results["ok"]=all(isinstance(v,dict) and v.get("ok",False) for v in results.values())
+    results["ok"]=all(isinstance(v,dict) and (v.get("ok",False) or v.get("skipped",False)) for v in results.values())
     store.artifact(run_id,"advanced_research_summary","advanced-research.json",json.dumps(results,sort_keys=True,default=str))
     return results

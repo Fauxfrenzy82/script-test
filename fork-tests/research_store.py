@@ -47,6 +47,15 @@ DDL = [
  content_sha256 text NOT NULL, byte_length bigint NOT NULL, content_text text NOT NULL
 )""",
 """CREATE INDEX IF NOT EXISTS raw_artifacts_run_idx ON raw_artifacts(run_id, artifact_type)""",
+"""CREATE INDEX IF NOT EXISTS raw_artifacts_content_idx ON raw_artifacts(content_sha256)""",
+"""CREATE TABLE IF NOT EXISTS raw_artifact_refs (
+ ref_id bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES research_runs(run_id),
+ artifact_id bigint NOT NULL REFERENCES raw_artifacts(artifact_id),
+ observed_at timestamptz NOT NULL, artifact_type text NOT NULL, artifact_name text NOT NULL
+)""",
+"""CREATE UNIQUE INDEX IF NOT EXISTS raw_artifact_refs_unique_idx
+ ON raw_artifact_refs(run_id, artifact_type, artifact_name, artifact_id)""",
+"""CREATE INDEX IF NOT EXISTS raw_artifact_refs_run_idx ON raw_artifact_refs(run_id, observed_at)""",
 """CREATE TABLE IF NOT EXISTS price_observations (
  price_observation_id bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES research_runs(run_id),
  observed_at timestamptz NOT NULL, asset_key text NOT NULL, chain_key text NOT NULL,
@@ -100,6 +109,11 @@ class ResearchStore:
                 )
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (2, %s) ON CONFLICT (version) DO NOTHING", ("historical price evidence and USD economics",))
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (3, %s) ON CONFLICT (version) DO NOTHING", ("persistent active network selection",))
+                cur.execute("INSERT INTO schema_migrations(version, description) VALUES (4, %s) ON CONFLICT (version) DO NOTHING", ("content-addressed raw artifacts with run references",))
+                cur.execute("""INSERT INTO raw_artifact_refs(run_id,artifact_id,observed_at,artifact_type,artifact_name)
+                    SELECT run_id,artifact_id,observed_at,artifact_type,artifact_name FROM raw_artifacts
+                    ON CONFLICT DO NOTHING""")
+                cur.execute("GRANT SELECT ON raw_artifact_refs TO kratos_atlas_ro")
                 # Render deployments can terminate an in-flight worker. Preserve that run as interrupted
                 # instead of leaving a permanent 'running' row that corrupts later run accounting.
                 cur.execute("""UPDATE research_runs
@@ -136,16 +150,32 @@ class ResearchStore:
                         (utcnow(), status, (error or "")[:2000] or None, run_id))
             conn.commit()
 
+    def database_size_bytes(self) -> int:
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT pg_database_size(current_database())")
+            row=cur.fetchone()
+            return int(row[0]) if row else 0
+
     def artifact(self, run_id: str, artifact_type: str, name: str, content: str) -> int:
         digest = hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
+        observed=utcnow()
         with self.connect() as conn, conn.cursor() as cur:
-            cur.execute("""INSERT INTO raw_artifacts
-                (run_id, observed_at, artifact_type, artifact_name, content_sha256, byte_length, content_text)
-                VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING artifact_id""",
-                (run_id, utcnow(), artifact_type, name, digest, len(content.encode("utf-8","replace")), content))
-            row = cur.fetchone()
+            cur.execute("SELECT artifact_id FROM raw_artifacts WHERE content_sha256=%s ORDER BY artifact_id LIMIT 1",(digest,))
+            row=cur.fetchone()
+            if row:
+                artifact_id=row[0]
+            else:
+                cur.execute("""INSERT INTO raw_artifacts
+                    (run_id, observed_at, artifact_type, artifact_name, content_sha256, byte_length, content_text)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING artifact_id""",
+                    (run_id, observed, artifact_type, name, digest, len(content.encode("utf-8","replace")), content))
+                artifact_id=cur.fetchone()[0]
+            cur.execute("""INSERT INTO raw_artifact_refs
+                (run_id,artifact_id,observed_at,artifact_type,artifact_name)
+                VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                (run_id,artifact_id,observed,artifact_type,name))
             conn.commit()
-            return row[0]
+            return artifact_id
 
     def rpc_observation(self, run_id: str, row: dict):
         with self.connect() as conn, conn.cursor() as cur:

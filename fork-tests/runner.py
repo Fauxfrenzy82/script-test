@@ -44,6 +44,14 @@ def safe_error(exc):
         if value: msg=msg.replace(value,"[REDACTED]")
     return (type(exc).__name__+": "+msg)[:1500]
 
+
+def _storage_guard():
+    limit_mb=max(128,int(os.getenv("DB_STORAGE_SOFT_LIMIT_MB","900")))
+    size=STORE.database_size_bytes()
+    limit=limit_mb*1024*1024
+    return {"database_bytes":size,"database_mb":round(size/1024/1024,2),
+            "soft_limit_mb":limit_mb,"catalog_writes_allowed":size<limit}
+
 def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_price=None, network=None):
     network = network or STATE.get("active_chain", "polygon")
     cfg = beefy_config(network) if suite == "beefy" else {}
@@ -182,12 +190,20 @@ def research_cycle():
         log(f"[run:{run_id}] rpc endpoints checked={len(rpc_rows)} successful={sum(1 for r in rpc_rows if r.get('success'))}")
         for r in rpc_rows:
             if not r.get("success"): errors.append(f"rpc:{r.get('chain_key')}:{r.get('error_message','failed')}")
-        beefy=collect_beefy_catalog(STORE,run_id)
-        log(f"[run:{run_id}] Beefy catalog={json.dumps(beefy,sort_keys=True)}")
-        if not beefy.get("ok"): errors.append("beefy_catalog:"+beefy.get("error","failed"))
-        defi=collect_defillama_protocols(STORE,run_id)
-        log(f"[run:{run_id}] DefiLlama catalog={json.dumps(defi,sort_keys=True)}")
-        if not defi.get("ok"): errors.append("defillama_catalog:"+defi.get("error","failed"))
+        storage_guard=_storage_guard()
+        if not storage_guard["catalog_writes_allowed"]:
+            reason="database storage soft limit reached; full catalog snapshots deferred"
+            beefy={"ok":True,"skipped":True,"reason":reason}
+            defi={"ok":True,"skipped":True,"reason":reason}
+            warnings.append("catalogs_skipped_storage_guard")
+            log(f"[run:{run_id}] storage guard={json.dumps(storage_guard)}; skipping full Beefy/DefiLlama catalogs")
+        else:
+            beefy=collect_beefy_catalog(STORE,run_id)
+            log(f"[run:{run_id}] Beefy catalog={json.dumps(beefy,sort_keys=True)}")
+            if not beefy.get("ok"): errors.append("beefy_catalog:"+beefy.get("error","failed"))
+            defi=collect_defillama_protocols(STORE,run_id)
+            log(f"[run:{run_id}] DefiLlama catalog={json.dumps(defi,sort_keys=True)}")
+            if not defi.get("ok"): errors.append("defillama_catalog:"+defi.get("error","failed"))
         markets=collect_market_discovery(STORE,run_id,network)
         log(f"[run:{run_id}] Market discovery={json.dumps(markets,sort_keys=True)}")
         if not markets.get("ok"): warnings.append("market_discovery:"+str(markets.get("errors") or markets.get("reason") or "unavailable"))
@@ -236,7 +252,9 @@ def _interval(name, default):
 
 SCHEDULE = {
     "rpc": _interval("RPC_INTERVAL_SECONDS", 120),
-    "discovery": _interval("DISCOVERY_INTERVAL_SECONDS", 600),
+    "discovery": _interval("DISCOVERY_INTERVAL_SECONDS", 21600),
+    "market_discovery": _interval("MARKET_DISCOVERY_INTERVAL_SECONDS", 1800),
+    "base_market": _interval("BASE_MARKET_DISCOVERY_INTERVAL_SECONDS", 3600),
     "economics": _interval("ECONOMICS_INTERVAL_SECONDS", 900),
     "deep_verification": _interval("DEEP_VERIFICATION_INTERVAL_SECONDS", 1200),
     "market_quotes": _interval("MARKET_QUOTE_INTERVAL_SECONDS", 21600),
@@ -300,25 +318,35 @@ _LAST_DISCOVERY_FINGERPRINT = None
 
 def _discovery_layer(run_id, network=None):
     global _LAST_DISCOVERY_FINGERPRINT
-    beefy = collect_beefy_catalog(STORE, run_id)
-    defi = collect_defillama_protocols(STORE, run_id)
-    markets = collect_market_discovery(STORE, run_id, network)
-    ok = beefy.get("ok", False) and defi.get("ok", False) and markets.get("ok", False)
-    fingerprints = {
-        "beefy": beefy.get("content_hashes"),
-        "defillama": defi.get("content_hash"),
-        "markets": markets.get("endpoints"),
-    }
-    changed = None
+    storage_guard=_storage_guard()
+    markets=collect_market_discovery(STORE,run_id,network)
+    if not storage_guard["catalog_writes_allowed"]:
+        reason="database storage soft limit reached; full catalog snapshots deferred"
+        return {"ok":markets.get("ok",False),"active_chain":network,
+            "beefy":{"ok":True,"skipped":True,"reason":reason},
+            "defillama":{"ok":True,"skipped":True,"reason":reason},
+            "markets":markets,"catalogue_changed":None,"storage_guard":storage_guard,
+            "next_interval_seconds":21600}
+    beefy=collect_beefy_catalog(STORE,run_id)
+    defi=collect_defillama_protocols(STORE,run_id)
+    ok=beefy.get("ok",False) and defi.get("ok",False) and markets.get("ok",False)
+    fingerprints={"beefy":beefy.get("content_hashes"),"defillama":defi.get("content_hash"),"markets":markets.get("endpoints")}
+    changed=None
     if ok:
-        fingerprint = json.dumps(fingerprints, sort_keys=True)
-        changed = _LAST_DISCOVERY_FINGERPRINT is not None and fingerprint != _LAST_DISCOVERY_FINGERPRINT
-        _LAST_DISCOVERY_FINGERPRINT = fingerprint
-    # Adapt only within a bounded range: changed catalogues get checked in 5m;
-    # stable catalogues back off to 30m. First successful pass establishes baseline.
-    next_interval = 600 if changed is None else (300 if changed else 1800)
-    return {"ok": ok, "active_chain": network, "beefy": beefy, "defillama": defi,
-            "markets": markets, "catalogue_changed": changed, "next_interval_seconds": next_interval}
+        fingerprint=json.dumps(fingerprints,sort_keys=True)
+        changed=_LAST_DISCOVERY_FINGERPRINT is not None and fingerprint!=_LAST_DISCOVERY_FINGERPRINT
+        _LAST_DISCOVERY_FINGERPRINT=fingerprint
+    next_interval=21600 if changed is None or not changed else 3600
+    return {"ok":ok,"active_chain":network,"beefy":beefy,"defillama":defi,
+        "markets":markets,"catalogue_changed":changed,"storage_guard":storage_guard,
+        "next_interval_seconds":next_interval}
+
+def _market_discovery_layer(run_id, network=None):
+    return collect_market_discovery(STORE,run_id,network)
+
+def _base_market_layer(run_id, network=None):
+    from advanced_research import collect_base_market_research
+    return collect_base_market_research(STORE,run_id)
 
 def _opportunity_layer(run_id, network=None):
     return collect_opportunities(STORE,run_id,network)
@@ -327,7 +355,7 @@ def _market_quote_layer(run_id, network=None):
     return collect_market_quotes(STORE,run_id,network)
 
 def _advanced_research_layer(run_id, network=None):
-    return collect_advanced_research(STORE,run_id)
+    return collect_advanced_research(STORE,run_id,include_base_markets=False)
 
 def _economics_layer(run_id, network=None):
     # Process only fresh simulation evidence; a 15m scheduler tick must not duplicate old estimates.
@@ -366,6 +394,8 @@ def scheduler():
     operations = {
         "rpc": _rpc_layer,
         "discovery": _discovery_layer,
+        "market_discovery": _market_discovery_layer,
+        "base_market": _base_market_layer,
         "economics": _economics_layer,
         "deep_verification": _deep_verification_layer,
         "market_quotes": _market_quote_layer,

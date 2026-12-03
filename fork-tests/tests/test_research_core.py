@@ -198,7 +198,7 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(rpc("https://rpc.invalid","eth_chainId"),"0x89")
     def test_schema_contains_append_only_evidence_tables(self):
         sql=" ".join(DDL)
-        for table in ("research_runs","rpc_observations","protocol_observations","simulation_results","raw_artifacts","economic_estimates"):
+        for table in ("research_runs","rpc_observations","protocol_observations","simulation_results","raw_artifacts","raw_artifact_refs","economic_estimates"):
             self.assertIn("CREATE TABLE IF NOT EXISTS "+table,sql)
 
 

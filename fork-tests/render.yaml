@@ -37,6 +37,14 @@ services:
         value: "1"
       - key: MORPHO_BASE_MARKET_LIMIT
         value: "5"
+      - key: DB_STORAGE_SOFT_LIMIT_MB
+        value: "900"
+      - key: DISCOVERY_INTERVAL_SECONDS
+        value: "21600"
+      - key: MARKET_DISCOVERY_INTERVAL_SECONDS
+        value: "1800"
+      - key: BASE_MARKET_DISCOVERY_INTERVAL_SECONDS
+        value: "3600"
       - key: OPTIMISM_RPC_URL
         sync: false
       - key: POLYGON_RPC_URL

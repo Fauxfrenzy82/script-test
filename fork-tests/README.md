@@ -126,3 +126,6 @@ A GitHub Actions keepalive workflow pings the Render `/health` endpoint every fi
 - Morpho Base market screening now includes the documented cbBTC/USDC seed market, collateral-token metadata, indexer block lag, and explicit flags for zero supply, implausible supply valuation, negligible immediate liquidity, near-full utilization, missing APY history and unverified token metadata. Flagged markets are never promoted as trade candidates.
 
 - Merkl reward valuation records provider token price, raw campaign budget, budget token units and an indicative USD budget estimate when token price and decimals are available. It also marks points rewards, missing market prices and cross-chain reward delivery separately. These are campaign-budget snapshots, not expected earnings or claimable balances.
+
+- Catalog storage is guarded at 900 MB by default. Full Beefy/DefiLlama catalog snapshots are deferred above that threshold; their discovery clock is six hours, while Polygon market discovery runs every 30 minutes and Base pool discovery every hour. Morpho/reward/0x/latency research keeps its 15-minute clock.
+- Raw artifacts are content-addressed. Identical content is stored once and linked to every research run through `raw_artifact_refs`; existing artifact rows and run history are preserved.
