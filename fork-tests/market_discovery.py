@@ -424,7 +424,7 @@ def normalize_dexpaprika_pools(payload, endpoint, min_tvl, min_volume, min_trans
     return rows
 
 
-def collect_dexpaprika_pools(run_id, min_tvl, min_volume, min_transactions):
+def collect_dexpaprika_pools(store, run_id, min_tvl, min_volume, min_transactions):
     endpoint=("https://api.dexpaprika.com/networks/polygon/pools/search?"
         +urlencode({"limit":100,"order_by":"volume_usd_24h","sort":"desc",
                     "liquidity_usd_min":min_tvl,"volume_usd_24h_min":min_volume,
@@ -432,11 +432,12 @@ def collect_dexpaprika_pools(run_id, min_tvl, min_volume, min_transactions):
     try:
         payload=_get(endpoint,timeout=25)
         body=json.dumps(payload,sort_keys=True,separators=(",",":"))
+        store.artifact(run_id,"source_snapshot","dexpaprika-polygon-raw.json",body)
         rows=normalize_dexpaprika_pools(payload,endpoint,min_tvl,min_volume,min_transactions)
         raw_count=len(payload.get("results") or [])
         if raw_count and not rows:
             sample=(payload.get("results") or [{}])[0]
-            raise ValueError("DexPaprika schema changed or token price fields unavailable; pool fields="+",".join(sorted(sample.keys())))
+            raise ValueError("DexPaprika pools returned but none normalized; first_pool="+json.dumps(sample,sort_keys=True)[:1800])
         return {"ok":True,"source":"DexPaprika public API","pools_observed":len(rows),
                 "raw_result_count":raw_count,"has_next_page":bool(payload.get("has_next_page")),
                 "persisted_snapshot":True,"body":body,"rows":rows,"errors":[]}
@@ -475,12 +476,11 @@ def collect_market_discovery(store, run_id, chain_key="polygon"):
         if prior is None or (row["status"]=="candidate" and prior["status"]!="candidate"):
             unique[key]=row
     rows=list(unique.values())
-    dexp=collect_dexpaprika_pools(run_id,
+    dexp=collect_dexpaprika_pools(store,run_id,
         float(os.getenv("OPPORTUNITY_MIN_POOL_TVL_USD","500")),
         float(os.getenv("OPPORTUNITY_MIN_POOL_VOLUME_24H_USD","250")),
         int(os.getenv("OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H","10")))
     if dexp.get("ok"):
-        store.artifact(run_id,"source_snapshot","dexpaprika-polygon-pools.json",dexp.get("body","{}"))
         known={r["product_id"]:r for r in rows}
         for discovered in dexp.get("rows",[]):
             prior=known.get(discovered["product_id"])
