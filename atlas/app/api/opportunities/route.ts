@@ -18,7 +18,7 @@ export async function GET(){
         ORDER BY observed_at DESC LIMIT 1)
     ORDER BY (payload->>'net_profit_estimate_usd')::numeric DESC
     LIMIT 100`),
-   sql.unsafe(`SELECT count(*)::int AS scans,
+   sql.unsafe(`SELECT count(DISTINCT run_id)::int AS scans,
       count(*) FILTER(WHERE (payload->>'net_profit_estimate_usd')::numeric>0)::int AS positive_estimates,
       max(observed_at) AS latest
     FROM protocol_observations
