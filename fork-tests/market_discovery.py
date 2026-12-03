@@ -89,9 +89,21 @@ def normalize_pools(payload, endpoint, min_tvl, min_volume, min_transactions):
 def verify_pool_contracts(rows):
     """Check Polygon chain identity and pool bytecode for a bounded candidate set."""
     rpc_url=_polygon_rpc_url()
-    candidates=sorted([r for r in rows if r.get("status")=="candidate"],
+    low_tvl=float(os.getenv("OPPORTUNITY_MIN_POOL_TVL_USD","1000"))
+    low_volume=float(os.getenv("OPPORTUNITY_MIN_POOL_VOLUME_24H_USD","1000"))
+    low_tx=int(os.getenv("OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H","20"))
+    def low_capital_eligible(row):
+        payload=row.get("payload") or {}
+        tx=payload.get("transactions_24h") or {}
+        activity=tx.get("total")
+        if activity is None:
+            activity=(tx.get("buys") or 0)+(tx.get("sells") or 0)
+        return (float(row.get("tvl_usd") or 0)>=low_tvl
+            and float(payload.get("volume_usd_24h") or 0)>=low_volume
+            and float(activity or 0)>=low_tx)
+    candidates=sorted([r for r in rows if r.get("status")=="candidate" or low_capital_eligible(r)],
                      key=lambda r:r.get("tvl_usd") or 0,reverse=True)
-    limit=max(1,int(os.getenv("POOL_MAX_CONTRACT_VERIFICATIONS","12")))
+    limit=max(1,int(os.getenv("POOL_MAX_CONTRACT_VERIFICATIONS","30")))
     selected={r["product_id"] for r in candidates[:limit]}
     if not rpc_url:
         for row in candidates:
