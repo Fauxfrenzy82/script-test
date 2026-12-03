@@ -126,7 +126,7 @@ class CollectorTests(unittest.TestCase):
             result=collect_market_quotes(store,"run-id","polygon")
         self.assertEqual(result["quoted"],1)
         self.assertEqual(store.rows[0]["payload"]["route_quote"]["status"],"quoted")
-        self.assertAlmostEqual(store.rows[0]["payload"]["route_quote"]["estimated_route_cost_usd"],0.02,places=6)
+        self.assertAlmostEqual(store.rows[0]["payload"]["route_quote"]["reference_value_delta_after_costs_usd"],-0.02,places=6)
 
 
 
