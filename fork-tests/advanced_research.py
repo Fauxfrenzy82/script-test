@@ -298,7 +298,7 @@ def collect_morpho_base_markets(store, run_id):
                     "apy_semantics":"Morpho APY values are realized historical averages; 24h/7d windows are fractions and exclude Merkl rewards.",
                     "reward_included":False,"source_docs":"https://docs.morpho.org/api/"}
                 _record(store,run_id,"morpho-blue-market","base",str(market_id),"Morpho Blue","observed",payload,
-                    market.get("collateral_token"),metrics.get("total_supply_usd_estimate"),
+                    MORPHO_BLUE_BASE,metrics.get("total_supply_usd_estimate"),
                     metrics.get("supply_apy_24h_fraction"))
                 rows.append({"market_id":market_id,"loan_token":metrics.get("loan_token_symbol"),
                     "supply_usd":metrics.get("total_supply_usd_estimate"),
@@ -351,29 +351,62 @@ def collect_morpho_base_readiness(store, run_id):
 
 def _campaign_evidence(campaign, chain_id, opportunity_id):
     campaign=campaign if isinstance(campaign,dict) else {}
-    params=campaign.get("distributionMethodParameters") or {}
-    settings=params.get("distributionSettings") or {}
-    apr_fraction=_safe_float(settings.get("apr"))
+    params=campaign.get("params") or {}
+    distribution=params.get("distributionMethodParameters") or {}
+    settings=distribution.get("distributionSettings") or {}
+    reward_token=campaign.get("rewardToken") or {}
+    reward_token=reward_token if isinstance(reward_token,dict) else {}
+    daily=campaign.get("dailyRewardsBreakdown") or []
     start=campaign.get("startTimestamp") or campaign.get("startDate")
     end=campaign.get("endTimestamp") or campaign.get("endDate")
-    duration=None
+    duration=params.get("duration")
+    if duration is None and isinstance(start,(int,float)) and isinstance(end,(int,float)):
+        duration=max(0,int(end)-int(start))
+    reward_decimals=reward_token.get("decimals") or params.get("decimalsRewardToken")
+    budget_raw=campaign.get("amount") or campaign.get("budget")
+    budget_units=None
     try:
-        if isinstance(start,(int,float)) and isinstance(end,(int,float)):
-            duration=max(0,int(end)-int(start))
+        if reward_decimals is not None and budget_raw is not None:
+            budget_units=float(Decimal(str(budget_raw))/(Decimal(10)**int(reward_decimals)))
     except Exception:
-        duration=None
+        budget_units=None
+    method=str(distribution.get("distributionMethod") or "")
+    apr_raw=_safe_float(settings.get("apr"))
+    daily_values=[]
+    for item in daily if isinstance(daily,list) else []:
+        if isinstance(item,dict):
+            daily_values.append({"average":item.get("avg"),"min":item.get("min"),"max":item.get("max"),
+                "value":item.get("value"),"amount_raw":item.get("amount"),"timestamp":item.get("timestamp"),
+                "token":item.get("token")})
     return {"chain_id":chain_id,"opportunity_id":str(opportunity_id),
         "campaign_id":campaign.get("id") or campaign.get("campaignId") or campaign.get("identifier"),
-        "campaign_type":campaign.get("campaignType") or campaign.get("type"),
-        "reward_token_address":campaign.get("rewardToken") or campaign.get("reward_token"),
-        "target_token_address":campaign.get("targetToken") or campaign.get("target_token"),
-        "budget_raw":campaign.get("amount") or campaign.get("budget"),
+        "onchain_campaign_id":campaign.get("campaignId"),
+        "campaign_type":campaign.get("type") or campaign.get("campaignType"),
+        "distribution_type":campaign.get("distributionType"),
+        "reward_token_address":reward_token.get("address") or campaign.get("reward_token"),
+        "reward_token_symbol":reward_token.get("symbol") or params.get("symbolRewardToken"),
+        "reward_token_type":reward_token.get("type"),
+        "reward_token_chain_id":reward_token.get("chainId"),
+        "reward_token_decimals":reward_decimals,
+        "reward_token_price_usd":_safe_float(reward_token.get("price")),
+        "reward_token_market_price_available":reward_token.get("price") is not None,
+        "budget_raw":budget_raw,"budget_token_units":budget_units,
+        "target_token_address":params.get("targetToken") or campaign.get("targetToken"),
+        "target_token_symbol":params.get("symbolTargetToken"),
+        "target_token_decimals":params.get("decimalsTargetToken"),
         "start_timestamp":start,"end_timestamp":end,"duration_seconds":duration,
-        "compute_chain_id":campaign.get("computeChainId"),"distribution_chain_id":campaign.get("distributionChainId"),
-        "distribution_method":params.get("distributionMethod"),
-        "configured_apr_fraction":apr_fraction,
-        "configured_apr_percent":apr_fraction*100 if apr_fraction is not None and str(params.get("distributionMethod","")).upper()=="MAX_APR" else None,
-        "configured_apr_units":"fraction; percent conversion shown only for MAX_APR campaign settings" if apr_fraction is not None else None,
+        "compute_chain_id":campaign.get("computeChainId"),
+        "distribution_chain_id":campaign.get("distributionChainId"),
+        "distribution_chain_name":(campaign.get("distributionChain") or {}).get("name") if isinstance(campaign.get("distributionChain"),dict) else None,
+        "distribution_method":method,"configured_apr_raw":apr_raw,
+        "configured_apr_percent":apr_raw*100 if method.upper()=="MAX_APR" and apr_raw is not None else None,
+        "configured_apr_units":"fraction converted to percent only for MAX_APR; other methods retain provider-native raw value",
+        "whitelist_count":len(params.get("whitelist") or []),
+        "blacklist_count":len(params.get("blacklist") or []),
+        "hooks_count":len(params.get("hooks") or []),
+        "hidden":campaign.get("hidden"),"is_private":campaign.get("isPrivate"),
+        "daily_rewards_breakdown":daily_values,
+        "eligibility_parameters":{k:params.get(k) for k in ("whitelist","blacklist","hooks","forwarders","computeScoreParameters","targetToken")},
         "raw":campaign}
 
 def collect_merkl_rewards(store, run_id):
@@ -401,9 +434,16 @@ def collect_merkl_rewards(store, run_id):
                             campaign_payload.get("reward_token_address"))
                     apr=_safe_float(item.get("apr") or item.get("aprRecord",{}).get("value") if isinstance(item.get("aprRecord"),dict) else item.get("apr"))
                     tvl=_safe_float(item.get("tvl") or item.get("tvlUsd") or item.get("tvlUSD"))
+                    protocol_obj=item.get("protocol") or {}
                     payload={"status":"live_opportunity","chain_id":chain_id,"identifier":item.get("identifier"),
-                        "explorer_address":item.get("explorerAddress"),"name":item.get("name"),"protocol":item.get("protocol"),
-                        "main_protocol_id":item.get("mainProtocolId"),"type":item.get("type"),"apr":apr,"tvl_usd":tvl,
+                        "explorer_address":item.get("explorerAddress"),"name":item.get("name"),"protocol":protocol_obj,
+                        "main_protocol_id":item.get("mainProtocolId") or (protocol_obj.get("id") if isinstance(protocol_obj,dict) else None),
+                        "type":item.get("type"),"apr":apr,"tvl_usd":tvl,
+                        "reported_total_apr_raw":_safe_float(item.get("totalApr")),
+                        "reported_total_apy_raw":_safe_float(item.get("totalApy")),
+                        "native_apr_raw":_safe_float(item.get("nativeApr")),
+                        "native_apr_record":item.get("nativeAprRecord"),
+                        "underlying_tokens":item.get("tokens") or [],
                         "reward_tokens":item.get("rewards") or item.get("rewardTokens") or [],
                         "campaigns":campaign_list,"campaign_count":len(campaign_list),
                         "apr_semantics":"Provider-reported raw APR field; do not convert to a percentage or annualized yield without confirming API units.",

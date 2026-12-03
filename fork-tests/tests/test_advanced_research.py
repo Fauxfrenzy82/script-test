@@ -32,15 +32,24 @@ class AdvancedResearchTests(unittest.TestCase):
         self.assertEqual(metrics["supply_apy_24h_fraction"],0.05)
 
     def test_campaign_evidence_keeps_budget_and_apr_units_explicit(self):
-        campaign={"id":"campaign-1","campaignType":60,"rewardToken":"0x"+"d"*40,
-            "targetToken":"0x"+"e"*40,"amount":"1000000","startTimestamp":100,
-            "endTimestamp":200,"computeChainId":8453,"distributionChainId":8453,
-            "distributionMethodParameters":{"distributionMethod":"MAX_APR","distributionSettings":{"apr":"0.08"}}}
+        campaign={"id":"campaign-1","campaignId":"0x"+"a"*64,"type":"ERC20LOGPROCESSOR",
+            "amount":"3100000000000000000000000000","startTimestamp":100,"endTimestamp":200,
+            "computeChainId":8453,"distributionChainId":100,
+            "distributionChain":{"name":"Gnosis"},
+            "rewardToken":{"address":"0x"+"d"*40,"symbol":"POINT","type":"POINT","chainId":100,"decimals":18},
+            "dailyRewardsBreakdown":[{"avg":10,"amount":"10000000000000000000"}],
+            "params":{"duration":100,"targetToken":"0x"+"e"*40,"symbolTargetToken":"vUSDC","decimalsTargetToken":6,
+                "distributionMethodParameters":{"distributionMethod":"MAX_APR","distributionSettings":{"apr":"0.08"}},
+                "whitelist":["0x"+"1"*40],"blacklist":[],"hooks":[]}}
         row=_campaign_evidence(campaign,8453,"opportunity-1")
         self.assertEqual(row["campaign_id"],"campaign-1")
         self.assertEqual(row["duration_seconds"],100)
         self.assertEqual(row["configured_apr_percent"],8.0)
-        self.assertEqual(row["budget_raw"],"1000000")
+        self.assertEqual(row["budget_raw"],"3100000000000000000000000000")
+        self.assertEqual(row["budget_token_units"],3100000000.0)
+        self.assertEqual(row["reward_token_address"],"0x"+"d"*40)
+        self.assertEqual(row["reward_token_chain_id"],100)
+        self.assertEqual(row["whitelist_count"],1)
 
     def test_gecko_pool_normalization(self):
         payload=[{"attributes":{"address":"0x"+"a"*40,"name":"USDC / WETH","reserve_in_usd":"10000",
