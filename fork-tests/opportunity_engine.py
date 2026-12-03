@@ -376,9 +376,9 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                   AND observed_at > now() - interval '24 hours'
                 ORDER BY product_id,observed_at DESC""").fetchall()
         candidates = []
-        low_tvl=Decimal(os.getenv("OPPORTUNITY_MIN_POOL_TVL_USD","1000"))
-        low_volume=Decimal(os.getenv("OPPORTUNITY_MIN_POOL_VOLUME_24H_USD","1000"))
-        low_tx=int(os.getenv("OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H","20"))
+        low_tvl=Decimal(os.getenv("OPPORTUNITY_MIN_POOL_TVL_USD","500"))
+        low_volume=Decimal(os.getenv("OPPORTUNITY_MIN_POOL_VOLUME_24H_USD","250"))
+        low_tx=int(os.getenv("OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H","10"))
         for product_id, protocol, status, tvl, payload, source_observed_at in rows:
             if not isinstance(payload, dict):
                 payload = json.loads(payload)
@@ -398,7 +398,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                 continue
             candidates.append({"product_id": product_id, "protocol": protocol, "status": status,
                                "tvl_usd": tvl, "payload": payload, "source_observed_at": source_observed_at})
-        max_pools = max(2, min(100, int(os.getenv("OPPORTUNITY_MAX_POOLS", "40"))))
+        max_pools = max(2, min(100, int(os.getenv("OPPORTUNITY_MAX_POOLS", "60"))))
         candidates = sorted(candidates, key=lambda x: float(x.get("tvl_usd") or 0), reverse=True)[:max_pools]
         decimals_cache = {}
         pools, pool_errors = [], []
@@ -434,7 +434,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
             notional_values = list(DEFAULT_NOTIONALS_USD)
         if notional_values[0] > 0.50:
             notional_values.insert(0, 0.50)
-        cycles = _cycles(pools, max(1, min(5000, int(os.getenv("OPPORTUNITY_MAX_CYCLES", "1200")))))
+        cycles = _cycles(pools, max(1, min(5000, int(os.getenv("OPPORTUNITY_MAX_CYCLES", "180")))))
         quote_cache, observations = {}, []
         max_results = max(1, min(200, int(os.getenv("OPPORTUNITY_MAX_RESULTS", "100"))))
         for start_token, hops in cycles:
