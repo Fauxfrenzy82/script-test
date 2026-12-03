@@ -93,7 +93,7 @@ class CollectorTests(unittest.TestCase):
 
     def test_lifi_reference_quote_is_cached_and_records_gas_cost(self):
         address="0x"+"11"*20
-        payload={"contract_verification":{"status":"verified"},"cross_source":{"corroborated":True},
+        payload={"contract_verification":{"status":"verified"},"cross_source":{"corroborated":True,"price_usd":"1","quote_price_usd":"2500"},
           "base_token_address":"0x"+"22"*20,"quote_token_address":"0x"+"33"*20,
           "base_token_price_usd":"1","quote_token_price_usd":"2500"}
         class Cursor:
