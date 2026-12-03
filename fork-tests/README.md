@@ -84,3 +84,9 @@ See `RESEARCH_SPEC.md` for research standards, measurement model, limitations, a
 - Default maximum: 10 quotes per run, USD 50 input notional, 6-hour cache. This stays below LI.FI's unauthenticated quote allowance (75 requests per 2-hour window) under normal scheduling.
 - Set `POOL_QUOTE_MAX_CANDIDATES`, `POOL_QUOTE_NOTIONAL_USD`, `LIFI_QUOTE_TTL_HOURS`, and `MARKET_QUOTE_INTERVAL_SECONDS` to tune it. Optional `LIFI_API_KEY` raises provider rate limits.
 - LI.FI returns a best-available aggregator route for the token pair. It is not a quote isolated to the discovered pool, and it is not an arbitrage profit estimate or a transaction broadcast.
+
+### Rate-limit fallback
+
+- GeckoTerminal is limited to one primary top-pools request per discovery cycle.
+- If GeckoTerminal returns no pool data (including HTTP 429), KRATOS refreshes the last-known pool addresses through the independent DexScreener API, stores those observations under `source=dexscreener`, and marks the result as a fallback refresh rather than a complete new-pool discovery pass.
+- The Atlas Markets API reads the latest run from either source and shows the actual source beside each pool.

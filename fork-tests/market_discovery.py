@@ -127,13 +127,16 @@ def corroborate_with_dexscreener(rows):
         matched+=1
         liquidity=_number((pair.get("liquidity") or {}).get("usd"))
         volume=_number((pair.get("volume") or {}).get("h24"))
+        tx24=((pair.get("txns") or {}).get("h24") or {})
+        buys=_number(tx24.get("buys")) if isinstance(tx24,dict) else None
+        sells=_number(tx24.get("sells")) if isinstance(tx24,dict) else None
         gt_liquidity=row.get("tvl_usd")
         difference=(abs(liquidity-gt_liquidity)/max(liquidity,gt_liquidity)) if liquidity and gt_liquidity else None
         confirmed=bool(liquidity and volume is not None and (difference is None or difference<=0.50))
         if confirmed: corroborated+=1
         row["payload"]["cross_source"]={"source":"dexscreener","matched":True,"corroborated":confirmed,
           "liquidity_usd":liquidity,"volume_24h_usd":volume,"price_usd":pair.get("priceUsd"),
-          "dex_id":pair.get("dexId"),"liquidity_relative_difference":difference,"pair_url":pair.get("url")}
+          "transactions_24h":{"buys":buys,"sells":sells},"dex_id":pair.get("dexId"),"liquidity_relative_difference":difference,"pair_url":pair.get("url")}
     return {"matched":matched,"corroborated":corroborated,"errors":errors}
 
 
@@ -153,8 +156,8 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
             "SELECT DISTINCT product_id FROM protocol_observations WHERE source='lifi-quote' AND chain_key='polygon' AND observed_at>now()-(%s * interval '1 hour')",
             (ttl_hours,)).fetchall()}
         candidates=conn.execute("""SELECT product_id,payload,tvl_usd FROM protocol_observations
-          WHERE source='geckoterminal' AND chain_key='polygon'
-            AND run_id=(SELECT run_id FROM protocol_observations WHERE source='geckoterminal'
+          WHERE source IN ('geckoterminal','dexscreener') AND chain_key='polygon'
+            AND run_id=(SELECT run_id FROM protocol_observations WHERE source IN ('geckoterminal','dexscreener')
                         AND chain_key='polygon' ORDER BY observed_at DESC LIMIT 1)
             AND status='candidate'
           ORDER BY tvl_usd DESC NULLS LAST""").fetchall()
@@ -236,13 +239,57 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
     return summary
 
 
+
+def _dexscreener_fallback(store, run_id, min_tvl, min_volume, min_tx):
+    """Refresh previously discovered pool addresses when GeckoTerminal is rate-limited."""
+    with store.connect() as conn:
+        previous=conn.execute("""SELECT product_id,protocol,status,tvl_usd,payload FROM protocol_observations
+          WHERE source='geckoterminal' AND chain_key='polygon'
+            AND run_id=(SELECT run_id FROM protocol_observations WHERE source='geckoterminal'
+                        AND chain_key='polygon' ORDER BY observed_at DESC LIMIT 1)""").fetchall()
+    rows=[]
+    for product_id,protocol,status,tvl,payload in previous:
+        payload=payload if isinstance(payload,dict) else json.loads(payload)
+        rows.append({"source":"dexscreener","chain_key":"polygon","protocol":protocol,
+          "product_id":product_id,"contract_address":product_id,"status":status,"tvl_usd":tvl,"payload":payload})
+    if not rows:
+        return {"ok":False,"fallback_used":False,"pools_observed":0,"screened_candidates":0,
+                "persisted":0,"errors":["No prior pool addresses available for DexScreener fallback"]}
+    cross=corroborate_with_dexscreener(rows)
+    refreshed=[]
+    for row in rows:
+        market=row["payload"].get("cross_source") or {}
+        if not market.get("matched"): continue
+        liquidity=market.get("liquidity_usd"); volume=market.get("volume_24h_usd")
+        tx=market.get("transactions_24h") or {}
+        buys=tx.get("buys") or 0; sells=tx.get("sells") or 0; total=buys+sells
+        checks={"liquidity":liquidity is not None and liquidity>=min_tvl,
+                "volume":volume is not None and volume>=min_volume,"activity":total>=min_tx}
+        row["tvl_usd"]=liquidity
+        row["protocol"]=str(market.get("dex_id") or row["protocol"])
+        row["status"]="candidate" if all(checks.values()) else "observed"
+        row["payload"].update({"reserve_in_usd":liquidity,"volume_usd_24h":volume,
+          "transactions_24h":{"buys":buys,"sells":sells,"total":total},
+          "source_endpoint":"DexScreener fallback","source_fallback":"dexscreener",
+          "screening":{"thresholds":{"tvl_usd":min_tvl,"volume_24h_usd":min_volume,"transactions_24h":min_tx},
+            "checks":checks,"candidate_is_not_profitability_claim":True}})
+        refreshed.append(row)
+    verification=verify_pool_contracts(refreshed) if refreshed else {"checked":0,"verified":0,"failed":0,"unavailable":0}
+    persisted=store.protocol_observations(run_id,refreshed) if refreshed else 0
+    return {"ok":bool(refreshed),"fallback_used":True,"source":"DexScreener public API",
+      "pools_observed":len(refreshed),"screened_candidates":sum(1 for x in refreshed if x["status"]=="candidate"),
+      "contract_verification":verification,"dexscreener":cross,"persisted":persisted,"errors":cross["errors"],
+      "interpretation":"Fallback refresh of previously discovered pool addresses; not a complete new-pool discovery pass."}
+
+
 def collect_market_discovery(store, run_id, chain_key="polygon"):
     if chain_key!="polygon":
         return {"ok":True,"skipped":True,"reason":"GeckoTerminal adapter is currently Polygon-specific"}
     min_tvl=float(os.getenv("POOL_MIN_TVL_USD","50000"))
     min_volume=float(os.getenv("POOL_MIN_VOLUME_24H_USD","100000"))
     min_tx=int(os.getenv("POOL_MIN_TRANSACTIONS_24H","100"))
-    endpoints=[BASE+"/trending_pools?page=1&duration=24h&include=base_token,quote_token,dex",BASE+"/pools?page=1&sort=h24_volume_usd_desc&include=base_token,quote_token,dex",BASE+"/new_pools?page=1&include=base_token,quote_token,dex"]
+    # One primary GeckoTerminal request per cycle; public rate limits are burst-sensitive.
+    endpoints=[BASE+"/pools?page=1&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"]
     all_rows=[]; snapshots=[]; errors=[]
     for endpoint in endpoints:
         try:
@@ -262,6 +309,12 @@ def collect_market_discovery(store, run_id, chain_key="polygon"):
         if prior is None or (row["status"]=="candidate" and prior["status"]!="candidate"):
             unique[key]=row
     rows=list(unique.values())
+    if not rows and not snapshots:
+        fallback=_dexscreener_fallback(store,run_id,min_tvl,min_volume,min_tx)
+        fallback["chain_key"]="polygon"
+        fallback["geckoterminal_errors"]=errors
+        store.artifact(run_id,"market_discovery_summary","polygon-market-discovery.json",json.dumps(fallback,sort_keys=True))
+        if fallback.get("ok"): return fallback
     verification=verify_pool_contracts(rows) if rows else {"checked":0,"verified":0,"failed":0,"unavailable":0}
     cross_source=corroborate_with_dexscreener(rows) if rows else {"matched":0,"corroborated":0,"errors":[]}
     errors.extend(cross_source["errors"])

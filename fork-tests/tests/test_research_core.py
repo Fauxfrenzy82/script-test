@@ -2,7 +2,7 @@ import io, json, unittest
 from decimal import Decimal
 from unittest.mock import patch
 from collectors import CHAINS, endpoint_label, rpc, collect_beefy_economics, beefy_config, discover_beefy_fork_target, collect_beefy_catalog
-from market_discovery import normalize_pools, verify_pool_contracts, corroborate_with_dexscreener, collect_market_quotes
+from market_discovery import normalize_pools, verify_pool_contracts, corroborate_with_dexscreener, collect_market_quotes, _dexscreener_fallback
 from research_store import DDL
 
 class CollectorTests(unittest.TestCase):
@@ -127,6 +127,31 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result["quoted"],1)
         self.assertEqual(store.rows[0]["payload"]["route_quote"]["status"],"quoted")
         self.assertAlmostEqual(store.rows[0]["payload"]["route_quote"]["estimated_route_cost_usd"],0.02,places=6)
+
+
+
+    def test_dexscreener_fallback_refreshes_last_known_polygon_pools(self):
+        address="0x"+"11"*20
+        payload={"pool_name":"AAA / USDC","cross_source":{}}
+        class Cursor:
+            def fetchall(self): return [(address,"quickswap","candidate",120000,payload)]
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self,*args): pass
+            def execute(self,*args): return Cursor()
+        class FakeStore:
+            def __init__(self): self.rows=[]
+            def connect(self): return Connection()
+            def protocol_observations(self,run_id,rows): self.rows.extend(rows); return len(rows)
+        pair={"pairs":[{"pairAddress":address,"liquidity":{"usd":125000},"volume":{"h24":250000},
+          "txns":{"h24":{"buys":180,"sells":170}},"dexId":"quickswap"}]}
+        store=FakeStore()
+        with patch("market_discovery._get",return_value=pair), patch("market_discovery.verify_pool_contracts",return_value={"checked":1,"verified":1,"failed":0,"unavailable":0}):
+            result=_dexscreener_fallback(store,"run-id",50000,100000,100)
+        self.assertTrue(result["ok"])
+        self.assertEqual(store.rows[0]["source"],"dexscreener")
+        self.assertEqual(store.rows[0]["status"],"candidate")
+        self.assertEqual(store.rows[0]["tvl_usd"],125000)
 
 
     def test_polygon_beefy_config_never_falls_back_to_ethereum_strategy(self):
