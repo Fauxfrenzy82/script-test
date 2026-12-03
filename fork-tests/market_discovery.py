@@ -269,16 +269,18 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
         result={"pool_address":product_id,"notional_target_usd":float(notional),
                 "quote_model_version":"v2-independent-token-prices","provider":"LI.FI"}
         try:
-            if cross_base_price and base_price:
+            if not cross_base_price or not cross_quote_price:
+                raise ValueError("Missing independently corroborated USD prices for both tokens")
+            if base_price:
                 divergence=abs(base_price-cross_base_price)/max(base_price,cross_base_price)
                 if divergence>0.15:
                     raise ValueError("Base token USD price diverges from DexScreener by more than 15%")
-            if cross_quote_price and quote_price:
+            if quote_price:
                 divergence=abs(quote_price-cross_quote_price)/max(quote_price,cross_quote_price)
                 if divergence>0.15:
                     raise ValueError("Quote token USD price diverges from DexScreener by more than 15%")
-            base_price=cross_base_price or base_price
-            quote_price=cross_quote_price or quote_price
+            base_price=cross_base_price
+            quote_price=cross_quote_price
             if not base or not quote or not base_price or not quote_price:
                 raise ValueError("Missing token addresses or independently corroborated USD prices")
             base_decimals=token_decimals(base); quote_decimals=token_decimals(quote)
