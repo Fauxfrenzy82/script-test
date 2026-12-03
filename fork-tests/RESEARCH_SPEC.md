@@ -72,3 +72,7 @@ A positive result is an **indicative lead**, not a profit claim or a permission 
 ## Independent low-capital market coverage
 
 Discovery now combines two GeckoTerminal pages with the first keyless DexPaprika pool-search page, then corroborates addresses and market metrics through DexScreener and verifies Polygon bytecode/factory before quoting. The low-capital lane uses $500 TVL, $250 24-hour volume and 10 transactions as discovery floors; the higher $50k/$100k/100 activity classification remains separate. The first DexPaprika page is keyless but may lag by up to 60 seconds, so it is used to expand the candidate universe, not as a substitute for pinned-block on-chain quotes. The opportunity scan defaults to 120 seconds, 60 pools and 180 cycles. LI.FI reference quotes now use $0.50 by default and cache by notional.
+
+### Worker uptime
+
+A GitHub Actions keepalive workflow pings the Render `/health` endpoint every five minutes to prevent the Free web service's 15-minute idle spin-down. This is an uptime mitigation, not an always-on guarantee: Render can restart free instances, and the workspace's 750 monthly free instance hours are shared across its free services. The worker is designed to resume from Neon-backed state after restart.
