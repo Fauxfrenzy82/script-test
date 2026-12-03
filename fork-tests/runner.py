@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from research_store import ResearchStore
 from market_discovery import collect_market_discovery, collect_market_quotes
+from pool_engine import collect_pool_opportunities
 from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config, discover_beefy_fork_target
 
 ROOT=Path(__file__).resolve().parent
@@ -189,6 +190,9 @@ def research_cycle():
         market_quotes=collect_market_quotes(STORE,run_id,network)
         log(f"[run:{run_id}] Market quotes={json.dumps(market_quotes,sort_keys=True)}")
         if not market_quotes.get("ok"): warnings.append("market_quotes:"+str(market_quotes.get("reason") or "unavailable"))
+        pool_engine=collect_pool_opportunities(STORE,run_id,network)
+        log(f"[run:{run_id}] Pool opportunity engine={json.dumps(pool_engine,sort_keys=True,default=str)}")
+        if not pool_engine.get("ok"): warnings.append("pool_engine:"+str(pool_engine.get("reason") or pool_engine.get("error") or "unavailable"))
         gas_row=next((r for r in rpc_rows if r.get("chain_key")==network and r.get("gas_price_wei")),None)
         measured_gas=gas_row.get("gas_price_wei") if gas_row else None
         beefy_result=run_forge(run_id,"beefy","test/BeefyHarvest.t.sol","BEEFY_RPC_URL","BEEFY_STRATEGY",measured_gas,network)
@@ -204,7 +208,7 @@ def research_cycle():
         failed=[r for r in results if r["outcome"] in ("failed","error")]
         skipped=[r for r in results if r["outcome"]=="skipped"]
         status="completed_with_errors" if errors or failed else ("completed_partial" if skipped else "completed")
-        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"defillama":defi,"market_discovery":markets,"market_quotes":market_quotes,"suites":results,"errors":errors,"warnings":warnings}
+        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"defillama":defi,"market_discovery":markets,"market_quotes":market_quotes,"pool_engine":pool_engine,"suites":results,"errors":errors,"warnings":warnings}
         STORE.artifact(run_id,"run_summary","run-summary.json",json.dumps(summary,sort_keys=True,default=str))
         STORE.finish_run(run_id,status,"; ".join(errors+[r.get("error","") for r in failed if r.get("error")]))
         with LOCK: STATE.update({"status":status,"finished_at":utc(),"db":"connected","last_error":None if not errors else "; ".join(errors)[:1200]})
@@ -232,6 +236,7 @@ SCHEDULE = {
     "economics": _interval("ECONOMICS_INTERVAL_SECONDS", 900),
     "deep_verification": _interval("DEEP_VERIFICATION_INTERVAL_SECONDS", 1200),
     "market_quotes": _interval("MARKET_QUOTE_INTERVAL_SECONDS", 21600),
+    "opportunity_scan": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 300),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["next_interval_seconds"] = min(SCHEDULE.values())
@@ -313,6 +318,9 @@ def _discovery_layer(run_id, network=None):
 def _market_quote_layer(run_id, network=None):
     return collect_market_quotes(STORE,run_id,network)
 
+def _opportunity_layer(run_id, network=None):
+    return collect_pool_opportunities(STORE,run_id,network)
+
 def _economics_layer(run_id, network=None):
     # Process only fresh simulation evidence; a 15m scheduler tick must not duplicate old estimates.
     with STORE.connect() as conn:
@@ -353,6 +361,7 @@ def scheduler():
         "economics": _economics_layer,
         "deep_verification": _deep_verification_layer,
         "market_quotes": _market_quote_layer,
+        "opportunity_scan": _opportunity_layer,
     }
     due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
 
