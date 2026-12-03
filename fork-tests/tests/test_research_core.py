@@ -1,7 +1,8 @@
 import io, json, unittest
 from decimal import Decimal
 from unittest.mock import patch
-from collectors import CHAINS, endpoint_label, rpc, collect_beefy_economics, beefy_config, discover_beefy_fork_target
+from collectors import CHAINS, endpoint_label, rpc, collect_beefy_economics, beefy_config, discover_beefy_fork_target, collect_beefy_catalog
+from market_discovery import normalize_pools
 from research_store import DDL
 
 class CollectorTests(unittest.TestCase):
@@ -32,6 +33,43 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result["address"],"0x"+"22"*20)
         self.assertEqual(result["selection"],"highest_reported_tvl_active_polygon_vault")
         self.assertEqual(len(store.artifacts),1)
+
+
+    def test_beefy_catalog_reads_chain_nested_tvl(self):
+        class FakeStore:
+            def __init__(self): self.rows=[]
+            def artifact(self,*args): pass
+            def protocol_observations(self,run_id,rows): self.rows.extend(rows); return len(rows)
+        vaults=[{"id":"poly-vault","chain":"polygon","status":"active","earnContractAddress":"0x"+"11"*20},
+                {"id":"eth-vault","chain":"ethereum","status":"active","earnContractAddress":"0x"+"22"*20}]
+        with patch("collectors.http_json",side_effect=[vaults,{"poly-vault":0.1,"eth-vault":0.2},
+             {"137":{"poly-vault":123456},"1":{"eth-vault":654321}}]):
+            store=FakeStore(); result=collect_beefy_catalog(store,"run-id")
+        self.assertTrue(result["ok"])
+        by_chain={row["chain_key"]:row for row in store.rows}
+        self.assertEqual(by_chain["polygon"]["tvl_usd"],123456)
+        self.assertEqual(by_chain["ethereum"]["tvl_usd"],654321)
+
+    def test_beefy_target_discovery_reads_nested_polygon_tvl(self):
+        class FakeStore:
+            def artifact(self,*args): pass
+        vaults=[{"id":"poly-vault","chain":"polygon","status":"active","earnContractAddress":"0x"+"11"*20}]
+        with patch.dict("os.environ",{},clear=True), patch("collectors.http_json",side_effect=[vaults,{"poly-vault":0.1},{"137":{"poly-vault":555000}}]):
+            result=discover_beefy_fork_target(FakeStore(),"run-id","polygon")
+        self.assertEqual(result["kind"],"vault")
+        self.assertEqual(result["tvl_usd"],555000)
+
+    def test_gecko_pool_screen_requires_all_three_thresholds(self):
+        payload={"data":[{"attributes":{"address":"0x"+"11"*20,"name":"AAA / USDC","reserve_in_usd":"250000",
+            "volume_usd":{"h24":"400000"},"transactions":{"h24":{"buys":150,"sells":120}}},
+            "relationships":{"dex":{"data":{"id":"quickswap"}}}},
+            {"attributes":{"address":"0x"+"22"*20,"reserve_in_usd":"1000","volume_usd":{"h24":"100"},
+            "transactions":{"h24":{"buys":1,"sells":1}}}}]}
+        rows=normalize_pools(payload,"test",50000,100000,100)
+        self.assertEqual(len(rows),2)
+        self.assertEqual(rows[0]["status"],"candidate")
+        self.assertEqual(rows[1]["status"],"observed")
+        self.assertTrue(rows[0]["payload"]["screening"]["candidate_is_not_profitability_claim"])
 
     def test_polygon_beefy_config_never_falls_back_to_ethereum_strategy(self):
         with patch.dict("os.environ", {"POLYGON_RPC_URL":"https://polygon.invalid","BEEFY_STRATEGY":"0x"+"11"*20}, clear=True):

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from research_store import ResearchStore
+from market_discovery import collect_market_discovery
 from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config, discover_beefy_fork_target
 
 ROOT=Path(__file__).resolve().parent
@@ -182,6 +183,9 @@ def research_cycle():
         defi=collect_defillama_protocols(STORE,run_id)
         log(f"[run:{run_id}] DefiLlama catalog={json.dumps(defi,sort_keys=True)}")
         if not defi.get("ok"): errors.append("defillama_catalog:"+defi.get("error","failed"))
+        markets=collect_market_discovery(STORE,run_id,network)
+        log(f"[run:{run_id}] Market discovery={json.dumps(markets,sort_keys=True)}")
+        if not markets.get("ok"): warnings.append("market_discovery:"+str(markets.get("errors") or markets.get("reason") or "unavailable"))
         gas_row=next((r for r in rpc_rows if r.get("chain_key")==network and r.get("gas_price_wei")),None)
         measured_gas=gas_row.get("gas_price_wei") if gas_row else None
         beefy_result=run_forge(run_id,"beefy","test/BeefyHarvest.t.sol","BEEFY_RPC_URL","BEEFY_STRATEGY",measured_gas,network)
@@ -197,7 +201,7 @@ def research_cycle():
         failed=[r for r in results if r["outcome"] in ("failed","error")]
         skipped=[r for r in results if r["outcome"]=="skipped"]
         status="completed_with_errors" if errors or failed else ("completed_partial" if skipped else "completed")
-        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"suites":results,"errors":errors,"warnings":warnings}
+        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"defillama":defi,"market_discovery":markets,"suites":results,"errors":errors,"warnings":warnings}
         STORE.artifact(run_id,"run_summary","run-summary.json",json.dumps(summary,sort_keys=True,default=str))
         STORE.finish_run(run_id,status,"; ".join(errors+[r.get("error","") for r in failed if r.get("error")]))
         with LOCK: STATE.update({"status":status,"finished_at":utc(),"db":"connected","last_error":None if not errors else "; ".join(errors)[:1200]})
@@ -231,8 +235,12 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    if RUN_LOCK.locked() or not layer_lock.acquire(blocking=False):
-        log(f"[scheduler:{layer}] deferred: same layer or manual full cycle is active")
+    if not RUN_LOCK.acquire(blocking=False):
+        log(f"[scheduler:{layer}] deferred: another research cycle is active")
+        return None
+    if not layer_lock.acquire(blocking=False):
+        RUN_LOCK.release()
+        log(f"[scheduler:{layer}] deferred: same layer is active")
         return None
     run_id = str(uuid.uuid4())
     started = time.monotonic()
@@ -280,10 +288,12 @@ def _discovery_layer(run_id, network=None):
     global _LAST_DISCOVERY_FINGERPRINT
     beefy = collect_beefy_catalog(STORE, run_id)
     defi = collect_defillama_protocols(STORE, run_id)
-    ok = beefy.get("ok", False) and defi.get("ok", False)
+    markets = collect_market_discovery(STORE, run_id, network)
+    ok = beefy.get("ok", False) and defi.get("ok", False) and markets.get("ok", False)
     fingerprints = {
         "beefy": beefy.get("content_hashes"),
         "defillama": defi.get("content_hash"),
+        "markets": markets.get("endpoints"),
     }
     changed = None
     if ok:
@@ -294,7 +304,7 @@ def _discovery_layer(run_id, network=None):
     # stable catalogues back off to 30m. First successful pass establishes baseline.
     next_interval = 600 if changed is None else (300 if changed else 1800)
     return {"ok": ok, "active_chain": network, "beefy": beefy, "defillama": defi,
-            "catalogue_changed": changed, "next_interval_seconds": next_interval}
+            "markets": markets, "catalogue_changed": changed, "next_interval_seconds": next_interval}
 
 def _economics_layer(run_id, network=None):
     # Process only fresh simulation evidence; a 15m scheduler tick must not duplicate old estimates.

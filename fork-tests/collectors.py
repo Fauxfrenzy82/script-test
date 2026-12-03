@@ -103,7 +103,11 @@ def collect_beefy_catalog(store,run_id):
             if not isinstance(v,dict): continue
             chain=str(v.get("chain","")).lower()
             if chain not in allowed: continue
-            vid=str(v.get("id") or ""); apy=apys.get(vid); tvl=tvls.get(vid)
+            vid=str(v.get("id") or ""); apy=apys.get(vid)
+            chain_ids={"ethereum":"1","arbitrum":"42161","optimism":"10","base":"8453","polygon":"137"}
+            chain_tvl=tvls.get(chain_ids[chain],tvls)
+            tvl=chain_tvl.get(vid) if isinstance(chain_tvl,dict) else None
+            if tvl is None and chain_tvl is not tvls: tvl=tvls.get(vid)
             rows.append({"source":"beefy-api","chain_key":chain,"protocol":"beefy",
               "product_id":vid,"contract_address":v.get("earnContractAddress") or v.get("vaultAddress"),
               "status":str(v.get("status") or ""),"tvl_usd":finite_number(tvl),
@@ -143,7 +147,10 @@ def discover_beefy_fork_target(store,run_id,chain_key):
             address=vault.get("earnContractAddress") or vault.get("vaultAddress")
             if not vault_id or not isinstance(address,str) or not re.fullmatch(r"0x[a-fA-F0-9]{40}",address):
                 continue
-            tvl=finite_number(tvls.get(vault_id))
+            chain_tvl=tvls.get("137",tvls)
+            tvl_raw=chain_tvl.get(vault_id) if isinstance(chain_tvl,dict) else None
+            if tvl_raw is None and chain_tvl is not tvls: tvl_raw=tvls.get(vault_id)
+            tvl=finite_number(tvl_raw)
             apy=finite_number(apys.get(vault_id))
             if tvl is None or tvl<=0:
                 continue

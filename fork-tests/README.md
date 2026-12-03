@@ -40,7 +40,7 @@ The dashboard's 20-second refresh is a separate display clock, not a research sc
 
 ## Data collection
 
-Neon stores RPC observations, protocol catalogue observations, fork simulation results, immutable source/Forge artifacts, historical price observations, and economic estimates. Beefy API and DefiLlama protocol-directory snapshots remain broad discovery inputs; protocol TVL is not pool liquidity, quote depth, or executable capital capacity.
+Neon stores RPC observations, protocol catalogue observations, fork simulation results, immutable source/Forge artifacts, historical price observations, and economic estimates. Beefy API and DefiLlama protocol-directory snapshots remain broad discovery inputs. The discovery clock also samples GeckoTerminal's public Polygon trending and top-pool endpoints, storing pool contracts, reserve liquidity, 24h volume and transaction activity. Protocol TVL is not pool liquidity, quote depth, or executable capital capacity. A screened pool is only a research lead, never a profitability claim.
 
 ## Endpoints
 
@@ -63,3 +63,11 @@ forge test --match-path test/LiquityLiquidate.t.sol -vvvv
 ```
 
 See `RESEARCH_SPEC.md` for research standards, measurement model, limitations, and roadmap.
+
+## Polygon market discovery
+
+- Public source: GeckoTerminal API v2, `/networks/polygon/trending_pools` and `/networks/polygon/pools`.
+- Pool rows are persisted as `source=geckoterminal`, `chain_key=polygon`, with the pool address as identity and contract address.
+- Default screen: reserve at least USD 50,000, 24-hour volume at least USD 100,000, and at least 100 24-hour transactions.
+- Thresholds can be configured using `POOL_MIN_TVL_USD`, `POOL_MIN_VOLUME_24H_USD`, and `POOL_MIN_TRANSACTIONS_24H`.
+- Passing the screen does not prove executable depth, route availability, gas-adjusted profit, MEV resistance, or a trade opportunity.
