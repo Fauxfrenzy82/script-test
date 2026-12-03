@@ -398,8 +398,12 @@ def collect_dexpaprika_pools(run_id, min_tvl, min_volume, min_transactions):
         payload=_get(endpoint,timeout=25)
         body=json.dumps(payload,sort_keys=True,separators=(",",":"))
         rows=normalize_dexpaprika_pools(payload,endpoint,min_tvl,min_volume,min_transactions)
+        raw_count=len(payload.get("results") or [])
+        if raw_count and not rows:
+            sample=(payload.get("results") or [{}])[0]
+            raise ValueError("DexPaprika schema changed or token price fields unavailable; pool fields="+",".join(sorted(sample.keys())))
         return {"ok":True,"source":"DexPaprika public API","pools_observed":len(rows),
-                "has_next_page":bool(payload.get("has_next_page")),
+                "raw_result_count":raw_count,"has_next_page":bool(payload.get("has_next_page")),
                 "persisted_snapshot":True,"body":body,"rows":rows,"errors":[]}
     except Exception as exc:
         return {"ok":False,"source":"DexPaprika public API","pools_observed":0,
