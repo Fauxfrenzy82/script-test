@@ -190,9 +190,9 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
             (ttl_hours,notional)).fetchall()}
         candidates=conn.execute("""SELECT product_id,payload,tvl_usd FROM protocol_observations
           WHERE source IN ('geckoterminal','dexscreener','dexpaprika') AND chain_key='polygon'
-            AND run_id=(SELECT run_id FROM protocol_observations WHERE source IN ('geckoterminal','dexscreener')
+            AND run_id=(SELECT run_id FROM protocol_observations WHERE source IN ('geckoterminal','dexscreener','dexpaprika')
                         AND chain_key='polygon' ORDER BY observed_at DESC LIMIT 1)
-            AND status='candidate'
+            AND status IN ('candidate','observed')
           ORDER BY tvl_usd DESC NULLS LAST""").fetchall()
     decimals_cache={}
     def token_decimals(address):
