@@ -317,11 +317,22 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                   AND observed_at > now() - interval '24 hours'
                 ORDER BY product_id,observed_at DESC""").fetchall()
         candidates = []
+        low_tvl=Decimal(os.getenv("OPPORTUNITY_MIN_POOL_TVL_USD","1000"))
+        low_volume=Decimal(os.getenv("OPPORTUNITY_MIN_POOL_VOLUME_24H_USD","1000"))
+        low_tx=int(os.getenv("OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H","20"))
         for product_id, protocol, status, tvl, payload in rows:
-            if status != "candidate":
-                continue
             if not isinstance(payload, dict):
                 payload = json.loads(payload)
+            tx=payload.get("transactions_24h") or {}
+            activity=int(tx.get("total") or ((tx.get("buys") or 0)+(tx.get("sells") or 0)))
+            try:
+                low_capital_ok=(Decimal(str(tvl or 0))>=low_tvl
+                    and Decimal(str(payload.get("volume_usd_24h") or 0))>=low_volume
+                    and activity>=low_tx)
+            except (InvalidOperation, TypeError):
+                low_capital_ok=False
+            if status != "candidate" and not low_capital_ok:
+                continue
             if payload.get("contract_verification", {}).get("status") != "verified":
                 continue
             if not payload.get("cross_source", {}).get("corroborated"):
