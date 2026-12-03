@@ -9,12 +9,11 @@ class DexPaprikaDiscoveryTests(unittest.TestCase):
         token_b = "0x" + "33" * 20
         payload = {"results": [{
             "id": pool, "dex_id": "quickswap_v3",
-            "tokens": [
-                {"id": token_a, "symbol": "A", "price_usd": "2.00", "decimals": 18},
-                {"id": token_b, "symbol": "B", "price_usd": "1.00", "decimals": 6}
-            ],
+            "token_0": token_a, "token_1": token_b,
+            "token_0_symbol": "A", "token_1_symbol": "B",
+            "price_0_usd": 2.00, "price_1_usd": 1.00,
             "liquidity_usd": 1200, "volume_usd_24h": 900,
-            "txns_24h": {"buys": 20, "sells": 15}
+            "transactions_24h": 35
         }]}
         rows = normalize_dexpaprika_pools(payload, "https://api.dexpaprika.com/test", 500, 250, 10)
         self.assertEqual(len(rows), 1)
@@ -31,9 +30,9 @@ class DexPaprikaDiscoveryTests(unittest.TestCase):
         token_b = "0x" + "33" * 20
         payload = {"results": [{
             "id": pool, "dex_id": "quickswap",
-            "tokens": [{"id": token_a, "symbol": "A"}, {"id": token_b, "symbol": "B"}],
-            "price_usd": 4, "price_native": 2,
-            "liquidity_usd": 100, "volume_usd_24h": 50, "txns_24h": 4
+            "token_0": token_a, "token_1": token_b,
+            "price_0_usd": 4, "price_1_usd": 2,
+            "liquidity_usd": 100, "volume_usd_24h": 50, "transactions_24h": 4
         }]}
         rows = normalize_dexpaprika_pools(payload, "endpoint", 500, 250, 10)
         self.assertEqual(len(rows), 1)
