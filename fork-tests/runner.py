@@ -175,6 +175,9 @@ def research_cycle():
         run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network; run_config["RESEARCH_LAYER"]="full_cycle"
         STORE.start_run(run_id,run_config,os.getenv("RENDER_GIT_COMMIT"))
         log(f"[run:{run_id}] started active_chain={network}")
+        advanced=collect_advanced_research(STORE,run_id)
+        log(f"[run:{run_id}] Advanced research={json.dumps(advanced,sort_keys=True,default=str)[:5000]}")
+        if not advanced.get("ok"): warnings.append("advanced_research:one or more sources unavailable or awaiting configuration")
         rpc_rows=collect_rpc(STORE,run_id)
         log(f"[run:{run_id}] rpc endpoints checked={len(rpc_rows)} successful={sum(1 for r in rpc_rows if r.get('success'))}")
         for r in rpc_rows:
@@ -194,9 +197,6 @@ def research_cycle():
         market_quotes=collect_market_quotes(STORE,run_id,network)
         log(f"[run:{run_id}] Market quotes={json.dumps(market_quotes,sort_keys=True)}")
         if not market_quotes.get("ok"): warnings.append("market_quotes:"+str(market_quotes.get("reason") or "unavailable"))
-        advanced=collect_advanced_research(STORE,run_id)
-        log(f"[run:{run_id}] Advanced research={json.dumps(advanced,sort_keys=True,default=str)[:5000]}")
-        if not advanced.get("ok"): warnings.append("advanced_research:one or more sources unavailable or awaiting configuration")
         gas_row=next((r for r in rpc_rows if r.get("chain_key")==network and r.get("gas_price_wei")),None)
         measured_gas=gas_row.get("gas_price_wei") if gas_row else None
         beefy_result=run_forge(run_id,"beefy","test/BeefyHarvest.t.sol","BEEFY_RPC_URL","BEEFY_STRATEGY",measured_gas,network)
