@@ -46,6 +46,18 @@ V2_FEE_BPS = {
     "uniswap_v2": 30,
 }
 V3_DEX_IDS = {"uniswap", "uniswap-v3", "uniswap_v3"}
+FACTORY_SELECTOR = "0xc45a0155"
+V2_FACTORIES = {
+    "quickswap": "0x5757371414417b8c6caad45baef941abc7d3ab32",
+    "quickswap-v2": "0x5757371414417b8c6caad45baef941abc7d3ab32",
+    "quickswap_v2": "0x5757371414417b8c6caad45baef941abc7d3ab32",
+    "sushiswap": "0xc35dadb65012ec5796536bd9864ed8773abc74c4",
+    "sushi": "0xc35dadb65012ec5796536bd9864ed8773abc74c4",
+    "uniswap": "0x9e5a52f57b3038f1b8eee45f28b3c1967e22799c",
+    "uniswap-v2": "0x9e5a52f57b3038f1b8eee45f28b3c1967e22799c",
+    "uniswap_v2": "0x9e5a52f57b3038f1b8eee45f28b3c1967e22799c",
+}
+UNISWAP_V3_FACTORY = "0x1f98431c8ad98523631ae4a59f267346ea31f984"
 DEFAULT_NOTIONALS_USD = (0.50, 1.0, 2.0, 5.0, 10.0, 25.0)
 
 
@@ -93,6 +105,9 @@ def resolve_polygon_rpc():
 
 def _token_decimals(url, token, block_tag, cache):
     if token not in cache:
+        code = rpc(url, "eth_getCode", [token, block_tag])
+        if not isinstance(code, str) or len(code) <= 2:
+            raise ValueError("token address has no bytecode at pinned block")
         value = _word(_call(url, token, DECIMALS_SELECTOR, block_tag))
         if value > 36:
             raise ValueError("token decimals outside 0..36")
@@ -128,6 +143,15 @@ def _read_pool(url, row, block_tag, decimals_cache):
     if token0 not in prices or token1 not in prices:
         return None
     dex = str((payload.get("cross_source") or {}).get("dex_id") or payload.get("dex_id") or row.get("protocol") or "").lower()
+    code = rpc(url, "eth_getCode", [pool_address, block_tag])
+    if not isinstance(code, str) or len(code) <= 2:
+        return None
+    factory = _addr(_address_word(_call(url, pool_address, FACTORY_SELECTOR, block_tag)))
+    expected_v2_factory = V2_FACTORIES.get(dex)
+    if expected_v2_factory and factory != expected_v2_factory:
+        return None
+    if dex in V3_DEX_IDS and factory != UNISWAP_V3_FACTORY:
+        return None
     result = {
         "address": pool_address, "token0": token0, "token1": token1,
         "decimals0": d0, "decimals1": d1, "price0_usd": prices[token0],
