@@ -8,6 +8,26 @@ from datetime import datetime, timezone
 
 BASE = "https://api.geckoterminal.com/api/v2/networks/polygon_pos"
 
+PUBLIC_POLYGON_RPCS = (
+    "https://polygon-bor-rpc.publicnode.com",
+    "https://polygon.drpc.org",
+    "https://polygon-rpc.com",
+    "https://polygon.llamarpc.com",
+    "https://rpc.ankr.com/polygon",
+)
+
+def _polygon_rpc_url():
+    configured=os.getenv(CHAINS["polygon"][0])
+    candidates=([configured] if configured else [])+list(PUBLIC_POLYGON_RPCS)
+    for url in candidates:
+        try:
+            if int(rpc(url,"eth_chainId"),16)==137:
+                return url
+        except Exception:
+            continue
+    return None
+
+
 def _get(url: str, timeout: int = 30):
     req=urllib.request.Request(url,headers={"Accept":"application/json;version=20230203","User-Agent":"KRATOS-research/1.0"})
     with urllib.request.urlopen(req,timeout=timeout) as response:
@@ -68,7 +88,7 @@ def normalize_pools(payload, endpoint, min_tvl, min_volume, min_transactions):
 
 def verify_pool_contracts(rows):
     """Check Polygon chain identity and pool bytecode for a bounded candidate set."""
-    rpc_url=os.getenv(CHAINS["polygon"][0])
+    rpc_url=_polygon_rpc_url()
     candidates=sorted([r for r in rows if r.get("status")=="candidate"],
                      key=lambda r:r.get("tvl_usd") or 0,reverse=True)
     limit=max(1,int(os.getenv("POOL_MAX_CONTRACT_VERIFICATIONS","12")))
@@ -148,7 +168,7 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
     limit=min(10,max(1,int(os.getenv("POOL_QUOTE_MAX_CANDIDATES","10"))))
     ttl_hours=max(2,int(os.getenv("LIFI_QUOTE_TTL_HOURS","6")))
     notional=Decimal(os.getenv("POOL_QUOTE_NOTIONAL_USD","50"))
-    rpc_url=os.getenv(CHAINS["polygon"][0])
+    rpc_url=_polygon_rpc_url()
     if not rpc_url:
         return {"ok":False,"reason":"POLYGON_RPC_URL is not configured","attempted":0}
     with store.connect() as conn:
