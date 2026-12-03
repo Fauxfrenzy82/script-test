@@ -130,6 +130,33 @@ class CollectorTests(unittest.TestCase):
 
 
 
+    def test_lifi_quote_refuses_mismatched_token_usd_reference(self):
+        address="0x"+"11"*20
+        payload={"contract_verification":{"status":"verified"},
+          "cross_source":{"corroborated":True,"price_usd":"1588","quote_price_usd":"67"},
+          "base_token_address":"0x"+"22"*20,"quote_token_address":"0x"+"33"*20,
+          "base_token_price_usd":"67","quote_token_price_usd":"67"}
+        class Cursor:
+            def __init__(self,rows): self.rows=rows
+            def fetchall(self): return self.rows
+        class Connection:
+            def __init__(self): self.calls=0
+            def __enter__(self): return self
+            def __exit__(self,*args): pass
+            def execute(self,*args):
+                self.calls+=1
+                return Cursor([] if self.calls==1 else [(address,payload,100000)])
+        class FakeStore:
+            def __init__(self): self.rows=[]; self.conn=Connection()
+            def connect(self): return self.conn
+            def protocol_observations(self,run_id,rows): self.rows.extend(rows); return len(rows)
+            def artifact(self,*args): pass
+        store=FakeStore()
+        with patch.dict("os.environ",{"POLYGON_RPC_URL":"https://rpc.invalid","POOL_QUOTE_NOTIONAL_USD":"0.5"}), \
+             patch("market_discovery.urllib.request.urlopen",side_effect=AssertionError("must not quote mismatched price")):
+            result=collect_market_quotes(store,"run-id","polygon")
+        self.assertEqual(result["attempted"],0)
+        self.assertEqual(store.rows[0]["status"],"skipped_price_or_quote")
     def test_dexscreener_fallback_refreshes_last_known_polygon_pools(self):
         address="0x"+"11"*20
         payload={"pool_name":"AAA / USDC","cross_source":{}}
