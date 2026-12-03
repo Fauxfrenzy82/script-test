@@ -77,3 +77,10 @@ See `RESEARCH_SPEC.md` for research standards, measurement model, limitations, a
 - Top screened Polygon pools (bounded by `POOL_MAX_CONTRACT_VERIFICATIONS`, default 12) are checked against the configured Polygon RPC: chain ID must be 137 and the pool address must return non-empty bytecode. The bytecode SHA-256 is retained.
 - All discovered pool addresses are cross-checked against the independent public DexScreener pair endpoint. Market liquidity is considered corroborated only when the second source returns a pair, non-zero liquidity and volume, and (when both sources report liquidity) the relative liquidity difference is at most 50%.
 - Neither code verification nor two-source market corroboration proves token safety, route execution, or profitability.
+
+### Route-reference quotes
+
+- The quote layer uses LI.FI's public same-chain Polygon quote endpoint. It considers only the highest-liquidity candidates that have Polygon pool bytecode verification and independent DexScreener corroboration.
+- Default maximum: 10 quotes per run, USD 50 input notional, 6-hour cache. This stays below LI.FI's unauthenticated quote allowance (75 requests per 2-hour window) under normal scheduling.
+- Set `POOL_QUOTE_MAX_CANDIDATES`, `POOL_QUOTE_NOTIONAL_USD`, `LIFI_QUOTE_TTL_HOURS`, and `MARKET_QUOTE_INTERVAL_SECONDS` to tune it. Optional `LIFI_API_KEY` raises provider rate limits.
+- LI.FI returns a best-available aggregator route for the token pair. It is not a quote isolated to the discovered pool, and it is not an arbitrage profit estimate or a transaction broadcast.

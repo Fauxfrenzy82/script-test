@@ -2,7 +2,7 @@ import io, json, unittest
 from decimal import Decimal
 from unittest.mock import patch
 from collectors import CHAINS, endpoint_label, rpc, collect_beefy_economics, beefy_config, discover_beefy_fork_target, collect_beefy_catalog
-from market_discovery import normalize_pools, verify_pool_contracts, corroborate_with_dexscreener
+from market_discovery import normalize_pools, verify_pool_contracts, corroborate_with_dexscreener, collect_market_quotes
 from research_store import DDL
 
 class CollectorTests(unittest.TestCase):
@@ -89,6 +89,45 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result["matched"],1)
         self.assertEqual(result["corroborated"],1)
         self.assertTrue(row["payload"]["cross_source"]["corroborated"])
+
+
+    def test_lifi_reference_quote_is_cached_and_records_gas_cost(self):
+        address="0x"+"11"*20
+        payload={"contract_verification":{"status":"verified"},"cross_source":{"corroborated":True},
+          "base_token_address":"0x"+"22"*20,"quote_token_address":"0x"+"33"*20,
+          "base_token_price_usd":"1","quote_token_price_usd":"2500"}
+        class Cursor:
+            def __init__(self,rows): self.rows=rows
+            def fetchall(self): return self.rows
+        class Connection:
+            def __init__(self): self.calls=0
+            def __enter__(self): return self
+            def __exit__(self,*args): pass
+            def execute(self,*args):
+                self.calls+=1
+                return Cursor([] if self.calls==1 else [(address,payload,100000)])
+        class FakeStore:
+            def __init__(self): self.rows=[]; self.conn=Connection()
+            def connect(self): return self.conn
+            def protocol_observations(self,run_id,rows): self.rows.extend(rows); return len(rows)
+            def artifact(self,*args): pass
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self,*args): pass
+            def read(self):
+                return json.dumps({"tool":"uniswap","transactionRequest":{"to":"0x"+"44"*20},
+                  "estimate":{"toAmount":"20000000000000000","toAmountMin":"19900000000000000",
+                    "gasCosts":[{"amountUSD":"0.02"}],"feeCosts":[],"priceImpact":"0.001",
+                    "executionDuration":5},"includedSteps":[{"tool":"uniswap","action":{"description":"swap"}}]}).encode()
+        store=FakeStore()
+        with patch.dict("os.environ",{"POLYGON_RPC_URL":"https://rpc.invalid","POOL_QUOTE_NOTIONAL_USD":"50"}), \
+             patch("market_discovery.rpc",side_effect=["0x6","0x12"]), \
+             patch("market_discovery.urllib.request.urlopen",return_value=Response()):
+            result=collect_market_quotes(store,"run-id","polygon")
+        self.assertEqual(result["quoted"],1)
+        self.assertEqual(store.rows[0]["payload"]["route_quote"]["status"],"quoted")
+        self.assertAlmostEqual(store.rows[0]["payload"]["route_quote"]["estimated_route_cost_usd"],0.02,places=6)
+
 
     def test_polygon_beefy_config_never_falls_back_to_ethereum_strategy(self):
         with patch.dict("os.environ", {"POLYGON_RPC_URL":"https://polygon.invalid","BEEFY_STRATEGY":"0x"+"11"*20}, clear=True):

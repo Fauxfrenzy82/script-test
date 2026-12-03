@@ -1,6 +1,8 @@
 """Public Polygon DEX market discovery. Screened pools are leads, never profit claims."""
 from __future__ import annotations
 import hashlib, json, math, os, re, urllib.request
+from urllib.parse import urlencode
+from decimal import Decimal
 from collectors import CHAINS, rpc
 from datetime import datetime, timezone
 
@@ -133,6 +135,102 @@ def corroborate_with_dexscreener(rows):
           "liquidity_usd":liquidity,"volume_24h_usd":volume,"price_usd":pair.get("priceUsd"),
           "dex_id":pair.get("dexId"),"liquidity_relative_difference":difference,"pair_url":pair.get("url")}
     return {"matched":matched,"corroborated":corroborated,"errors":errors}
+
+
+
+def collect_market_quotes(store, run_id, chain_key="polygon"):
+    """Obtain bounded, cached LI.FI reference quotes for verified Polygon pool pairs."""
+    if chain_key!="polygon":
+        return {"ok":True,"skipped":True,"reason":"LI.FI quote adapter currently targets Polygon"}
+    limit=min(10,max(1,int(os.getenv("POOL_QUOTE_MAX_CANDIDATES","10"))))
+    ttl_hours=max(2,int(os.getenv("LIFI_QUOTE_TTL_HOURS","6")))
+    notional=Decimal(os.getenv("POOL_QUOTE_NOTIONAL_USD","50"))
+    rpc_url=os.getenv(CHAINS["polygon"][0])
+    if not rpc_url:
+        return {"ok":False,"reason":"POLYGON_RPC_URL is not configured","attempted":0}
+    with store.connect() as conn:
+        recent={row[0] for row in conn.execute(
+            "SELECT DISTINCT product_id FROM protocol_observations WHERE source='lifi-quote' AND chain_key='polygon' AND observed_at>now()-(%s * interval '1 hour')",
+            (ttl_hours,)).fetchall()}
+        candidates=conn.execute("""SELECT product_id,payload,tvl_usd FROM protocol_observations
+          WHERE source='geckoterminal' AND chain_key='polygon'
+            AND run_id=(SELECT run_id FROM protocol_observations WHERE source='geckoterminal'
+                        AND chain_key='polygon' ORDER BY observed_at DESC LIMIT 1)
+            AND status='candidate'
+          ORDER BY tvl_usd DESC NULLS LAST""").fetchall()
+    decimals_cache={}
+    def token_decimals(address):
+        if address not in decimals_cache:
+            raw=rpc(rpc_url,"eth_call",[{"to":address,"data":"0x313ce567"},"latest"])
+            value=int(raw,16)
+            if value<0 or value>36: raise ValueError("ERC20 decimals outside supported range")
+            decimals_cache[address]=value
+        return decimals_cache[address]
+    headers={"Accept":"application/json","User-Agent":"KRATOS-research/1.0"}
+    api_key=os.getenv("LIFI_API_KEY")
+    if api_key: headers["x-lifi-api-key"]=api_key
+    out=[]; errors=[]; attempted=0
+    for product_id,payload,tvl in candidates:
+        if product_id in recent: continue
+        if len(out)>=limit: break
+        payload=payload if isinstance(payload,dict) else json.loads(payload)
+        if payload.get("contract_verification",{}).get("status")!="verified": continue
+        if not payload.get("cross_source",{}).get("corroborated"): continue
+        base=payload.get("base_token_address"); quote=payload.get("quote_token_address")
+        base_price=_number(payload.get("base_token_price_usd"))
+        quote_price=_number(payload.get("quote_token_price_usd"))
+        result={"pool_address":product_id,"notional_target_usd":float(notional),"provider":"LI.FI"}
+        try:
+            if not base or not quote or not base_price or not quote_price:
+                raise ValueError("Missing token addresses or USD reference prices")
+            base_decimals=token_decimals(base); quote_decimals=token_decimals(quote)
+            raw_amount=int((notional/Decimal(str(base_price)))*(Decimal(10)**base_decimals))
+            if raw_amount<=0: raise ValueError("Calculated input amount is zero")
+            params={"fromChain":137,"toChain":137,"fromToken":base,"toToken":quote,
+                    "fromAmount":str(raw_amount),"fromAddress":"0x000000000000000000000000000000000000dEaD",
+                    "slippage":"0.005","skipSimulation":"true"}
+            url="https://li.quest/v1/quote?"+urlencode(params)
+            req=urllib.request.Request(url,headers=headers)
+            with urllib.request.urlopen(req,timeout=25) as response:
+                quote_data=json.loads(response.read().decode("utf-8"))
+            attempted+=1
+            estimate=quote_data.get("estimate") or {}
+            to_amount=int(estimate.get("toAmount") or 0)
+            min_amount=int(estimate.get("toAmountMin") or 0)
+            gas_costs=estimate.get("gasCosts") or []
+            fee_costs=estimate.get("feeCosts") or []
+            gas_usd=sum(float(x.get("amountUSD") or 0) for x in gas_costs if isinstance(x,dict))
+            fee_usd=sum(float(x.get("amountUSD") or 0) for x in fee_costs if isinstance(x,dict))
+            input_amount=Decimal(raw_amount)/(Decimal(10)**base_decimals)
+            output_amount=Decimal(to_amount)/(Decimal(10)**quote_decimals)
+            input_usd=float(input_amount*Decimal(str(base_price)))
+            output_usd=float(output_amount*Decimal(str(quote_price)))
+            route_cost=input_usd-output_usd+gas_usd+fee_usd
+            result.update({"status":"quoted","tool":quote_data.get("tool"),
+              "from_token":base,"to_token":quote,"from_decimals":base_decimals,"to_decimals":quote_decimals,
+              "from_amount":str(raw_amount),"to_amount":str(to_amount),"to_amount_min":str(min_amount),
+              "input_usd":input_usd,"output_usd_at_reference_price":output_usd,
+              "gas_cost_usd":gas_usd,"fee_cost_usd":fee_usd,"estimated_route_cost_usd":route_cost,
+              "estimated_route_cost_pct":(route_cost/input_usd*100) if input_usd else None,
+              "price_impact":estimate.get("priceImpact"),"execution_duration_seconds":estimate.get("executionDuration"),
+              "quote_id":quote_data.get("id"),"route_steps":[{"tool":s.get("tool"),"action":s.get("action",{}).get("description")}
+                for s in (quote_data.get("includedSteps") or []) if isinstance(s,dict)],
+              "transaction_request_available":bool(quote_data.get("transactionRequest")),
+              "note":"Aggregator reference quote for this token pair; not a quote isolated to the observed pool and not an arbitrage profit estimate."})
+        except Exception as exc:
+            result.update({"status":"no_route" if "HTTP Error 404" in str(exc) else "error",
+                           "error":type(exc).__name__+": "+str(exc)[:220]})
+            errors.append(product_id+": "+result["error"])
+        out.append({"source":"lifi-quote","chain_key":"polygon","protocol":result.get("tool") or "lifi-aggregator",
+          "product_id":product_id,"status":result["status"],"payload":{"route_quote":result}})
+    persisted=store.protocol_observations(run_id,out) if out else 0
+    summary={"ok":True,"provider":"LI.FI public quote API","attempted":attempted,
+      "persisted":persisted,"quoted":sum(1 for x in out if x["status"]=="quoted"),
+      "errors":errors,"skipped_fresh":len(recent),"max_quotes_per_run":limit,
+      "cache_ttl_hours":ttl_hours,"notional_target_usd":float(notional),
+      "interpretation":"Quotes are executable-route references for token pairs, not pool-isolated prices, transaction simulations, or profit claims."}
+    store.artifact(run_id,"market_quote_summary","polygon-market-quotes.json",json.dumps(summary,sort_keys=True))
+    return summary
 
 
 def collect_market_discovery(store, run_id, chain_key="polygon"):
