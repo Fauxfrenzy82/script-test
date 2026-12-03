@@ -13,6 +13,13 @@ CHAINS = {
 CHAIN_IDS = {"ethereum": 1, "polygon": 137}
 POLYGON_NATIVE_PRICE_ID = "coingecko:polygon-ecosystem-token"
 POLYGON_NATIVE_TOKEN = "0x0000000000000000000000000000000000001010"
+PUBLIC_POLYGON_RPCS = (
+    "https://polygon-bor-rpc.publicnode.com",
+    "https://polygon.drpc.org",
+    "https://polygon-rpc.com",
+    "https://polygon.llamarpc.com",
+    "https://rpc.ankr.com/polygon",
+)
 
 def active_chain():
     chain = os.getenv("ACTIVE_CHAIN", "polygon").strip().lower()
@@ -54,9 +61,11 @@ def probe_rpc(store,run_id,chain_key,url,expected_chain_id=None):
         row.update({"actual_chain_id":actual,"block_number":block_number,"block_hash":block.get("hash"),
           "gas_price_wei":str(gas_price),"base_fee_wei":str(int(block["baseFeePerGas"],16)) if block.get("baseFeePerGas") else None,
           "block_timestamp":datetime.fromtimestamp(int(block["timestamp"],16),timezone.utc) if block.get("timestamp") else None,
-          "client_version":rpc(url,"web3_clientVersion"),
+          "client_version":None,
           "raw_response":{"chain_id":actual,"block_number":block_number,"gas_price_wei":str(gas_price),
             "base_fee_wei":block.get("baseFeePerGas"),"block_hash":block.get("hash")}})
+        try: row["client_version"]=rpc(url,"web3_clientVersion")
+        except Exception: row["client_version"]=None
         row["success"]=(expected_chain_id is None or actual==expected_chain_id)
         if not row["success"]: row["error_message"]=f"chain_id_mismatch expected={expected_chain_id} actual={actual}"
     except Exception as exc:
@@ -68,14 +77,24 @@ def probe_rpc(store,run_id,chain_key,url,expected_chain_id=None):
 def collect_rpc(store,run_id):
     seen=set(); results=[]
     for chain,(env,expected) in CHAINS.items():
-        url=os.getenv(env)
-        if url and url not in seen:
-            seen.add(url); results.append(probe_rpc(store,run_id,chain,url,expected))
-    # Chain-specific Beefy endpoints are probed under their actual chain identity.
-    for chain, env_name in (("ethereum", "BEEFY_RPC_URL_ETHEREUM"), ("polygon", "BEEFY_RPC_URL_POLYGON")):
-        url=os.getenv(env_name)
-        if url and url not in seen:
-            seen.add(url); results.append(probe_rpc(store,run_id,chain,url,CHAIN_IDS[chain]))
+        configured=os.getenv(env)
+        if chain=="polygon":
+            candidates=([configured] if configured else [])+([os.getenv("BEEFY_RPC_URL_POLYGON")] if os.getenv("BEEFY_RPC_URL_POLYGON") else [])+list(PUBLIC_POLYGON_RPCS)
+            last=None
+            for url in candidates:
+                if not url or url in seen: continue
+                seen.add(url)
+                last=probe_rpc(store,run_id,chain,url,expected)
+                if last.get("success"):
+                    results.append(last)
+                    break
+            if last and not last.get("success"):
+                results.append(last)
+        elif configured and configured not in seen:
+            seen.add(configured); results.append(probe_rpc(store,run_id,chain,configured,expected))
+    url=os.getenv("BEEFY_RPC_URL_ETHEREUM")
+    if url and url not in seen:
+        seen.add(url); results.append(probe_rpc(store,run_id,"ethereum",url,CHAIN_IDS["ethereum"]))
     return results
 
 def http_json(url,timeout=25):
