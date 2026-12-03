@@ -167,7 +167,7 @@ def _read_pool(url, row, block_tag, decimals_cache):
             "price1_usd": prices[token1], "dex_id": "quickswap-v3-algebra",
             "tvl_usd": row.get("tvl_usd"), "quote_type": "quickswap_v3_algebra",
             "fee_bps": None, "gas_estimate": None, "reserves0": None, "reserves1": None,
-            "quoter": QUICKSWAP_V3_QUOTER, "source_payload": payload,
+            "quoter": QUICKSWAP_V3_QUOTER, "source_payload": payload, "source_observed_at": row.get("source_observed_at"),
         }
         return result
     if expected_v2_factory and factory != expected_v2_factory and not (dex in V3_DEX_IDS and factory == UNISWAP_V3_FACTORY):
@@ -179,7 +179,7 @@ def _read_pool(url, row, block_tag, decimals_cache):
         "decimals0": d0, "decimals1": d1, "price0_usd": prices[token0],
         "price1_usd": prices[token1], "dex_id": dex, "tvl_usd": row.get("tvl_usd"),
         "quote_type": None, "fee_bps": None, "gas_estimate": None,
-        "reserves0": None, "reserves1": None, "source_payload": payload,
+        "reserves0": None, "reserves1": None, "source_payload": payload, "source_observed_at": row.get("source_observed_at"),
     }
     try:
         reserves = _call(url, pool_address, RESERVES_SELECTOR, block_tag)
