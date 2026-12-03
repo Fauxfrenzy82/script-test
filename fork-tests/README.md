@@ -1,6 +1,6 @@
 # KRATOS research worker
 
-The Render service runs four independent research clocks and writes append-only, UUID-linked evidence to Neon. It performs read-only RPC/catalogue collection and isolated Foundry fork simulations. It does not broadcast transactions.
+The Render service runs six independent research clocks and writes append-only, UUID-linked evidence to Neon. It performs read-only RPC/catalogue collection and isolated Foundry fork simulations. It does not broadcast transactions.
 
 ## Network selection
 
@@ -29,6 +29,7 @@ The Render service runs four independent research clocks and writes append-only,
 - Discovery: initially every 600 seconds (10 minutes); adapts to 5 minutes after catalogue changes and 30 minutes when stable.
 - Economic valuation: every 900 seconds (15 minutes), only for fresh successful simulation evidence.
 - Deep Foundry verification: every 1200 seconds (20 minutes), three times per hour.
+- Pool opportunity scan: every 300 seconds (5 minutes), independent of the catalogue and display clocks.
 
 The dashboard's 20-second refresh is a separate display clock, not a research schedule.
 
@@ -90,3 +91,14 @@ See `RESEARCH_SPEC.md` for research standards, measurement model, limitations, a
 - GeckoTerminal is limited to one primary top-pools request per discovery cycle.
 - If GeckoTerminal returns no pool data (including HTTP 429), KRATOS refreshes the last-known pool addresses through the independent DexScreener API, stores those observations under `source=dexscreener`, and marks the result as a fallback refresh rather than a complete new-pool discovery pass.
 - The Atlas Markets API reads the latest run from either source and shows the actual source beside each pool.
+
+### Pool-specific quotes and micro-capital route analysis
+
+- The opportunity clock reads only pools that passed independent source corroboration and on-chain bytecode checks.
+- The current adapter set is deliberately narrow: standard QuickSwap V2 constant-product pools and Uniswap V3 QuoterV2 pools on Polygon. Other pool types are recorded as unsupported until their deployed ABI and fee model are verified; they are never guessed.
+- V2 quotes use live `getReserves()`, on-chain `token0()/token1()`, and the 0.30% fee model. Uniswap V3 quotes use the Polygon QuoterV2 deployment through `eth_call`; token decimals and pool fee are read on-chain.
+- Each supported pool is quoted in both directions at USD 0.50, 1, 2, 5, 10, 20 and 50 notionals. Two-pool round trips are compared where two supported pools share the same token pair.
+- The round-trip model subtracts estimated gas, a 25% gas headroom and a 5 bps MEV haircut. It is a research estimate only: no atomic executor, fork simulation, transaction calldata, approval or wallet signature is included.
+- The engine uses the configured Polygon RPC if available, then falls back to public Polygon RPC endpoints. It validates chain ID 137 before reading state. No API key is required for this layer.
+- Results are appended as `pool-quote` and `pool-arbitrage` observations and exposed in Atlas. A positive estimate is a candidate for fork simulation, not a trade-ready or guaranteed return.
+- `OPPORTUNITY_SCAN_INTERVAL_SECONDS` defaults to 300; `POOL_ENGINE_MAX_POOLS` defaults to 12.
