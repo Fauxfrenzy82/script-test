@@ -372,7 +372,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                 product_id,protocol,status,tvl_usd,payload,observed_at
                 FROM protocol_observations
                 WHERE chain_key='polygon'
-                  AND source IN ('geckoterminal','dexscreener')
+                  AND source IN ('geckoterminal','dexscreener','dexpaprika')
                   AND observed_at > now() - interval '24 hours'
                 ORDER BY product_id,observed_at DESC""").fetchall()
         candidates = []
