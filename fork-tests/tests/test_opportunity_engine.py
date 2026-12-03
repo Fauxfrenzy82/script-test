@@ -67,6 +67,11 @@ class OpportunityEngineTests(unittest.TestCase):
           "base_token_price_usd":"2","quote_token_price_usd":"1",
           "cross_source":{"price_usd":"2","quote_price_usd":"4"}}
         self.assertEqual(_token_prices(payload),{})
+    def test_token_price_gate_requires_both_independent_prices(self):
+        payload={"base_token_address":"0x"+"11"*20,"quote_token_address":"0x"+"22"*20,
+          "base_token_price_usd":"2","quote_token_price_usd":"1",
+          "cross_source":{"price_usd":"2"}}
+        self.assertEqual(_token_prices(payload),{})
     def test_security_unknown_is_not_passed(self):
         result = _security_grade(["0x" + "11" * 20], {})
         self.assertEqual(result["0x" + "11" * 20]["status"], "unknown")
