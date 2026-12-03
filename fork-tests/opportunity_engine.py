@@ -25,6 +25,9 @@ PUBLIC_POLYGON_RPCS = (
     "https://rpc.ankr.com/polygon",
 )
 UNISWAP_V3_QUOTER_V2 = "0x61fFE014bA17989E743c5F6cB21bF9697530B21e"
+QUICKSWAP_V3_FACTORY = "0x411b0facc3489691f28ad58c47006af5e3ab3a28"
+QUICKSWAP_V3_QUOTER = "0xa15f0d7377b2a0c0c10db057f641bed21028fc89"
+ALGEBRA_QUOTE_SELECTOR = "0x2d9ebd1d"
 TOKEN0_SELECTOR = "0x0dfe1681"
 TOKEN1_SELECTOR = "0xd21220a7"
 RESERVES_SELECTOR = "0x0902f1ac"
@@ -148,6 +151,16 @@ def _read_pool(url, row, block_tag, decimals_cache):
         return None
     factory = _addr(_address_word(_call(url, pool_address, FACTORY_SELECTOR, block_tag)))
     expected_v2_factory = V2_FACTORIES.get(dex)
+    if factory == QUICKSWAP_V3_FACTORY:
+        result = {
+            "address": pool_address, "token0": token0, "token1": token1,
+            "decimals0": d0, "decimals1": d1, "price0_usd": prices[token0],
+            "price1_usd": prices[token1], "dex_id": "quickswap-v3-algebra",
+            "tvl_usd": row.get("tvl_usd"), "quote_type": "quickswap_v3_algebra",
+            "fee_bps": None, "gas_estimate": None, "reserves0": None, "reserves1": None,
+            "quoter": QUICKSWAP_V3_QUOTER, "source_payload": payload,
+        }
+        return result
     if expected_v2_factory and factory != expected_v2_factory and not (dex in V3_DEX_IDS and factory == UNISWAP_V3_FACTORY):
         return None
     if dex in V3_DEX_IDS and factory != UNISWAP_V3_FACTORY:
@@ -217,7 +230,15 @@ def _quote_v3(url, pool, token_in, token_out, amount_in, block_tag):
     returned = _call(url, pool["quoter"], calldata, block_tag)
     amount_out = _word(returned, 0)
     gas_estimate = _word(returned, 3)
-    return amount_out, gas_estimate
+    return amount_out, gas_estimate, {"fee_bps": pool["fee_bps"]}
+
+
+def _quote_algebra(url, pool, token_in, token_out, amount_in, block_tag):
+    # QuickSwap's deployed Algebra Quoter returns amountOut and the dynamic fee.
+    words = [token_in[2:].rjust(64, "0"), token_out[2:].rjust(64, "0"),
+             format(amount_in, "064x"), format(0, "064x")]
+    returned = _call(url, pool["quoter"], ALGEBRA_QUOTE_SELECTOR + "".join(words), block_tag)
+    return _word(returned, 0), 180_000, {"dynamic_fee_raw": _word(returned, 1)}
 
 
 def _quote_pool(url, pool, token_in, token_out, amount_in, block_tag, cache):
@@ -226,12 +247,17 @@ def _quote_pool(url, pool, token_in, token_out, amount_in, block_tag, cache):
         return cache[key]
     if pool["quote_type"] == "constant_product_v2":
         amount_out = _quote_v2(pool, token_in, amount_in)
-        result = (amount_out, 150_000)
+        result = (amount_out, 150_000, {"fee_bps": pool["fee_bps"]})
+    elif pool["quote_type"] == "quickswap_v3_algebra":
+        try:
+            result = _quote_algebra(url, pool, token_in, token_out, amount_in, block_tag)
+        except Exception:
+            result = (0, 180_000, {})
     else:
         try:
             result = _quote_v3(url, pool, token_in, token_out, amount_in, block_tag)
         except Exception:
-            result = (0, 180_000)
+            result = (0, 180_000, {})
     cache[key] = result
     return result
 
@@ -416,15 +442,17 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                     continue
                 amount = amount_in
                 gas_estimates = []
+                fee_evidence = []
                 valid = True
                 current_token = start_token
                 for pool, next_token in hops:
-                    quoted, gas_estimate = _quote_pool(url, pool, current_token, next_token, amount, block_tag, quote_cache)
+                    quoted, gas_estimate, fee_data = _quote_pool(url, pool, current_token, next_token, amount, block_tag, quote_cache)
                     if quoted <= 0:
                         valid = False
                         break
                     amount = quoted
                     gas_estimates.append(gas_estimate)
+                    fee_evidence.append(fee_data)
                     current_token = next_token
                 if not valid or current_token != start_token:
                     continue
@@ -440,7 +468,9 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                 token_screen_ok = all(x.get("status") == "screen_pass" for x in route_security)
                 status = "indicative_positive" if net_usd > 0 else "negative_after_costs"
                 route = [{"pool": p["address"], "dex": p["dex_id"], "type": p["quote_type"],
-                          "fee_bps": p["fee_bps"], "token_out": target} for p, target in hops]
+                          "fee_bps": fee_evidence[i].get("fee_bps"),
+                          "dynamic_fee_raw": fee_evidence[i].get("dynamic_fee_raw"),
+                          "token_out": target} for i, (p, target) in enumerate(hops)]
                 identity = json.dumps([block_number, start_token, route, notional], sort_keys=True)
                 product_id = hashlib.sha256(identity.encode()).hexdigest()
                 payload = {
@@ -463,7 +493,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                         "No measured transfer-tax/fee-on-transfer behaviour",
                         "No wallet-specific balance/allowance validation",
                         "No private transaction / MEV protection assessment"],
-                    "quote_method": "pinned-block on-chain pool quotes; V2 constant-product math or Uniswap V3 QuoterV2 eth_call",
+                    "quote_method": "pinned-block on-chain pool quotes; V2 reserve math, Uniswap V3 QuoterV2, or QuickSwap Algebra Quoter eth_call",
                     "quote_cache_key": str(block_number),
                     "note": "Indicative cycle result only. Never broadcast without exact router simulation and fresh re-quote."
                 }
