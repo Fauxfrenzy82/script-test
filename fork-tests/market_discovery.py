@@ -315,6 +315,98 @@ def _dexscreener_fallback(store, run_id, min_tvl, min_volume, min_tx):
       "interpretation":"Fallback refresh of previously discovered pool addresses; not a complete new-pool discovery pass."}
 
 
+
+def _token_info(value):
+    if isinstance(value, str):
+        address=value
+        return {"address":address.lower() if re.fullmatch(r"0x[a-fA-F0-9]{40}",address) else None}
+    if not isinstance(value,dict):
+        return {"address":None}
+    address=value.get("id") or value.get("address") or value.get("token_address")
+    if isinstance(address,str) and not re.fullmatch(r"0x[a-fA-F0-9]{40}",address):
+        address=None
+    return {"address":address.lower() if address else None,
+            "symbol":value.get("symbol"),"name":value.get("name"),
+            "decimals":value.get("decimals"),
+            "price_usd":_number(value.get("price_usd") or value.get("priceUsd") or value.get("price"))}
+
+
+def normalize_dexpaprika_pools(payload, endpoint, min_tvl, min_volume, min_transactions):
+    results=payload.get("results") if isinstance(payload,dict) else None
+    if not isinstance(results,list):
+        raise ValueError("DexPaprika response did not contain results[]")
+    rows=[]
+    for item in results:
+        if not isinstance(item,dict):
+            continue
+        address=item.get("id") or item.get("pool_address") or item.get("pool_id") or item.get("address")
+        if not isinstance(address,str) or not re.fullmatch(r"0x[a-fA-F0-9]{40}",address):
+            continue
+        tokens=item.get("tokens") or []
+        if isinstance(tokens,list) and len(tokens)>=2:
+            base_info,quote_info=_token_info(tokens[0]),_token_info(tokens[1])
+        else:
+            base_info=_token_info(item.get("token0") or item.get("base_token"))
+            quote_info=_token_info(item.get("token1") or item.get("quote_token"))
+        base,quote=base_info.get("address"),quote_info.get("address")
+        if not base or not quote or base==quote:
+            continue
+        base_price=base_info.get("price_usd") or _number(item.get("base_token_price_usd") or item.get("price_usd"))
+        quote_price=quote_info.get("price_usd") or _number(item.get("quote_token_price_usd"))
+        price_native=_number(item.get("price_native"))
+        if (not quote_price and base_price and price_native and price_native>0):
+            quote_price=base_price/price_native
+        if not base_price or not quote_price or base_price<=0 or quote_price<=0:
+            continue
+        liquidity=_number(item.get("liquidity_usd") or item.get("reserve_in_usd") or item.get("tvl_usd"))
+        volume=_number(item.get("volume_usd_24h") or item.get("volume_24h_usd"))
+        tx=item.get("txns_24h") or item.get("transactions_24h") or {}
+        if isinstance(tx,dict):
+            buys=_number(tx.get("buys")) or 0
+            sells=_number(tx.get("sells")) or 0
+            total=_number(tx.get("total")) or (buys+sells)
+        else:
+            buys=sells=0
+            total=_number(tx) or 0
+        dex=item.get("dex_id") or item.get("dex_name") or item.get("dex") or "unknown-dex"
+        checks={"liquidity":liquidity is not None and liquidity>=min_tvl,
+                "volume":volume is not None and volume>=min_volume,
+                "activity":total>=min_transactions}
+        rows.append({"source":"dexpaprika","chain_key":"polygon","protocol":str(dex),
+            "product_id":address.lower(),"contract_address":address.lower(),
+            "status":"candidate" if all(checks.values()) else "observed","tvl_usd":liquidity,
+            "payload":{"pool_address":address.lower(),"dex_id":str(dex),
+                "base_token_address":base,"quote_token_address":quote,
+                "base_token_symbol":base_info.get("symbol"),"quote_token_symbol":quote_info.get("symbol"),
+                "base_token_price_usd":base_price,"quote_token_price_usd":quote_price,
+                "reserve_in_usd":liquidity,"volume_usd_24h":volume,
+                "transactions_24h":{"buys":buys,"sells":sells,"total":total},
+                "pool_created_at":item.get("created_at"),"source_endpoint":endpoint,
+                "source_discovery":"DexPaprika public API",
+                "screening":{"thresholds":{"tvl_usd":min_tvl,"volume_24h_usd":min_volume,
+                    "transactions_24h":min_transactions},"checks":checks,
+                    "candidate_is_not_profitability_claim":True}}})
+    return rows
+
+
+def collect_dexpaprika_pools(run_id, min_tvl, min_volume, min_transactions):
+    endpoint=("https://api.dexpaprika.com/networks/polygon/pools/search?"
+        +urlencode({"limit":100,"order_by":"volume_usd_24h","sort":"desc",
+                    "liquidity_usd_min":min_tvl,"volume_usd_24h_min":min_volume,
+                    "txns_24h_min":min_transactions}))
+    try:
+        payload=_get(endpoint,timeout=25)
+        body=json.dumps(payload,sort_keys=True,separators=(",",":"))
+        rows=normalize_dexpaprika_pools(payload,endpoint,min_tvl,min_volume,min_transactions)
+        return {"ok":True,"source":"DexPaprika public API","pools_observed":len(rows),
+                "has_next_page":bool(payload.get("has_next_page")),
+                "persisted_snapshot":True,"body":body,"rows":rows,"errors":[]}
+    except Exception as exc:
+        return {"ok":False,"source":"DexPaprika public API","pools_observed":0,
+                "errors":[type(exc).__name__+": "+str(exc)[:220]],"rows":[]}
+
+
+
 def collect_market_discovery(store, run_id, chain_key="polygon"):
     if chain_key!="polygon":
         return {"ok":True,"skipped":True,"reason":"GeckoTerminal adapter is currently Polygon-specific"}
