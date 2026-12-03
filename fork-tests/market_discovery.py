@@ -234,7 +234,7 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
         return {"ok":False,"reason":"POLYGON_RPC_URL is not configured","attempted":0}
     with store.connect() as conn:
         recent={row[0] for row in conn.execute(
-            "SELECT DISTINCT product_id FROM protocol_observations WHERE source='lifi-quote' AND chain_key='polygon' AND (payload->'route_quote'->>'notional_target_usd')::numeric=%s AND payload->'route_quote'->>'quote_model_version'='v2-independent-token-prices' AND ((status IN ('quoted','no_route') AND observed_at>now()-(%s * interval '1 hour')) OR (status='error' AND observed_at>now()-interval '15 minutes'))",
+            "SELECT DISTINCT product_id FROM protocol_observations WHERE source='lifi-quote' AND chain_key='polygon' AND (payload->'route_quote'->>'notional_target_usd')::numeric=%s AND payload->'route_quote'->>'quote_model_version'='v2-independent-token-prices' AND ((status IN ('quoted','no_route') AND observed_at>now()-(%s * interval '1 hour')) OR (status IN ('error','skipped_price_or_quote') AND observed_at>now()-interval '15 minutes'))",
             (notional,ttl_hours)).fetchall()}
         candidates=conn.execute("""SELECT product_id,payload,tvl_usd FROM protocol_observations
           WHERE source IN ('geckoterminal','dexscreener','dexpaprika') AND chain_key='polygon'
