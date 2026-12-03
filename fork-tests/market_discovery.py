@@ -8,6 +8,9 @@ from datetime import datetime, timezone
 
 BASE = "https://api.geckoterminal.com/api/v2/networks/polygon_pos"
 
+_RPC_VALIDATED=set()
+_RPC_FAILOVERS=[]
+
 PUBLIC_POLYGON_RPCS = (
     "https://polygon-bor-rpc.publicnode.com",
     "https://polygon.drpc.org",
@@ -23,10 +26,35 @@ def _polygon_rpc_url():
     for url in PUBLIC_POLYGON_RPCS:
         try:
             if int(rpc(url,"eth_chainId"),16)==137:
+                _RPC_VALIDATED.add(url)
                 return url
         except Exception:
             continue
     return None
+
+
+def _polygon_rpc_call(method, params=None, preferred=None):
+    configured=os.getenv(CHAINS["polygon"][0])
+    candidates=[]
+    for url in ([preferred] if preferred else [])+([configured] if configured else [])+list(PUBLIC_POLYGON_RPCS):
+        if url and url not in candidates:
+            candidates.append(url)
+    errors=[]
+    for url in candidates:
+        try:
+            if url in PUBLIC_POLYGON_RPCS and url not in _RPC_VALIDATED:
+                chain=int(rpc(url,"eth_chainId"),16)
+                if chain!=137:
+                    errors.append(url+":chain_id_mismatch")
+                    continue
+                _RPC_VALIDATED.add(url)
+            result=rpc(url,method,params)
+            if preferred and url!=preferred:
+                _RPC_FAILOVERS.append(url)
+            return result
+        except Exception as exc:
+            errors.append(url+": "+type(exc).__name__)
+    raise RuntimeError("All Polygon RPC endpoints failed for "+method+": "+", ".join(errors[-5:]))
 
 
 def _get(url: str, timeout: int = 30):
@@ -111,7 +139,7 @@ def verify_pool_contracts(rows):
             row["payload"]["contract_verification"]={"status":"unavailable","reason":"POLYGON_RPC_URL not configured"}
         return {"checked":0,"verified":0,"failed":0,"unavailable":len(candidates)}
     try:
-        chain_id=int(rpc(rpc_url,"eth_chainId"),16)
+        chain_id=int(_polygon_rpc_call("eth_chainId",preferred=rpc_url),16)
     except Exception as exc:
         for row in candidates:
             row["payload"]["contract_verification"]={"status":"unavailable","reason":str(exc)[:160]}
@@ -126,7 +154,7 @@ def verify_pool_contracts(rows):
             row["payload"]["contract_verification"]={"status":"pending","reason":"Bounded verification budget"}
             continue
         try:
-            code=rpc(rpc_url,"eth_getCode",[row["contract_address"],"latest"])
+            code=_polygon_rpc_call("eth_getCode",[row["contract_address"],"latest"],preferred=rpc_url)
             valid=isinstance(code,str) and code.startswith("0x") and len(code)>2
             if valid:
                 digest=hashlib.sha256(bytes.fromhex(code[2:])).hexdigest()
@@ -197,7 +225,7 @@ def collect_market_quotes(store, run_id, chain_key="polygon"):
     decimals_cache={}
     def token_decimals(address):
         if address not in decimals_cache:
-            raw=rpc(rpc_url,"eth_call",[{"to":address,"data":"0x313ce567"},"latest"])
+            raw=_polygon_rpc_call("eth_call",[{"to":address,"data":"0x313ce567"},"latest"],preferred=rpc_url)
             value=int(raw,16)
             if value<0 or value>36: raise ValueError("ERC20 decimals outside supported range")
             decimals_cache[address]=value
