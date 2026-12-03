@@ -109,3 +109,14 @@ See `RESEARCH_SPEC.md` for research standards, measurement model, limitations, a
 ### Worker uptime
 
 A GitHub Actions keepalive workflow pings the Render `/health` endpoint every five minutes to prevent the Free web service's 15-minute idle spin-down. This is an uptime mitigation, not an always-on guarantee: Render can restart free instances, and the workspace's 750 monthly free instance hours are shared across its free services. The worker is designed to resume from Neon-backed state after restart.
+
+
+## Advanced research layer
+
+- Advanced collectors run on full research cycles and every 15 minutes by default. They use the existing append-only Neon protocol-observation and artifact stores.
+- 0x Swap API v2 performs read-only route-price sampling for USDC/WETH on Base and USDC/WPOL on Polygon. It records source fills, quoted amounts, gas fields, issues and latency. ZEROX_API_KEY is required; without it the worker records blocked_missing_api_key and continues.
+- Base discovery uses GeckoTerminal with DexScreener corroboration and bounded on-chain bytecode verification. One page is read by default to respect provider rate limits; BASE_DISCOVERY_PAGES can be set from 1 to 4.
+- Morpho Base checks verify Morpho Blue at 0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb and current Blue Bundles V1 at 0x4D28D900e381eCE4B351302f1Abe588496793A2b against chain ID 8453 and live bytecode. Current Bundles expose protocol-specific position operations; they are not a general-purpose arbitrary DEX flashloan executor. Deprecated Bundler3 is excluded.
+- Merkl API v4 records both live opportunity-level and campaign-level evidence on Base and Polygon. Campaign records preserve reward/target token addresses, raw budget, configured APR settings, compute/distribution chain IDs and duration where supplied. Provider APR is retained as raw data unless its units are established; it is not treated as net yield.
+- Solver-readiness sampling records five sequential RPC block-number round trips and p50/p95. It does not measure order-flow, websocket, private-relay, inclusion or end-to-end solver latency. Solver participation remains disabled.
+- Fiat conversion and off-ramp workflows are outside KRATOS's research scope. Collectors are read-only and do not sign or broadcast transactions.

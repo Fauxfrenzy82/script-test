@@ -1,5 +1,5 @@
 import unittest
-from advanced_research import _p95, _safe_float, _gecko_pool_rows, ZEROX_PAIRS, MORPHO_BLUE_BASE, MORPHO_BLUE_BUNDLES_BASE
+from advanced_research import _p95, _safe_float, _gecko_pool_rows, _campaign_evidence, ZEROX_PAIRS, MORPHO_BLUE_BASE, MORPHO_BLUE_BUNDLES_BASE
 
 class AdvancedResearchTests(unittest.TestCase):
     def test_percentile_uses_nearest_rank(self):
@@ -19,6 +19,17 @@ class AdvancedResearchTests(unittest.TestCase):
     def test_current_morpho_base_addresses_are_well_formed(self):
         for address in (MORPHO_BLUE_BASE,MORPHO_BLUE_BUNDLES_BASE):
             self.assertRegex(address,r"^0x[a-fA-F0-9]{40}$")
+
+    def test_campaign_evidence_keeps_budget_and_apr_units_explicit(self):
+        campaign={"id":"campaign-1","campaignType":60,"rewardToken":"0x"+"d"*40,
+            "targetToken":"0x"+"e"*40,"amount":"1000000","startTimestamp":100,
+            "endTimestamp":200,"computeChainId":8453,"distributionChainId":8453,
+            "distributionMethodParameters":{"distributionMethod":"MAX_APR","distributionSettings":{"apr":"0.08"}}}
+        row=_campaign_evidence(campaign,8453,"opportunity-1")
+        self.assertEqual(row["campaign_id"],"campaign-1")
+        self.assertEqual(row["duration_seconds"],100)
+        self.assertEqual(row["configured_apr_percent"],8.0)
+        self.assertEqual(row["budget_raw"],"1000000")
 
     def test_gecko_pool_normalization(self):
         payload=[{"attributes":{"address":"0x"+"a"*40,"name":"USDC / WETH","reserve_in_usd":"10000",

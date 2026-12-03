@@ -58,3 +58,8 @@ forge test --match-path test/LiquityLiquidate.t.sol -vvvv
 ```
 
 See [fork-tests/README.md](fork-tests/README.md) and [fork-tests/RESEARCH_SPEC.md](fork-tests/RESEARCH_SPEC.md) for implementation details, measurement standards, and limitations.
+
+
+## Advanced research layer
+
+The worker includes read-only 0x Swap API v2 route-price sampling, independent Base pool discovery, current Morpho Blue and Blue Bundles V1 bytecode verification, Merkl opportunity and campaign analysis, and RPC latency baselines. ZEROX_API_KEY activates 0x requests; otherwise the worker records the missing-key state and continues. Fiat conversion is outside the research scope. No transactions are signed or broadcast.

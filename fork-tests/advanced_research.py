@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 BASE_RPC_FALLBACK = "https://mainnet.base.org"
 POLYGON_RPC_FALLBACK = "https://polygon-bor-rpc.publicnode.com"
 MORPHO_BLUE_BASE = "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb"
-MORPHO_BLUE_BUNDLES_BASE = "0xCEEe668237413ee87806641dfce3433eb2eE19eb"
+MORPHO_BLUE_BUNDLES_BASE = "0x4D28D900e381eCE4B351302f1Abe588496793A2b"
 MORPHO_ADDRESSES_SOURCE = "https://docs.morpho.org/developers/contracts/addresses/"
 MORPHO_BUNDLES_DOCS = "https://docs.morpho.org/developers/contracts/bundles/"
 MERKL_API = "https://api.merkl.xyz/v4"
@@ -153,7 +153,8 @@ def _gecko_pool_rows(data, min_tvl=500.0, min_volume=250.0, min_transactions=10)
 def collect_base_market_research(store, run_id):
     base="https://api.geckoterminal.com/api/v2/networks/base/pools"
     pages=[]; errors=[]; pools={}
-    for page in (1,2):
+    pages_requested=max(1,min(4,int(os.getenv("BASE_DISCOVERY_PAGES","1"))))
+    for page in range(1,pages_requested+1):
         url=base+"?page="+str(page)+"&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"
         try:
             payload=_http_json(url,timeout=25)
@@ -203,7 +204,7 @@ def collect_base_market_research(store, run_id):
             "interpretation":"Market activity lead only. No route execution, token safety, slippage or net profitability is established."}
         status="candidate" if row.get("candidate") else "observed"
         _record(store,run_id,"geckoterminal-base","base",row["address"].lower(),"Base pool discovery",status,payload,row["address"],row.get("reserve"))
-    summary={"ok":bool(pools) and not errors,"chain_id":rpc_chain,"rpc_verified":rpc_ready,"latest_block":latest_block,
+    summary={"ok":bool(pools) and rpc_ready,"partial":bool(errors),"chain_id":rpc_chain,"rpc_verified":rpc_ready,"latest_block":latest_block,
         "pools_observed":len(pools),"screened_candidates":sum(1 for x in pools.values() if x.get("candidate")),
         "contract_checks":checked,"contracts_verified":verified,"dexscreener_corroborated":corroborated,"pages":pages,"errors":errors,
         "source":"GeckoTerminal Base pools + bounded DexScreener cross-check + optional on-chain bytecode verification"}
@@ -244,6 +245,33 @@ def collect_morpho_base_readiness(store, run_id):
     store.artifact(run_id,"morpho_base_readiness","morpho-base-readiness.json",json.dumps(summary,sort_keys=True,default=str))
     return summary
 
+def _campaign_evidence(campaign, chain_id, opportunity_id):
+    campaign=campaign if isinstance(campaign,dict) else {}
+    params=campaign.get("distributionMethodParameters") or {}
+    settings=params.get("distributionSettings") or {}
+    apr_fraction=_safe_float(settings.get("apr"))
+    start=campaign.get("startTimestamp") or campaign.get("startDate")
+    end=campaign.get("endTimestamp") or campaign.get("endDate")
+    duration=None
+    try:
+        if isinstance(start,(int,float)) and isinstance(end,(int,float)):
+            duration=max(0,int(end)-int(start))
+    except Exception:
+        duration=None
+    return {"chain_id":chain_id,"opportunity_id":str(opportunity_id),
+        "campaign_id":campaign.get("id") or campaign.get("campaignId") or campaign.get("identifier"),
+        "campaign_type":campaign.get("campaignType") or campaign.get("type"),
+        "reward_token_address":campaign.get("rewardToken") or campaign.get("reward_token"),
+        "target_token_address":campaign.get("targetToken") or campaign.get("target_token"),
+        "budget_raw":campaign.get("amount") or campaign.get("budget"),
+        "start_timestamp":start,"end_timestamp":end,"duration_seconds":duration,
+        "compute_chain_id":campaign.get("computeChainId"),"distribution_chain_id":campaign.get("distributionChainId"),
+        "distribution_method":params.get("distributionMethod"),
+        "configured_apr_fraction":apr_fraction,
+        "configured_apr_percent":apr_fraction*100 if apr_fraction is not None and str(params.get("distributionMethod","")).upper()=="MAX_APR" else None,
+        "configured_apr_units":"fraction; percent conversion shown only for MAX_APR campaign settings" if apr_fraction is not None else None,
+        "raw":campaign}
+
 def collect_merkl_rewards(store, run_id):
     summary={"ok":True,"source":"Merkl API v4","chains":{},"opportunities":0,"campaigns":0,"errors":[]}
     for chain_id,chain in ((8453,"base"),(137,"polygon")):
@@ -259,16 +287,24 @@ def collect_merkl_rewards(store, run_id):
                     if not isinstance(item,dict): continue
                     if item.get("chainId") is not None and int(item.get("chainId"))!=chain_id: continue
                     campaigns=item.get("campaigns") or []
-                    campaign_count+=len(campaigns) if isinstance(campaigns,list) else 0
+                    campaign_list=campaigns if isinstance(campaigns,list) else []
+                    campaign_count+=len(campaign_list)
                     identifier=item.get("id") or item.get("identifier") or item.get("explorerAddress") or str(len(chain_rows))
+                    for campaign_index,campaign in enumerate(campaign_list):
+                        campaign_payload=_campaign_evidence(campaign,chain_id,identifier)
+                        campaign_id=campaign_payload.get("campaign_id") or (str(identifier)+"-"+str(campaign_index))
+                        _record(store,run_id,"merkl-campaign",chain,str(campaign_id),"Merkl campaign","live",campaign_payload,
+                            campaign_payload.get("reward_token_address"))
                     apr=_safe_float(item.get("apr") or item.get("aprRecord",{}).get("value") if isinstance(item.get("aprRecord"),dict) else item.get("apr"))
                     tvl=_safe_float(item.get("tvl") or item.get("tvlUsd") or item.get("tvlUSD"))
                     payload={"status":"live_opportunity","chain_id":chain_id,"identifier":item.get("identifier"),
                         "explorer_address":item.get("explorerAddress"),"name":item.get("name"),"protocol":item.get("protocol"),
                         "main_protocol_id":item.get("mainProtocolId"),"type":item.get("type"),"apr":apr,"tvl_usd":tvl,
                         "reward_tokens":item.get("rewards") or item.get("rewardTokens") or [],
-                        "campaigns":campaigns,"campaign_count":len(campaigns) if isinstance(campaigns,list) else None,
-                        "raw":item,"analysis":{"reward_apr_is_not_net_yield":True,"capital_costs_exit_liquidity_and_reward_token_realization_not_yet_deducted":True}}
+                        "campaigns":campaign_list,"campaign_count":len(campaign_list),
+                        "apr_semantics":"Provider-reported raw APR field; do not convert to a percentage or annualized yield without confirming API units.",
+                        "raw":item,"analysis":{"reward_apr_is_not_net_yield":True,"capital_costs_exit_liquidity_and_reward_token_realization_not_yet_deducted":True,
+                            "campaign_level_terms_persisted_separately":True,"claimability_requires_a_wallet_context":True}}
                     _record(store,run_id,"merkl-opportunity",chain,str(identifier),"Merkl rewards","live",payload,item.get("explorerAddress"),tvl,apr,apr)
                     chain_rows.append({"id":str(identifier),"campaigns":payload["campaign_count"],"apr":apr,"tvl_usd":tvl})
                 if len(items)<100: break
@@ -277,7 +313,7 @@ def collect_merkl_rewards(store, run_id):
                 break
         summary["chains"][chain]={"pages_read":pages_read,"opportunities":len(chain_rows),"campaigns":campaign_count,"leads":chain_rows[:15]}
         summary["opportunities"]+=len(chain_rows); summary["campaigns"]+=campaign_count
-    summary["ok"]=not summary["errors"]
+    summary["ok"]=summary["opportunities"]>0 or not summary["errors"]
     summary["interpretation"]="Live campaign discovery only. APR values are provider-reported reward rates, not realised or net returns. Opportunity eligibility, reward-token liquidity, claimability, dilution, capital costs, and exit costs require independent validation."
     store.artifact(run_id,"merkl_rewards_summary","merkl-rewards.json",json.dumps(summary,sort_keys=True,default=str))
     return summary
