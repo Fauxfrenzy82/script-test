@@ -1,6 +1,7 @@
 import unittest
 from decimal import Decimal
-from opportunity_engine import _quote_v2, _cycles, _security_grade
+from unittest.mock import patch
+from opportunity_engine import _quote_v2, _cycles, _security_grade, _quote_algebra, QUICKSWAP_V3_QUOTER, ALGEBRA_QUOTE_SELECTOR
 
 
 class OpportunityEngineTests(unittest.TestCase):
@@ -33,6 +34,16 @@ class OpportunityEngineTests(unittest.TestCase):
         cycles = _cycles(pools, 100)
         self.assertTrue(any(len(hops) == 3 for _, hops in cycles))
 
+    def test_quickswap_algebra_quoter_uses_official_selector_and_dynamic_fee(self):
+        pool={"quoter":QUICKSWAP_V3_QUOTER}
+        amount_out=123456
+        dynamic_fee=170
+        returned="0x"+format(amount_out,"064x")+format(dynamic_fee,"064x")
+        with patch("opportunity_engine._call",return_value=returned) as call:
+            result=_quote_algebra("rpc",pool,"0x"+"11"*20,"0x"+"22"*20,999,"0x123")
+        self.assertEqual(result[0],amount_out)
+        self.assertEqual(result[2]["dynamic_fee_raw"],dynamic_fee)
+        self.assertEqual(call.call_args.args[2][:10],ALGEBRA_QUOTE_SELECTOR)
     def test_security_unknown_is_not_passed(self):
         result = _security_grade(["0x" + "11" * 20], {})
         self.assertEqual(result["0x" + "11" * 20]["status"], "unknown")
