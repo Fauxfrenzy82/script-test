@@ -90,9 +90,9 @@ def normalize_pools(payload, endpoint, min_tvl, min_volume, min_transactions):
 def verify_pool_contracts(rows):
     """Check Polygon chain identity and pool bytecode for a bounded candidate set."""
     rpc_url=_polygon_rpc_url()
-    low_tvl=float(os.getenv("OPPORTUNITY_MIN_POOL_TVL_USD","1000"))
-    low_volume=float(os.getenv("OPPORTUNITY_MIN_POOL_VOLUME_24H_USD","1000"))
-    low_tx=int(os.getenv("OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H","20"))
+    low_tvl=float(os.getenv("OPPORTUNITY_MIN_POOL_TVL_USD","500"))
+    low_volume=float(os.getenv("OPPORTUNITY_MIN_POOL_VOLUME_24H_USD","250"))
+    low_tx=int(os.getenv("OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H","10"))
     def low_capital_eligible(row):
         payload=row.get("payload") or {}
         tx=payload.get("transactions_24h") or {}
@@ -104,7 +104,7 @@ def verify_pool_contracts(rows):
             and float(activity or 0)>=low_tx)
     candidates=sorted([r for r in rows if r.get("status")=="candidate" or low_capital_eligible(r)],
                      key=lambda r:r.get("tvl_usd") or 0,reverse=True)
-    limit=max(1,int(os.getenv("POOL_MAX_CONTRACT_VERIFICATIONS","30")))
+    limit=max(1,int(os.getenv("POOL_MAX_CONTRACT_VERIFICATIONS","50")))
     selected={r["product_id"] for r in candidates[:limit]}
     if not rpc_url:
         for row in candidates:
@@ -321,8 +321,10 @@ def collect_market_discovery(store, run_id, chain_key="polygon"):
     min_tvl=float(os.getenv("POOL_MIN_TVL_USD","50000"))
     min_volume=float(os.getenv("POOL_MIN_VOLUME_24H_USD","100000"))
     min_tx=int(os.getenv("POOL_MIN_TRANSACTIONS_24H","100"))
-    # One primary GeckoTerminal request per cycle; public rate limits are burst-sensitive.
-    endpoints=[BASE+"/pools?page=1&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"]
+    # Two pages broaden the pool universe without turning the public API into a high-rate dependency.
+    page_count=max(1,min(5,int(os.getenv("GECKO_TERMINAL_PAGES","2"))))
+    endpoints=[BASE+f"/pools?page={page}&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"
+               for page in range(1,page_count+1)]
     all_rows=[]; snapshots=[]; errors=[]
     for endpoint in endpoints:
         try:
