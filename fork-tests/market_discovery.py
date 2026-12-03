@@ -130,7 +130,7 @@ def corroborate_with_dexscreener(rows):
         tx24=((pair.get("txns") or {}).get("h24") or {})
         buys=_number(tx24.get("buys")) if isinstance(tx24,dict) else None
         sells=_number(tx24.get("sells")) if isinstance(tx24,dict) else None
-        gt_liquidity=row.get("tvl_usd")
+        gt_liquidity=_number(row.get("tvl_usd"))
         difference=(abs(liquidity-gt_liquidity)/max(liquidity,gt_liquidity)) if liquidity and gt_liquidity else None
         confirmed=bool(liquidity and volume is not None and (difference is None or difference<=0.50))
         if confirmed: corroborated+=1

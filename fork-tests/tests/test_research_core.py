@@ -134,7 +134,7 @@ class CollectorTests(unittest.TestCase):
         address="0x"+"11"*20
         payload={"pool_name":"AAA / USDC","cross_source":{}}
         class Cursor:
-            def fetchall(self): return [(address,"quickswap","candidate",120000,payload)]
+            def fetchall(self): return [(address,"quickswap","candidate",Decimal("120000"),payload)]
         class Connection:
             def __enter__(self): return self
             def __exit__(self,*args): pass
