@@ -148,7 +148,7 @@ def _read_pool(url, row, block_tag, decimals_cache):
         return None
     factory = _addr(_address_word(_call(url, pool_address, FACTORY_SELECTOR, block_tag)))
     expected_v2_factory = V2_FACTORIES.get(dex)
-    if expected_v2_factory and factory != expected_v2_factory:
+    if expected_v2_factory and factory != expected_v2_factory and not (dex in V3_DEX_IDS and factory == UNISWAP_V3_FACTORY):
         return None
     if dex in V3_DEX_IDS and factory != UNISWAP_V3_FACTORY:
         return None
