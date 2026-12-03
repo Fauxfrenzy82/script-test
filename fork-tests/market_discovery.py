@@ -18,8 +18,9 @@ PUBLIC_POLYGON_RPCS = (
 
 def _polygon_rpc_url():
     configured=os.getenv(CHAINS["polygon"][0])
-    candidates=([configured] if configured else [])+list(PUBLIC_POLYGON_RPCS)
-    for url in candidates:
+    if configured:
+        return configured
+    for url in PUBLIC_POLYGON_RPCS:
         try:
             if int(rpc(url,"eth_chainId"),16)==137:
                 return url
