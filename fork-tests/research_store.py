@@ -66,6 +66,12 @@ DDL = [
  evidence_grade text NOT NULL, assumptions jsonb NOT NULL, source_observation_ids bigint[] NOT NULL DEFAULT '{}'
 )""",
 """CREATE INDEX IF NOT EXISTS economic_estimates_key_idx ON economic_estimates(opportunity_key, observed_at)""",
+"""CREATE TABLE IF NOT EXISTS research_archive_manifest (
+ archive_id bigserial PRIMARY KEY, batch_id text NOT NULL, table_name text NOT NULL,
+ backend text NOT NULL, bucket text NOT NULL, object_key text NOT NULL,
+ content_sha256 text NOT NULL, row_count bigint NOT NULL, stored_bytes bigint NOT NULL,
+ verified_at timestamptz NOT NULL DEFAULT now(), UNIQUE(batch_id, table_name)
+)""",
 """CREATE TABLE IF NOT EXISTS system_settings (
  key text PRIMARY KEY, value text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
 )"""
