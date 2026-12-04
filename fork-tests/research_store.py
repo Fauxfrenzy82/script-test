@@ -153,7 +153,7 @@ class ResearchStore:
         digest=hashlib.sha256(encoded).hexdigest()
         observed=utcnow()
         with self.connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT artifact_id FROM raw_artifacts WHERE content_sha256=%s AND artifact_type=%s AND artifact_name=%s ORDER BY artifact_id LIMIT 1",(digest,))
+            cur.execute("SELECT artifact_id FROM raw_artifacts WHERE content_sha256=%s AND artifact_type=%s AND artifact_name=%s ORDER BY artifact_id LIMIT 1",(digest,artifact_type,name))
             row=cur.fetchone()
             if row: return int(row[0])
             cur.execute("""INSERT INTO raw_artifacts
