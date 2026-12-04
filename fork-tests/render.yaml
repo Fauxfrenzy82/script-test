@@ -25,6 +25,24 @@ services:
         value: "kratos-research-archive"
       - key: OBJECT_STORAGE_PREFIX
         value: "kratos"
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ENDPOINT
+        sync: false
+      - key: R2_REGION
+        value: "auto"
+      - key: R2_BUCKET
+        value: "kratos"
+      - key: R2_PREFIX
+        value: "kratos"
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: OBJECT_STORAGE_MAX_BYTES
+        value: "9000000000"
+      - key: OBJECT_STORAGE_WARN_BYTES
+        value: "8000000000"
       - key: KRATOS_ARCHIVE_LEGACY
         value: "1"
       - key: KRATOS_ARCHIVE_BATCH_ID
