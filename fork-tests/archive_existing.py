@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from storage_archive import archive_from_environment
 
 
@@ -112,7 +113,7 @@ def run_legacy_archive(store):
                         row["observation_id"], row["run_id"], row["observed_at"], row["source"],
                         row["chain_key"], row["protocol"], row["product_id"], row["contract_address"],
                         row["status"], row["tvl_usd"], row["apy"], row["apr"], row["last_harvest_block"],
-                        row["payload"], row["payload_sha256"], row["observation_key"],
+                        Jsonb(row["payload"]), row["payload_sha256"], row["observation_key"],
                     ))
                 cur.executemany("""
                     INSERT INTO protocol_observations
