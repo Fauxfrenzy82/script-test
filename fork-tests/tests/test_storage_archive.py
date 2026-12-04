@@ -1,5 +1,6 @@
 import os
 import unittest
+from botocore.exceptions import ClientError
 from unittest.mock import patch, MagicMock
 from storage_archive import EvidenceArchive, StorageBudgetExceeded, _USAGE_CACHE
 
@@ -68,7 +69,7 @@ class EvidenceArchiveTests(unittest.TestCase):
             client.list_objects_v2.return_value = {
                 "Contents": [{"Key": "existing", "Size": 8}], "IsTruncated": False
             }
-            client.head_object.side_effect = Exception("not found")
+            client.head_object.side_effect = ClientError({"Error":{"Code":"404"},"ResponseMetadata":{"HTTPStatusCode":404}}, "HeadObject")
             factory.return_value = client
             archive = EvidenceArchive()
             with self.assertRaises(StorageBudgetExceeded):
