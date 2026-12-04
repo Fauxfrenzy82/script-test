@@ -48,14 +48,6 @@ DDL = [
 )""",
 """CREATE INDEX IF NOT EXISTS raw_artifacts_run_idx ON raw_artifacts(run_id, artifact_type)""",
 """CREATE INDEX IF NOT EXISTS raw_artifacts_content_idx ON raw_artifacts(content_sha256)""",
-"""CREATE TABLE IF NOT EXISTS raw_artifact_refs (
- ref_id bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES research_runs(run_id),
- artifact_id bigint NOT NULL REFERENCES raw_artifacts(artifact_id),
- observed_at timestamptz NOT NULL, artifact_type text NOT NULL, artifact_name text NOT NULL
-)""",
-"""CREATE UNIQUE INDEX IF NOT EXISTS raw_artifact_refs_unique_idx
- ON raw_artifact_refs(run_id, artifact_type, artifact_name, artifact_id)""",
-"""CREATE INDEX IF NOT EXISTS raw_artifact_refs_run_idx ON raw_artifact_refs(run_id, observed_at)""",
 """CREATE TABLE IF NOT EXISTS price_observations (
  price_observation_id bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES research_runs(run_id),
  observed_at timestamptz NOT NULL, asset_key text NOT NULL, chain_key text NOT NULL,
@@ -109,11 +101,6 @@ class ResearchStore:
                 )
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (2, %s) ON CONFLICT (version) DO NOTHING", ("historical price evidence and USD economics",))
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (3, %s) ON CONFLICT (version) DO NOTHING", ("persistent active network selection",))
-                cur.execute("INSERT INTO schema_migrations(version, description) VALUES (4, %s) ON CONFLICT (version) DO NOTHING", ("content-addressed raw artifacts with run references",))
-                cur.execute("""INSERT INTO raw_artifact_refs(run_id,artifact_id,observed_at,artifact_type,artifact_name)
-                    SELECT run_id,artifact_id,observed_at,artifact_type,artifact_name FROM raw_artifacts
-                    ON CONFLICT DO NOTHING""")
-                cur.execute("GRANT SELECT ON raw_artifact_refs TO kratos_atlas_ro")
                 # Render deployments can terminate an in-flight worker. Preserve that run as interrupted
                 # instead of leaving a permanent 'running' row that corrupts later run accounting.
                 cur.execute("""UPDATE research_runs
@@ -157,23 +144,23 @@ class ResearchStore:
             return int(row[0]) if row else 0
 
     def artifact(self, run_id: str, artifact_type: str, name: str, content: str) -> int:
-        digest = hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
+        # Bound raw text growth and deduplicate identical evidence without requiring a new table.
+        encoded=content.encode("utf-8","replace")
+        max_bytes=max(32768,int(os.getenv("RAW_ARTIFACT_MAX_BYTES","262144")))
+        if len(encoded)>max_bytes:
+            content="[TRUNCATED FOR STORAGE BUDGET; original_bytes="+str(len(encoded))+"]\\n"+encoded[-max_bytes:].decode("utf-8","replace")
+            encoded=content.encode("utf-8","replace")
+        digest=hashlib.sha256(encoded).hexdigest()
         observed=utcnow()
         with self.connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT artifact_id FROM raw_artifacts WHERE content_sha256=%s ORDER BY artifact_id LIMIT 1",(digest,))
+            cur.execute("SELECT artifact_id FROM raw_artifacts WHERE content_sha256=%s AND artifact_type=%s AND artifact_name=%s ORDER BY artifact_id LIMIT 1",(digest,))
             row=cur.fetchone()
-            if row:
-                artifact_id=row[0]
-            else:
-                cur.execute("""INSERT INTO raw_artifacts
-                    (run_id, observed_at, artifact_type, artifact_name, content_sha256, byte_length, content_text)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING artifact_id""",
-                    (run_id, observed, artifact_type, name, digest, len(content.encode("utf-8","replace")), content))
-                artifact_id=cur.fetchone()[0]
-            cur.execute("""INSERT INTO raw_artifact_refs
-                (run_id,artifact_id,observed_at,artifact_type,artifact_name)
-                VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
-                (run_id,artifact_id,observed,artifact_type,name))
+            if row: return int(row[0])
+            cur.execute("""INSERT INTO raw_artifacts
+                (run_id, observed_at, artifact_type, artifact_name, content_sha256, byte_length, content_text)
+                VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING artifact_id""",
+                (run_id,observed,artifact_type,name,digest,len(encoded),content))
+            artifact_id=cur.fetchone()[0]
             conn.commit()
             return artifact_id
 
@@ -199,13 +186,21 @@ class ResearchStore:
             prepared.append((run_id,utcnow(),row.get("source"),row.get("chain_key"),row.get("protocol"),
               row.get("product_id"),row.get("contract_address"),row.get("status"),row.get("tvl_usd"),
               row.get("apy"),row.get("apr"),row.get("last_harvest_block"),Jsonb(payload),digest))
-        if not prepared: return 0
+        if not prepared:return 0
+        inserted=0
         with self.connect() as conn, conn.cursor() as cur:
-            cur.executemany("""INSERT INTO protocol_observations
-              (run_id,observed_at,source,chain_key,protocol,product_id,contract_address,status,tvl_usd,apy,apr,last_harvest_block,payload,payload_sha256)
-              VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",prepared)
+            for row in prepared:
+                cur.execute("""INSERT INTO protocol_observations
+                  (run_id,observed_at,source,chain_key,protocol,product_id,contract_address,status,tvl_usd,apy,apr,last_harvest_block,payload,payload_sha256)
+                  SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                  WHERE NOT EXISTS (SELECT 1 FROM protocol_observations
+                    WHERE source=%s AND chain_key IS NOT DISTINCT FROM %s
+                      AND product_id IS NOT DISTINCT FROM %s AND payload_sha256=%s
+                      AND observed_at>now()-interval '24 hours')""",
+                  tuple(row)+(row[2],row[3],row[5],row[13]))
+                inserted+=max(0,cur.rowcount)
             conn.commit()
-        return len(prepared)
+        return inserted
 
     def protocol_observation(self, run_id: str, row: dict):
         return self.protocol_observations(run_id,[row])

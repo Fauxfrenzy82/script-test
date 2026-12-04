@@ -6,16 +6,16 @@ export async function GET(){
  try{
   const sql=db();
   const [scan,leads,history]=await Promise.all([
-   sql.unsafe(`SELECT r.run_id,r.observed_at,a.content_text::jsonb AS summary
-    FROM raw_artifact_refs r JOIN raw_artifacts a ON a.artifact_id=r.artifact_id
-    WHERE r.artifact_type='opportunity_scan_summary'
-    ORDER BY r.observed_at DESC LIMIT 1`),
+   sql.unsafe(`SELECT a.run_id,a.observed_at,a.content_text::jsonb AS summary
+    FROM raw_artifacts a
+    WHERE a.artifact_type='opportunity_scan_summary'
+    ORDER BY a.observed_at DESC LIMIT 1`),
    sql.unsafe(`SELECT product_id,status,protocol,payload,observed_at
     FROM protocol_observations
     WHERE source='cycle-arbitrage'
-      AND run_id=(SELECT r.run_id FROM raw_artifact_refs r
-        WHERE r.artifact_type='opportunity_scan_summary'
-        ORDER BY r.observed_at DESC LIMIT 1)
+      AND run_id=(SELECT a.run_id FROM raw_artifacts a
+        WHERE a.artifact_type='opportunity_scan_summary'
+        ORDER BY a.observed_at DESC LIMIT 1)
     ORDER BY (payload->>'net_profit_estimate_usd')::numeric DESC
     LIMIT 100`),
    sql.unsafe(`SELECT count(DISTINCT run_id)::int AS scans,

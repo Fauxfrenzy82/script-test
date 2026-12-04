@@ -9,6 +9,8 @@ from research_store import ResearchStore
 from market_discovery import collect_market_discovery, collect_market_quotes
 from opportunity_engine import collect_opportunities
 from advanced_research import collect_advanced_research
+from gas_intelligence import collect_gas_intelligence
+from capital_intelligence import collect_capital_universe, collect_capital_allocation
 from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config, discover_beefy_fork_target
 
 ROOT=Path(__file__).resolve().parent
@@ -260,6 +262,9 @@ SCHEDULE = {
     "market_quotes": _interval("MARKET_QUOTE_INTERVAL_SECONDS", 21600),
     "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 120),
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 900),
+    "gas_intelligence": _interval("GAS_INTELLIGENCE_INTERVAL_SECONDS", 900),
+    "capital_universe": _interval("CAPITAL_UNIVERSE_INTERVAL_SECONDS", 21600),
+    "capital_allocation": _interval("CAPITAL_ALLOCATION_INTERVAL_SECONDS", 1800),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["next_interval_seconds"] = min(SCHEDULE.values())
@@ -401,6 +406,9 @@ def scheduler():
         "market_quotes": _market_quote_layer,
         "opportunities": _opportunity_layer,
         "advanced_research": _advanced_research_layer,
+        "gas_intelligence": lambda run_id, network=None: collect_gas_intelligence(STORE, run_id),
+        "capital_universe": lambda run_id, network=None: collect_capital_universe(STORE, run_id),
+        "capital_allocation": lambda run_id, network=None: collect_capital_allocation(STORE, run_id),
     }
     due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
 
@@ -456,7 +464,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path=="/network":
             network=STATE.get("active_chain","polygon")
             cfg=beefy_config(network)
-            self.respond(200,json.dumps({"ok":True,"active_chain":network,"supported_chains":{"polygon":137,"ethereum":1},
+            self.respond(200,json.dumps({"ok":True,"active_chain":network,"supported_chains":{k:v["id"] for k,v in __import__("chain_registry").EVM_CHAINS.items()},
                 "chain_id":cfg["chain_id"],"rpc_configured":bool(cfg.get("rpc_url")),
                 "strategy_configured":bool(cfg.get("strategy")) or network=="polygon",
                 "fork_target_mode":"explicit_strategy" if cfg.get("strategy") else "automatic_active_vault_discovery" if network=="polygon" else "explicit_ethereum_strategy_required",
