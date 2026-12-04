@@ -109,7 +109,7 @@ Campaign reward budgets are scaled using the reward token's decimals and valued 
 
 
 ### Storage and artifact retention
-Full Beefy and DefiLlama catalog discovery runs on a six-hour baseline with a 900 MB database soft limit. Above that limit, full catalog writes are deferred while smaller market and advanced research tracks continue. Polygon market discovery runs independently every 30 minutes; Base pool discovery runs hourly; 0x, Morpho and reward intelligence retain a 15-minute cadence. Raw artifacts are content-addressed and run associations are preserved in `raw_artifact_refs`, preventing repeated identical snapshots from consuming new storage. This migration does not delete historical artifacts.
+Full Beefy and DefiLlama catalog discovery runs on a six-hour baseline with a 900 MB database soft limit. Above that limit, full catalog writes are deferred while smaller market and advanced research tracks continue. Polygon market discovery runs independently every 30 minutes; Base pool discovery runs hourly; 0x, Morpho and reward intelligence retain a 15-minute cadence. Raw artifacts are content-addressed and duplicate content is suppressed in the existing `raw_artifacts` table. No auxiliary reference table is required, and historical artifacts are not deleted.
 
 
 ## Global capital intelligence expansion
