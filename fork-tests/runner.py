@@ -188,6 +188,15 @@ def research_cycle():
         advanced=collect_advanced_research(STORE,run_id)
         log(f"[run:{run_id}] Advanced research={json.dumps(advanced,sort_keys=True,default=str)[:5000]}")
         if not advanced.get("ok"): warnings.append("advanced_research:one or more sources unavailable or awaiting configuration")
+        gas_intelligence=collect_gas_intelligence(STORE,run_id)
+        log(f"[run:{run_id}] Gas intelligence={json.dumps(gas_intelligence,sort_keys=True,default=str)[:3500]}")
+        if not gas_intelligence.get("ok"): warnings.append("gas_intelligence:one or more EVM RPCs or native prices unavailable")
+        capital_universe=collect_capital_universe(STORE,run_id)
+        log(f"[run:{run_id}] Capital universe={json.dumps(capital_universe,sort_keys=True,default=str)[:3500]}")
+        if not capital_universe.get("ok"): warnings.append("capital_universe:protocol directory unavailable")
+        capital_allocation=collect_capital_allocation(STORE,run_id)
+        log(f"[run:{run_id}] Capital allocation={json.dumps(capital_allocation,sort_keys=True,default=str)[:2500]}")
+        if not capital_allocation.get("ok"): warnings.append("capital_allocation:economic evidence query unavailable")
         rpc_rows=collect_rpc(STORE,run_id)
         log(f"[run:{run_id}] rpc endpoints checked={len(rpc_rows)} successful={sum(1 for r in rpc_rows if r.get('success'))}")
         for r in rpc_rows:
@@ -230,7 +239,7 @@ def research_cycle():
         failed=[r for r in results if r["outcome"] in ("failed","error")]
         skipped=[r for r in results if r["outcome"]=="skipped"]
         status="completed_with_errors" if errors or failed else ("completed_partial" if skipped else "completed")
-        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"defillama":defi,"market_discovery":markets,"opportunities":opportunities,"market_quotes":market_quotes,"advanced_research":advanced,"suites":results,"errors":errors,"warnings":warnings}
+        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"defillama":defi,"market_discovery":markets,"opportunities":opportunities,"market_quotes":market_quotes,"advanced_research":advanced,"gas_intelligence":gas_intelligence,"capital_universe":capital_universe,"capital_allocation":capital_allocation,"suites":results,"errors":errors,"warnings":warnings}
         STORE.artifact(run_id,"run_summary","run-summary.json",json.dumps(summary,sort_keys=True,default=str))
         STORE.finish_run(run_id,status,"; ".join(errors+[r.get("error","") for r in failed if r.get("error")]))
         with LOCK: STATE.update({"status":status,"finished_at":utc(),"db":"connected","last_error":None if not errors else "; ".join(errors)[:1200]})
