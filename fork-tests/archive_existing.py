@@ -1,7 +1,14 @@
-"""One-time verified archival of legacy high-volume research tables."""
+"""One-time verified archival of legacy high-volume research tables.
+
+This migration deliberately avoids PostgreSQL temp tables: the source project may
+already be at its logical-size ceiling. It streams source rows to object storage,
+keeps only the latest compact protocol state in worker memory, then truncates and
+repopulates the two oversized tables in one transaction.
+"""
 from __future__ import annotations
-import os
+import hashlib
 import json
+import os
 from psycopg.rows import dict_row
 from storage_archive import archive_from_environment
 
@@ -14,104 +21,106 @@ def _batched(cursor, size=500):
         yield from rows
 
 
+def _observation_key(row):
+    raw = (str(row["source"] or "") + "|" + str(row["chain_key"] or "") + "|" +
+           str(row["product_id"] or "")).encode()
+    return hashlib.md5(raw).hexdigest()
+
+
 def run_legacy_archive(store):
     archive = archive_from_environment()
     batch_id = os.getenv("KRATOS_ARCHIVE_BATCH_ID", "initial-2026-12")
-    marker_key = f"migration-markers/{batch_id}.json.gz"
-    if archive.exists(marker_key):
-        with store.connect() as check:
-            cols = check.execute(
-                "SELECT 1 FROM information_schema.columns WHERE table_schema='public' "
-                "AND table_name='raw_artifacts' AND column_name='storage_backend'"
-            ).fetchone()
-            if cols:
-                return {"ok": True, "already_archived": True, "marker": archive.key(marker_key)}
+    marker_relative = f"migration-markers/{batch_id}.json"
+    marker_key = archive.key(marker_relative + ".gz")
 
+    with store.connect() as check:
+        compacted = check.execute(
+            "SELECT 1 FROM information_schema.columns WHERE table_schema='public' "
+            "AND table_name='raw_artifacts' AND column_name='storage_backend'"
+        ).fetchone()
+        if compacted and archive.exists(marker_key):
+            return {"ok": True, "already_archived": True, "marker": marker_key}
+
+    raw_metadata = []
+    latest_protocols = {}
     with store.connect() as conn:
         conn.row_factory = dict_row
-        with conn.cursor() as cur:
-            cur.execute("""
-                CREATE TEMP TABLE kratos_raw_artifact_metadata ON COMMIT PRESERVE ROWS AS
-                SELECT artifact_id, run_id, observed_at, artifact_type, artifact_name,
-                       content_sha256, byte_length, left(content_text, 1200) AS content_text,
-                       NULL::text AS object_key
-                FROM raw_artifacts
-            """)
-            cur.execute("""
-                CREATE TEMP TABLE kratos_latest_protocols ON COMMIT PRESERVE ROWS AS
-                SELECT DISTINCT ON (source, COALESCE(chain_key,''), COALESCE(product_id,''))
-                       observation_id, run_id, observed_at, source, chain_key, protocol,
-                       product_id, contract_address, status, tvl_usd, apy, apr,
-                       last_harvest_block, payload, payload_sha256,
-                       md5(source || '|' || COALESCE(chain_key,'') || '|' || COALESCE(product_id,'')) AS observation_key
-                FROM protocol_observations
-                ORDER BY source, COALESCE(chain_key,''), COALESCE(product_id,''), observed_at DESC, observation_id DESC
-            """)
 
-        # Uploads are idempotent: keys are derived from immutable artifact IDs and hashes.
-        if not archive.exists(marker_key):
-            with conn.cursor(name="kratos_raw_artifacts_export", row_factory=dict_row) as cur:
-                cur.execute("SELECT artifact_id, content_sha256, content_text FROM raw_artifacts ORDER BY artifact_id")
-                for row in _batched(cur, 100):
-                    key = f"raw-artifacts/{row['artifact_id']}/{row['content_sha256']}.txt"
-                    result = archive.put_text(key, row["content_text"], "text/plain; charset=utf-8")
-                    with conn.cursor() as update:
-                        update.execute(
-                            "UPDATE kratos_raw_artifact_metadata SET object_key=%s WHERE artifact_id=%s",
-                            (result["object_key"], row["artifact_id"])
-                        )
+        # Archive each raw artifact to an addressable object. Deterministic keys make retries safe.
+        marker_exists = archive.exists(marker_key)
+        with conn.cursor(name="kratos_raw_artifacts_export", row_factory=dict_row) as cur:
+            cur.execute("SELECT artifact_id, run_id, observed_at, artifact_type, artifact_name, "
+                        "content_sha256, byte_length, content_text FROM raw_artifacts ORDER BY artifact_id")
+            for row in _batched(cur, 50):
+                relative = f"raw-artifacts/{row['artifact_id']}/{row['content_sha256']}.txt"
+                object_key = archive.key(relative + ".gz")
+                if not marker_exists:
+                    stored = archive.put_text(relative, row["content_text"], "text/plain; charset=utf-8")
+                    object_key = stored["object_key"]
+                raw_metadata.append((
+                    row["artifact_id"], row["run_id"], row["observed_at"], row["artifact_type"],
+                    row["artifact_name"], row["content_sha256"], row["byte_length"],
+                    (row["content_text"] or "")[:1200], archive.backend, object_key,
+                ))
 
-            def protocol_rows():
-                with conn.cursor(name="kratos_protocol_history_export", row_factory=dict_row) as cur:
-                    cur.execute("SELECT * FROM protocol_observations ORDER BY observation_id")
-                    yield from _batched(cur, 500)
+        def protocol_rows():
+            with conn.cursor(name="kratos_protocol_history_export", row_factory=dict_row) as cur:
+                cur.execute("SELECT * FROM protocol_observations ORDER BY observation_id")
+                for row in _batched(cur, 500):
+                    key = (row["source"] or "", row["chain_key"] or "", row["product_id"] or "")
+                    previous = latest_protocols.get(key)
+                    if previous is None or row["observed_at"] >= previous["observed_at"]:
+                        latest = dict(row)
+                        latest["observation_key"] = _observation_key(row)
+                        latest_protocols[key] = latest
+                    yield row
 
+        if marker_exists:
+            # Rebuild compact state from the still-intact source tables after an interrupted attempt.
+            for _ in protocol_rows():
+                pass
+            marker = json.loads(archive.get_text(marker_relative))
+            protocol_archive = marker["protocol_history"]
+            raw_count = marker["raw_artifact_count"]
+        else:
             protocol_archive = archive.put_jsonl_rows(
                 f"history/protocol-observations/{batch_id}.jsonl.gz", protocol_rows()
             )
-            raw_count = conn.execute("SELECT count(*) AS n FROM raw_artifacts").fetchone()["n"]
+            raw_count = len(raw_metadata)
             marker = {
                 "batch_id": batch_id, "protocol_history": protocol_archive,
                 "raw_artifact_count": raw_count, "verified": True,
             }
-            archive.put_text(f"migration-markers/{batch_id}.json", json.dumps(marker, sort_keys=True),
-                             "application/json")
-        else:
-            # Recover object keys from the deterministic layout if compaction previously failed.
-            with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE kratos_raw_artifact_metadata SET object_key=%s || artifact_id::text || '/' || content_sha256 || '.txt.gz'",
-                    (archive.key("raw-artifacts/"),)
-                )
-            marker = json.loads(archive.get_text(f"migration-markers/{batch_id}.json"))
-            protocol_archive = marker["protocol_history"]
-            raw_count = marker["raw_artifact_count"]
+            archive.put_text(marker_relative, json.dumps(marker, sort_keys=True), "application/json")
 
-        # The only destructive step occurs after remote archive objects have been verified.
+        # All original content is now remotely archived and HEAD-verified. Compact atomically.
         with conn.transaction():
             with conn.cursor() as cur:
                 cur.execute("TRUNCATE TABLE raw_artifacts, protocol_observations")
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS storage_backend text")
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS object_key text")
                 cur.execute("ALTER TABLE protocol_observations ADD COLUMN IF NOT EXISTS observation_key text")
-                cur.execute("""
+                cur.executemany("""
                     INSERT INTO raw_artifacts
                     (artifact_id, run_id, observed_at, artifact_type, artifact_name,
                      content_sha256, byte_length, content_text, storage_backend, object_key)
-                    SELECT artifact_id, run_id, observed_at, artifact_type, artifact_name,
-                           content_sha256, byte_length, content_text, %s, object_key
-                    FROM kratos_raw_artifact_metadata
-                """, (archive.backend,))
-                cur.execute("""
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                """, raw_metadata)
+                protocol_values = []
+                for row in latest_protocols.values():
+                    protocol_values.append((
+                        row["observation_id"], row["run_id"], row["observed_at"], row["source"],
+                        row["chain_key"], row["protocol"], row["product_id"], row["contract_address"],
+                        row["status"], row["tvl_usd"], row["apy"], row["apr"], row["last_harvest_block"],
+                        row["payload"], row["payload_sha256"], row["observation_key"],
+                    ))
+                cur.executemany("""
                     INSERT INTO protocol_observations
                     (observation_id, run_id, observed_at, source, chain_key, protocol, product_id,
                      contract_address, status, tvl_usd, apy, apr, last_harvest_block, payload,
                      payload_sha256, observation_key)
-                    SELECT observation_id, run_id, observed_at, source, chain_key, protocol, product_id,
-                           contract_address, status, tvl_usd, apy, apr, last_harvest_block, payload,
-                           payload_sha256, observation_key
-                    FROM kratos_latest_protocols
-                """)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                """, protocol_values)
                 cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS protocol_observation_key_uq ON protocol_observations(observation_key)")
                 cur.execute("""
                     CREATE TABLE IF NOT EXISTS research_archive_manifest (
@@ -128,15 +137,18 @@ def run_legacy_archive(store):
                     VALUES (%s,'protocol_observations',%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (batch_id, table_name) DO NOTHING
                 """, (batch_id, protocol_archive["backend"], protocol_archive["bucket"],
-                      protocol_archive["object_key"], protocol_archive.get("sha256", "verified-marker"),
-                      protocol_archive.get("row_count", 0), protocol_archive.get("stored_bytes", 0)))
+                      protocol_archive["object_key"], protocol_archive["sha256"],
+                      protocol_archive["row_count"], protocol_archive["stored_bytes"]))
                 cur.execute("SELECT setval(pg_get_serial_sequence('raw_artifacts','artifact_id'), GREATEST(COALESCE((SELECT max(artifact_id) FROM raw_artifacts),1),1))")
                 cur.execute("SELECT setval(pg_get_serial_sequence('protocol_observations','observation_id'), GREATEST(COALESCE((SELECT max(observation_id) FROM protocol_observations),1),1))")
 
-        return {
-            "ok": True, "already_archived": False, "batch_id": batch_id,
-            "protocol_history": protocol_archive, "raw_artifacts_archived": raw_count,
-            "protocol_current_rows_retained": conn.execute("SELECT count(*) AS n FROM protocol_observations").fetchone()["n"],
-            "raw_artifact_metadata_retained": conn.execute("SELECT count(*) AS n FROM raw_artifacts").fetchone()["n"],
-            "database_size_bytes": store.database_size_bytes(),
-        }
+        protocol_count = len(latest_protocols)
+        artifact_count = len(raw_metadata)
+
+    return {
+        "ok": True, "already_archived": False, "batch_id": batch_id,
+        "protocol_history": protocol_archive, "raw_artifacts_archived": raw_count,
+        "protocol_current_rows_retained": protocol_count,
+        "raw_artifact_metadata_retained": artifact_count,
+        "database_size_bytes": store.database_size_bytes(),
+    }
