@@ -85,6 +85,11 @@ class EvidenceArchive:
                 "sha256": digest.hexdigest(), "row_count": row_count,
                 "stored_bytes": int(head.get("ContentLength", 0))}
 
+    def head(self, relative: str):
+        if not self.enabled or self.client is None:
+            raise RuntimeError("Object storage is not configured")
+        return self.client.head_object(Bucket=self.bucket, Key=self.key(relative))
+
     def get_text(self, relative: str) -> str:
         if not self.enabled or self.client is None:
             raise RuntimeError("Object storage is not configured")
