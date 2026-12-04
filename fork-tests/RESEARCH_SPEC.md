@@ -110,3 +110,12 @@ Campaign reward budgets are scaled using the reward token's decimals and valued 
 
 ### Storage and artifact retention
 Full Beefy and DefiLlama catalog discovery runs on a six-hour baseline with a 900 MB database soft limit. Above that limit, full catalog writes are deferred while smaller market and advanced research tracks continue. Polygon market discovery runs independently every 30 minutes; Base pool discovery runs hourly; 0x, Morpho and reward intelligence retain a 15-minute cadence. Raw artifacts are content-addressed and run associations are preserved in `raw_artifact_refs`, preventing repeated identical snapshots from consuming new storage. This migration does not delete historical artifacts.
+
+
+## Global capital intelligence expansion
+- Discovery-first registry: 22 EVM candidates with configured/public RPC endpoints and chain-ID validation, plus eight separately labelled non-EVM candidates. Candidate registration does not imply measured support.
+- Gas intelligence: chain-specific gas price, base fee, priority fee, block and latency observations; operation-level gas-unit benchmark estimates in native and USD units when price data exists. L2 data-publication costs remain explicitly excluded unless separately measured. Benchmarks are not contract-specific execution quotes.
+- Capital universe: DefiLlama protocol-directory classification across ten sectors and the registered EVM chain set. Sector classification is heuristic; TVL remains discovery context, not executable liquidity or net yield.
+- Allocation ledger: displays only existing economic estimates with measured net values. It does not rank a sector as investable when comparable cost, risk and persistence evidence is missing.
+- Storage constraint: no database or new table is introduced. Raw artifact writes are bounded and content-deduplicated; protocol snapshots with identical source/product/payload are suppressed for 24 hours. Atlas reads raw_artifacts directly rather than depending on the unavailable raw_artifact_refs table.
+- All collectors remain read-only. No signing keys, wallet actions or live transaction submissions are introduced.
