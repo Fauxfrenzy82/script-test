@@ -48,6 +48,13 @@ DDL = [
 )""",
 """CREATE INDEX IF NOT EXISTS raw_artifacts_run_idx ON raw_artifacts(run_id, artifact_type)""",
 """CREATE INDEX IF NOT EXISTS raw_artifacts_content_idx ON raw_artifacts(content_sha256)""",
+"""CREATE TABLE IF NOT EXISTS price_observations (
+ price_observation_id bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES research_runs(run_id),
+ observed_at timestamptz NOT NULL, asset_key text NOT NULL, chain_key text NOT NULL,
+ token_address text, symbol text, source text NOT NULL, price_usd numeric,
+ source_timestamp timestamptz, block_number bigint, confidence double precision,
+ payload jsonb NOT NULL, payload_sha256 text NOT NULL
+)""",
 """CREATE INDEX IF NOT EXISTS price_observations_lookup_idx ON price_observations(asset_key, source, observed_at)""",
 """CREATE TABLE IF NOT EXISTS economic_estimates (
  estimate_id bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES research_runs(run_id),
@@ -146,7 +153,7 @@ class ResearchStore:
         digest=hashlib.sha256(encoded).hexdigest()
         observed=utcnow()
         with self.connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT artifact_id FROM raw_artifacts WHERE content_sha256=%s ORDER BY artifact_id LIMIT 1",(digest,))
+            cur.execute("SELECT artifact_id FROM raw_artifacts WHERE content_sha256=%s AND artifact_type=%s AND artifact_name=%s ORDER BY artifact_id LIMIT 1",(digest,))
             row=cur.fetchone()
             if row: return int(row[0])
             cur.execute("""INSERT INTO raw_artifacts
