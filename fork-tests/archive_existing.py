@@ -1,6 +1,7 @@
 """One-time verified archival of legacy high-volume research tables."""
 from __future__ import annotations
 import os
+import json
 from psycopg.rows import dict_row
 from storage_archive import archive_from_environment
 
@@ -73,7 +74,7 @@ def run_legacy_archive(store):
                 "batch_id": batch_id, "protocol_history": protocol_archive,
                 "raw_artifact_count": raw_count, "verified": True,
             }
-            archive.put_text(f"migration-markers/{batch_id}.json", __import__("json").dumps(marker, sort_keys=True),
+            archive.put_text(f"migration-markers/{batch_id}.json", json.dumps(marker, sort_keys=True),
                              "application/json")
         else:
             # Recover object keys from the deterministic layout if compaction previously failed.
@@ -82,11 +83,9 @@ def run_legacy_archive(store):
                     "UPDATE kratos_raw_artifact_metadata SET object_key=%s || artifact_id::text || '/' || content_sha256 || '.txt.gz'",
                     (archive.key("raw-artifacts/"),)
                 )
-            protocol_archive = {
-                "backend": archive.backend, "bucket": archive.bucket,
-                "object_key": archive.key(f"history/protocol-observations/{batch_id}.jsonl.gz")
-            }
-            raw_count = conn.execute("SELECT count(*) AS n FROM raw_artifacts").fetchone()["n"]
+            marker = json.loads(archive.get_text(f"migration-markers/{batch_id}.json"))
+            protocol_archive = marker["protocol_history"]
+            raw_count = marker["raw_artifact_count"]
 
         # The only destructive step occurs after remote archive objects have been verified.
         with conn.transaction():
