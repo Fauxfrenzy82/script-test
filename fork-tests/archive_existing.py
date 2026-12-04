@@ -52,6 +52,8 @@ def run_legacy_archive(store):
         marker_exists = archive.exists(marker_key)
         def upload_raw_artifact(row):
             relative = f"raw-artifacts/{row['artifact_id']}/{row['content_sha256']}.txt"
+            if archive.exists(relative + ".gz"):
+                return row, archive.key(relative + ".gz")
             stored = archive.put_text(relative, row["content_text"], "text/plain; charset=utf-8")
             return row, stored["object_key"]
 
@@ -88,6 +90,8 @@ def run_legacy_archive(store):
                             (item["content_text"] or "")[:1200], archive.backend, object_key,
                         ))
 
+        print(f"[archive] raw artifact objects verified={len(raw_metadata)}", flush=True)
+
         def protocol_rows():
             with conn.cursor(name="kratos_protocol_history_export", row_factory=dict_row) as cur:
                 cur.execute("SELECT * FROM protocol_observations ORDER BY observation_id")
@@ -108,6 +112,7 @@ def run_legacy_archive(store):
             protocol_archive = marker["protocol_history"]
             raw_count = marker["raw_artifact_count"]
         else:
+            print(f"[archive] raw artifact metadata prepared={len(raw_metadata)}", flush=True)
             protocol_archive = archive.put_jsonl_rows(
                 f"history/protocol-observations/{batch_id}.jsonl.gz", protocol_rows()
             )
@@ -118,6 +123,7 @@ def run_legacy_archive(store):
             }
             archive.put_text(marker_relative, json.dumps(marker, sort_keys=True), "application/json")
 
+        print(f"[archive] protocol history verified rows={protocol_archive.get('row_count', 0)}", flush=True)
         # All original content is now remotely archived and HEAD-verified. Compact atomically.
         with conn.transaction():
             with conn.cursor() as cur:
