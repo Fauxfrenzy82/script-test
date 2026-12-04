@@ -233,8 +233,14 @@ class ResearchStore:
             if archive.enabled:
                 batch_digest=hashlib.sha256(json.dumps(archive_rows,sort_keys=True,separators=(",",":"),default=str).encode()).hexdigest()
                 day=observed.strftime("%Y/%m/%d")
-                archive.put_jsonl_rows(f"history/protocol-batches/{day}/{batch_digest}.jsonl.gz",archive_rows)
+                batch_archive=archive.put_jsonl_rows(f"history/protocol-batches/{day}/{batch_digest}.jsonl.gz",archive_rows)
                 with self.connect() as conn, conn.cursor() as cur:
+                    cur.execute("""INSERT INTO research_archive_manifest
+                      (batch_id,table_name,backend,bucket,object_key,content_sha256,row_count,stored_bytes)
+                      VALUES (%s,'protocol_observation_batch',%s,%s,%s,%s,%s,%s)
+                      ON CONFLICT (batch_id,table_name) DO NOTHING""",
+                      (batch_digest,batch_archive["backend"],batch_archive["bucket"],batch_archive["object_key"],
+                       batch_archive["sha256"],batch_archive["row_count"],batch_archive["stored_bytes"]))
                     for row in prepared:
                         cur.execute("""INSERT INTO protocol_observations
                           (run_id,observed_at,source,chain_key,protocol,product_id,contract_address,status,
