@@ -156,25 +156,27 @@ class ResearchStore:
 
     def artifact(self, run_id: str, artifact_type: str, name: str, content: str) -> int:
         # Preserve complete evidence in object storage; PostgreSQL keeps searchable metadata and a preview.
-        encoded=content.encode("utf-8","replace")
-        max_bytes=max(32768,int(os.getenv("RAW_ARTIFACT_MAX_BYTES","262144")))
-        if len(encoded)>max_bytes:
-            content="[TRUNCATED FOR STORAGE BUDGET; original_bytes="+str(len(encoded))+"]\\n"+encoded[-max_bytes:].decode("utf-8","replace")
-            encoded=content.encode("utf-8","replace")
+        original_content=content
+        encoded=original_content.encode("utf-8","replace")
         digest=hashlib.sha256(encoded).hexdigest()
         observed=utcnow()
         storage_backend=None
         object_key=None
-        preview=content
+        preview=original_content[:1200]
         try:
             from storage_archive import EvidenceArchive
             archive=EvidenceArchive()
             if archive.enabled:
                 safe_name=re.sub(r"[^a-zA-Z0-9._-]+","-",name).strip("-")[:100] or "artifact"
-                stored=archive.put_text(f"artifacts/{artifact_type}/{digest}/{safe_name}",content)
+                stored=archive.put_text(f"artifacts/{artifact_type}/{digest}/{safe_name}",original_content)
                 storage_backend=stored["backend"]
                 object_key=stored["object_key"]
-                preview=content[:1200]
+            else:
+                max_bytes=max(32768,int(os.getenv("RAW_ARTIFACT_MAX_BYTES","262144")))
+                if len(encoded)>max_bytes:
+                    original_content="[TRUNCATED FOR STORAGE BUDGET; original_bytes="+str(len(encoded))+"]\\n"+encoded[-max_bytes:].decode("utf-8","replace")
+                    encoded=original_content.encode("utf-8","replace")
+                preview=original_content[:1200]
         except Exception as exc:
             raise RuntimeError("Evidence archive upload failed; refusing database-only artifact write: "+type(exc).__name__) from exc
         with self.connect() as conn, conn.cursor() as cur:
