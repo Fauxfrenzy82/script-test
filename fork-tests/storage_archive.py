@@ -6,13 +6,29 @@ import io
 import json
 import os
 import threading
+from contextlib import contextmanager
 import boto3
 from botocore.config import Config
 
-# Shared across EvidenceArchive instances in this worker process. The lock is held
-# through each upload so concurrent research threads cannot overbook the budget.
+# The local lock serializes threads; a Neon advisory transaction lock serializes
+# overlapping Render instances/deployments. The DB lock is held through the upload.
 _BUDGET_LOCK = threading.RLock()
 _USAGE_CACHE: dict[tuple[str, str], int] = {}
+
+
+@contextmanager
+def _distributed_budget_lock():
+    with _BUDGET_LOCK:
+        dsn = os.getenv("DATABASE_URL")
+        if not dsn:
+            # Local fallback for isolated tests or offline tooling. Production KRATOS
+            # has DATABASE_URL, so its budget is coordinated across Render instances.
+            yield
+            return
+        import psycopg
+        with psycopg.connect(dsn, connect_timeout=10, application_name="kratos-storage-budget") as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (0x4B5241544F535F42,))
+            yield
 
 
 class StorageBudgetExceeded(RuntimeError):
@@ -106,7 +122,9 @@ class EvidenceArchive:
             raise
 
     def _check_budget_locked(self, key: str, incoming_bytes: int) -> tuple[int, int]:
-        used = self._scan_bucket_bytes_locked()
+        # Refresh while holding the distributed lock so another Render instance's
+        # completed upload is included before this write is admitted.
+        used = self._scan_bucket_bytes_locked(refresh=True)
         previous_size = self._existing_size_locked(key)
         projected = used - previous_size + incoming_bytes
         if projected > self.max_bytes:
@@ -122,7 +140,7 @@ class EvidenceArchive:
             raise RuntimeError("Object storage is not configured")
         digest = hashlib.sha256(payload).hexdigest()
         key = self.key(relative)
-        with _BUDGET_LOCK:
+        with _distributed_budget_lock():
             used, previous_size = self._check_budget_locked(key, len(payload))
             try:
                 self.client.put_object(
@@ -170,7 +188,7 @@ class EvidenceArchive:
             stored_bytes = tmp.tell()
             tmp.seek(0)
             key = self.key(relative)
-            with _BUDGET_LOCK:
+            with _distributed_budget_lock():
                 used, previous_size = self._check_budget_locked(key, stored_bytes)
                 try:
                     self.client.upload_fileobj(tmp, self.bucket, key, ExtraArgs={
