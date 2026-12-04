@@ -32,13 +32,13 @@ class EvidenceArchive:
     def key(self, relative: str) -> str:
         return "/".join(x for x in (self.prefix, relative.lstrip("/")) if x)
 
-    def put_bytes(self, relative: str, payload: bytes, content_type: str, metadata: dict[str, str] | None = None):
+    def put_bytes(self, relative: str, payload: bytes, content_type: str, metadata: dict[str, str] | None = None, content_encoding: str | None = None):
         if not self.enabled or self.client is None:
             raise RuntimeError("Object storage is not configured")
         digest = hashlib.sha256(payload).hexdigest()
         self.client.put_object(
             Bucket=self.bucket, Key=self.key(relative), Body=payload,
-            ContentType=content_type, Metadata={"sha256": digest, **(metadata or {})},
+            ContentType=content_type, ContentEncoding=content_encoding, Metadata={"sha256": digest, **(metadata or {})},
         )
         head = self.client.head_object(Bucket=self.bucket, Key=self.key(relative))
         if int(head.get("ContentLength", -1)) != len(payload) or head.get("Metadata", {}).get("sha256") != digest:
@@ -53,7 +53,7 @@ class EvidenceArchive:
             gz.write(raw)
         result = self.put_bytes(relative + ".gz", compressed.getvalue(), content_type,
                                 {"content_sha256": hashlib.sha256(raw).hexdigest(),
-                                 "content_bytes": str(len(raw)), "compression": "gzip"})
+                                 "content_bytes": str(len(raw)), "compression": "gzip"}, content_encoding="gzip")
         result["content_sha256"] = hashlib.sha256(raw).hexdigest()
         result["content_bytes"] = len(raw)
         return result
