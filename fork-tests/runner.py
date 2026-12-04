@@ -11,6 +11,7 @@ from opportunity_engine import collect_opportunities
 from advanced_research import collect_advanced_research
 from gas_intelligence import collect_gas_intelligence
 from capital_intelligence import collect_capital_universe, collect_capital_allocation
+from storage_archive import EvidenceArchive
 from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config, discover_beefy_fork_target
 
 ROOT=Path(__file__).resolve().parent
@@ -51,8 +52,11 @@ def _storage_guard():
     limit_mb=max(128,int(os.getenv("DB_STORAGE_SOFT_LIMIT_MB","900")))
     size=STORE.database_size_bytes()
     limit=limit_mb*1024*1024
+    archive_status=EvidenceArchive().usage_status()
+    archive_allowed=(not archive_status.get("enabled") or archive_status.get("writes_allowed",False))
     return {"database_bytes":size,"database_mb":round(size/1024/1024,2),
-            "soft_limit_mb":limit_mb,"catalog_writes_allowed":size<limit}
+            "soft_limit_mb":limit_mb,"archive_storage":archive_status,
+            "catalog_writes_allowed":size<limit and archive_allowed}
 
 def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_price=None, network=None):
     network = network or STATE.get("active_chain", "polygon")
@@ -335,7 +339,10 @@ def _discovery_layer(run_id, network=None):
     storage_guard=_storage_guard()
     markets=collect_market_discovery(STORE,run_id,network)
     if not storage_guard["catalog_writes_allowed"]:
-        reason="database storage soft limit reached; full catalog snapshots deferred"
+        reason=("archive storage hard limit reached; new full catalog snapshots deferred"
+                if storage_guard.get("archive_storage", {}).get("enabled")
+                and not storage_guard["archive_storage"].get("writes_allowed", False)
+                else "database storage soft limit reached; full catalog snapshots deferred")
         return {"ok":markets.get("ok",False),"active_chain":network,
             "beefy":{"ok":True,"skipped":True,"reason":reason},
             "defillama":{"ok":True,"skipped":True,"reason":reason},
