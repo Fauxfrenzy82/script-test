@@ -29,9 +29,11 @@ def collect_capital_universe(store,run_id):
     except (ValueError,TypeError):tvl=None
     buckets[sector].append((tvl if tvl is not None else -1,p))
    for sector,items in buckets.items():
-    for tvl,p in sorted(items,key=lambda z:z[0],reverse=True)[:4]:
-     rows.append({"source":"capital-domain","chain_key":chain,"protocol":p.get("name"),"product_id":str(p.get("slug") or p.get("name","unknown")).lower()+"@"+chain,"status":"discovered","tvl_usd":None if tvl<0 else tvl,"payload":{"sector":sector,"source_category":p.get("category"),"protocol_name":p.get("name"),"slug":p.get("slug"),"source_chain":alias,"tvl_usd":None if tvl<0 else tvl,"url":p.get("url"),"interpretation":"Protocol-universe discovery only; TVL is not executable liquidity or net return."}})
-     counts[sector]=counts.get(sector,0)+min(4,len(items))
+    selected=sorted(items,key=lambda z:z[0],reverse=True)[:5]
+    if not selected:continue
+    top=[{"name":p.get("name"),"slug":p.get("slug"),"category":p.get("category"),"tvl_usd":None if tvl<0 else tvl,"url":p.get("url")} for tvl,p in selected]
+    rows.append({"source":"capital-domain","chain_key":chain,"protocol":"Sector discovery","product_id":sector+"@"+chain,"status":"discovered","tvl_usd":None,"payload":{"sector":sector,"source_chain":alias,"top_protocols":top,"protocol_count":len(items),"source":"DefiLlama","interpretation":"Sector universe discovery; listed TVL is not executable liquidity or net return."}})
+    counts[sector]=counts.get(sector,0)+len(top)
   if rows:store.protocol_observations(run_id,rows)
   result.update({"ok":True,"observed":len(rows),"sectors":counts,"chains":{c:sum(r["chain_key"]==c for r in rows) for c in EVM_CHAINS},"directory_protocols":len(ps)})
  except Exception as e:result.update({"error_class":type(e).__name__,"error":str(e)[:400]})

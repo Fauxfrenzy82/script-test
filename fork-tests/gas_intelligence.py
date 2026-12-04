@@ -29,8 +29,7 @@ def collect_gas_intelligence(store,run_id):
    else:out["price_status"]="native price unavailable"
   except Exception as e:out.update({"status":"unavailable","error_class":type(e).__name__,"error":str(e)[:250],"rpc_latency_ms":round((time.perf_counter()-start)*1000,2)})
   summary["chains"][chain]=out
-  for op,cost in out["benchmarks"].items():
-   rows.append({"source":"gas-intelligence","chain_key":chain,"protocol":"Gas benchmark","product_id":op,"status":out["status"],"payload":{"chain_id":cfg["id"],"native_symbol":cfg["native"],"endpoint_host":out["endpoint_host"],"gas_price_wei":out.get("gas_price_wei"),"base_fee_wei":out.get("base_fee_wei"),"native_price_usd":out.get("native_price_usd"),**cost}})
+  rows.append({"source":"gas-intelligence","chain_key":chain,"protocol":"Gas benchmark","product_id":"operation-benchmarks","status":out["status"],"payload":{"chain_id":cfg["id"],"native_symbol":cfg["native"],"endpoint_host":out["endpoint_host"],"status":out["status"],"gas_price_wei":out.get("gas_price_wei"),"base_fee_wei":out.get("base_fee_wei"),"priority_fee_wei":out.get("priority_fee_wei"),"native_price_usd":out.get("native_price_usd"),"block_number":out.get("block_number"),"rpc_latency_ms":out.get("rpc_latency_ms"),"benchmarks":out["benchmarks"],"error_class":out.get("error_class"),"error":out.get("error")}})
  if rows:store.protocol_observations(run_id,rows)
  summary["coverage"]={"evm_candidates":len(EVM_CHAINS),"evm_measured":sum(x["status"]=="measured" for x in summary["chains"].values()),"non_evm_candidates":len(NON_EVM_NETWORKS),"non_evm_measured":0}
  summary["ok"]=summary["coverage"]["evm_measured"]>0
