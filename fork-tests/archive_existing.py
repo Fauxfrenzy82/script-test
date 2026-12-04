@@ -53,6 +53,9 @@ def run_legacy_archive(store):
         def upload_raw_artifact(row):
             relative = f"raw-artifacts/{row['artifact_id']}/{row['content_sha256']}.txt"
             if archive.exists(relative + ".gz"):
+                head = archive.head(relative + ".gz")
+                if head.get("Metadata", {}).get("content_sha256") != row["content_sha256"]:
+                    raise IOError("Existing raw artifact archive checksum metadata does not match source row")
                 return row, archive.key(relative + ".gz")
             stored = archive.put_text(relative, row["content_text"], "text/plain; charset=utf-8")
             return row, stored["object_key"]
