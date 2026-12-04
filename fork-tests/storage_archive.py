@@ -1,49 +1,145 @@
-"""S3-compatible immutable evidence archive for Neon Object Storage and Cloudflare R2."""
+"""S3-compatible immutable evidence archive with a hard storage budget."""
 from __future__ import annotations
 import gzip
 import hashlib
 import io
 import json
 import os
-from datetime import datetime, timezone
-from typing import Any
+import threading
 import boto3
 from botocore.config import Config
+
+# Shared across EvidenceArchive instances in this worker process. The lock is held
+# through each upload so concurrent research threads cannot overbook the budget.
+_BUDGET_LOCK = threading.RLock()
+_USAGE_CACHE: dict[tuple[str, str], int] = {}
+
+
+class StorageBudgetExceeded(RuntimeError):
+    """Raised before an upload would cross the configured hard storage ceiling."""
 
 
 class EvidenceArchive:
     def __init__(self):
-        endpoint = os.getenv("OBJECT_STORAGE_ENDPOINT")
-        access = os.getenv("OBJECT_STORAGE_ACCESS_KEY_ID")
-        secret = os.getenv("OBJECT_STORAGE_SECRET_ACCESS_KEY")
-        self.bucket = os.getenv("OBJECT_STORAGE_BUCKET")
-        self.prefix = os.getenv("OBJECT_STORAGE_PREFIX", "kratos").strip("/")
-        self.backend = os.getenv("OBJECT_STORAGE_BACKEND", "s3-compatible")
+        configured_backend = os.getenv("OBJECT_STORAGE_BACKEND", "neon-object-storage").lower()
+        self.backend = configured_backend
+        if configured_backend in ("r2", "cloudflare-r2"):
+            account_id = os.getenv("R2_ACCOUNT_ID", "").strip()
+            endpoint = os.getenv("R2_ENDPOINT") or (
+                f"https://{account_id}.r2.cloudflarestorage.com" if account_id else None
+            )
+            access = os.getenv("R2_ACCESS_KEY_ID")
+            secret = os.getenv("R2_SECRET_ACCESS_KEY")
+            self.bucket = os.getenv("R2_BUCKET")
+            self.prefix = os.getenv("R2_PREFIX", "kratos").strip("/")
+            region = os.getenv("R2_REGION", "auto")
+            self.backend = "cloudflare-r2"
+        else:
+            endpoint = os.getenv("OBJECT_STORAGE_ENDPOINT")
+            access = os.getenv("OBJECT_STORAGE_ACCESS_KEY_ID")
+            secret = os.getenv("OBJECT_STORAGE_SECRET_ACCESS_KEY")
+            self.bucket = os.getenv("OBJECT_STORAGE_BUCKET")
+            self.prefix = os.getenv("OBJECT_STORAGE_PREFIX", "kratos").strip("/")
+            region = os.getenv("OBJECT_STORAGE_REGION", "auto")
+        self.endpoint = endpoint or ""
         self.enabled = bool(endpoint and access and secret and self.bucket)
+        self.max_bytes = max(1, int(os.getenv("OBJECT_STORAGE_MAX_BYTES", "9000000000")))
+        self.warn_bytes = min(self.max_bytes, max(1, int(os.getenv("OBJECT_STORAGE_WARN_BYTES", "8000000000"))))
         self.client = None
         if self.enabled:
             self.client = boto3.client(
                 "s3", endpoint_url=endpoint,
                 aws_access_key_id=access, aws_secret_access_key=secret,
-                region_name=os.getenv("OBJECT_STORAGE_REGION", "auto"),
+                region_name=region,
                 config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
             )
+        self._cache_key = (self.endpoint, str(self.bucket or ""))
 
     def key(self, relative: str) -> str:
         return "/".join(x for x in (self.prefix, relative.lstrip("/")) if x)
 
-    def put_bytes(self, relative: str, payload: bytes, content_type: str, metadata: dict[str, str] | None = None, content_encoding: str | None = None):
+    def _scan_bucket_bytes_locked(self, refresh: bool = False) -> int:
+        if self._cache_key in _USAGE_CACHE and not refresh:
+            return _USAGE_CACHE[self._cache_key]
+        if not self.enabled or self.client is None:
+            return 0
+        total = 0
+        token = None
+        while True:
+            args = {"Bucket": self.bucket, "MaxKeys": 1000}
+            if token:
+                args["ContinuationToken"] = token
+            page = self.client.list_objects_v2(**args)
+            total += sum(int(item.get("Size", 0)) for item in page.get("Contents", []))
+            if not page.get("IsTruncated"):
+                break
+            token = page.get("NextContinuationToken")
+            if not token:
+                raise IOError("Object storage listing was truncated without a continuation token")
+        _USAGE_CACHE[self._cache_key] = total
+        return total
+
+    def usage_status(self, refresh: bool = False) -> dict:
+        if not self.enabled:
+            return {"enabled": False, "backend": self.backend, "reason": "storage_not_configured"}
+        with _BUDGET_LOCK:
+            used = self._scan_bucket_bytes_locked(refresh=refresh)
+            return {
+                "enabled": True, "backend": self.backend, "bucket": self.bucket,
+                "used_bytes": used, "used_gb": round(used / 1_000_000_000, 3),
+                "max_bytes": self.max_bytes, "max_gb": round(self.max_bytes / 1_000_000_000, 3),
+                "warning_bytes": self.warn_bytes,
+                "remaining_bytes": max(0, self.max_bytes - used),
+                "writes_allowed": used < self.max_bytes,
+                "warning": used >= self.warn_bytes,
+            }
+
+    def _existing_size_locked(self, key: str) -> int:
+        try:
+            head = self.client.head_object(Bucket=self.bucket, Key=key)
+            return int(head.get("ContentLength", 0))
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            status = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in ("404", "NoSuchKey", "NotFound") or status == 404:
+                return 0
+            raise
+
+    def _check_budget_locked(self, key: str, incoming_bytes: int) -> tuple[int, int]:
+        used = self._scan_bucket_bytes_locked()
+        previous_size = self._existing_size_locked(key)
+        projected = used - previous_size + incoming_bytes
+        if projected > self.max_bytes:
+            raise StorageBudgetExceeded(
+                f"Archive write blocked: projected bucket usage {projected} bytes "
+                f"would exceed hard limit {self.max_bytes} bytes"
+            )
+        return used, previous_size
+
+    def put_bytes(self, relative: str, payload: bytes, content_type: str,
+                  metadata: dict[str, str] | None = None, content_encoding: str | None = None):
         if not self.enabled or self.client is None:
             raise RuntimeError("Object storage is not configured")
         digest = hashlib.sha256(payload).hexdigest()
-        self.client.put_object(
-            Bucket=self.bucket, Key=self.key(relative), Body=payload,
-            ContentType=content_type, ContentEncoding=content_encoding, Metadata={"sha256": digest, **(metadata or {})},
-        )
-        head = self.client.head_object(Bucket=self.bucket, Key=self.key(relative))
-        if int(head.get("ContentLength", -1)) != len(payload) or head.get("Metadata", {}).get("sha256") != digest:
-            raise IOError("Object archive verification failed")
-        return {"backend": self.backend, "bucket": self.bucket, "object_key": self.key(relative),
+        key = self.key(relative)
+        with _BUDGET_LOCK:
+            used, previous_size = self._check_budget_locked(key, len(payload))
+            try:
+                self.client.put_object(
+                    Bucket=self.bucket, Key=key, Body=payload,
+                    ContentType=content_type, ContentEncoding=content_encoding,
+                    Metadata={"sha256": digest, **(metadata or {})},
+                )
+                head = self.client.head_object(Bucket=self.bucket, Key=key)
+                if int(head.get("ContentLength", -1)) != len(payload) or head.get("Metadata", {}).get("sha256") != digest:
+                    raise IOError("Object archive verification failed")
+                _USAGE_CACHE[self._cache_key] = used - previous_size + len(payload)
+            except Exception:
+                # A failed response can occur after the provider accepted the write.
+                # Force a fresh listing before any subsequent upload.
+                _USAGE_CACHE.pop(self._cache_key, None)
+                raise
+        return {"backend": self.backend, "bucket": self.bucket, "object_key": key,
                 "sha256": digest, "stored_bytes": len(payload)}
 
     def put_text(self, relative: str, content: str, content_type: str = "text/plain; charset=utf-8"):
@@ -71,19 +167,28 @@ class EvidenceArchive:
                     digest.update(line)
                     gz.write(line)
                     row_count += 1
+            stored_bytes = tmp.tell()
             tmp.seek(0)
             key = self.key(relative)
-            self.client.upload_fileobj(tmp, self.bucket, key, ExtraArgs={
-                "ContentType": "application/x-ndjson", "ContentEncoding": "gzip",
-                "Metadata": {"sha256": digest.hexdigest(), "row_count": str(row_count), "compression": "gzip"},
-            })
-        head = self.client.head_object(Bucket=self.bucket, Key=key)
-        meta = head.get("Metadata", {})
-        if meta.get("sha256") != digest.hexdigest() or int(meta.get("row_count", -1)) != row_count:
-            raise IOError("JSONL archive verification failed")
+            with _BUDGET_LOCK:
+                used, previous_size = self._check_budget_locked(key, stored_bytes)
+                try:
+                    self.client.upload_fileobj(tmp, self.bucket, key, ExtraArgs={
+                        "ContentType": "application/x-ndjson", "ContentEncoding": "gzip",
+                        "Metadata": {"sha256": digest.hexdigest(), "row_count": str(row_count), "compression": "gzip"},
+                    })
+                    head = self.client.head_object(Bucket=self.bucket, Key=key)
+                    meta = head.get("Metadata", {})
+                    if (meta.get("sha256") != digest.hexdigest()
+                            or int(meta.get("row_count", -1)) != row_count
+                            or int(head.get("ContentLength", -1)) != stored_bytes):
+                        raise IOError("JSONL archive verification failed")
+                    _USAGE_CACHE[self._cache_key] = used - previous_size + stored_bytes
+                except Exception:
+                    _USAGE_CACHE.pop(self._cache_key, None)
+                    raise
         return {"backend": self.backend, "bucket": self.bucket, "object_key": key,
-                "sha256": digest.hexdigest(), "row_count": row_count,
-                "stored_bytes": int(head.get("ContentLength", 0))}
+                "sha256": digest.hexdigest(), "row_count": row_count, "stored_bytes": stored_bytes}
 
     def head(self, relative: str):
         if not self.enabled or self.client is None:
@@ -105,7 +210,8 @@ class EvidenceArchive:
             return True
         except Exception as exc:
             code = getattr(exc, "response", {}).get("Error", {}).get("Code")
-            if code in ("404", "NoSuchKey", "NotFound"):
+            status = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in ("404", "NoSuchKey", "NotFound") or status == 404:
                 return False
             raise
 
@@ -113,5 +219,8 @@ class EvidenceArchive:
 def archive_from_environment() -> EvidenceArchive:
     archive = EvidenceArchive()
     if not archive.enabled:
-        raise RuntimeError("Object storage is not configured: set OBJECT_STORAGE_ENDPOINT, ACCESS_KEY_ID, SECRET_ACCESS_KEY and BUCKET")
+        raise RuntimeError(
+            "Object storage is not configured: set the active backend's endpoint, "
+            "access key, secret key and bucket"
+        )
     return archive
