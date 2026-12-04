@@ -49,7 +49,7 @@ class EvidenceArchive:
     def put_text(self, relative: str, content: str, content_type: str = "text/plain; charset=utf-8"):
         raw = content.encode("utf-8", "replace")
         compressed = io.BytesIO()
-        with gzip.GzipFile(fileobj=compressed, mode="wb", mtime=0) as gz:
+        with gzip.GzipFile(fileobj=compressed, mode="wb", mtime=0, compresslevel=1) as gz:
             gz.write(raw)
         result = self.put_bytes(relative + ".gz", compressed.getvalue(), content_type,
                                 {"content_sha256": hashlib.sha256(raw).hexdigest(),
@@ -65,7 +65,7 @@ class EvidenceArchive:
         digest = hashlib.sha256()
         row_count = 0
         with tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024, mode="w+b") as tmp:
-            with gzip.GzipFile(fileobj=tmp, mode="wb", mtime=0) as gz:
+            with gzip.GzipFile(fileobj=tmp, mode="wb", mtime=0, compresslevel=1) as gz:
                 for row in rows:
                     line = (serializer(row, sort_keys=True, separators=(",", ":"), default=str) + "\n").encode()
                     digest.update(line)
