@@ -111,7 +111,7 @@ class ResearchStore:
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS storage_backend text")
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS object_key text")
                 cur.execute("ALTER TABLE protocol_observations ADD COLUMN IF NOT EXISTS observation_key text")
-                cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS protocol_observation_key_uq ON protocol_observations(observation_key) WHERE observation_key IS NOT NULL")
+                cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS protocol_observation_key_uq ON protocol_observations(observation_key)")
                 # Render deployments can terminate an in-flight worker. Preserve that run as interrupted
                 # instead of leaving a permanent 'running' row that corrupts later run accounting.
                 cur.execute("""UPDATE research_runs
