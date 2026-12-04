@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from storage_archive import archive_from_environment
@@ -49,20 +50,43 @@ def run_legacy_archive(store):
 
         # Archive each raw artifact to an addressable object. Deterministic keys make retries safe.
         marker_exists = archive.exists(marker_key)
+        def upload_raw_artifact(row):
+            relative = f"raw-artifacts/{row['artifact_id']}/{row['content_sha256']}.txt"
+            stored = archive.put_text(relative, row["content_text"], "text/plain; charset=utf-8")
+            return row, stored["object_key"]
+
         with conn.cursor(name="kratos_raw_artifacts_export", row_factory=dict_row) as cur:
             cur.execute("SELECT artifact_id, run_id, observed_at, artifact_type, artifact_name, "
                         "content_sha256, byte_length, content_text FROM raw_artifacts ORDER BY artifact_id")
-            for row in _batched(cur, 50):
-                relative = f"raw-artifacts/{row['artifact_id']}/{row['content_sha256']}.txt"
-                object_key = archive.key(relative + ".gz")
-                if not marker_exists:
-                    stored = archive.put_text(relative, row["content_text"], "text/plain; charset=utf-8")
-                    object_key = stored["object_key"]
-                raw_metadata.append((
-                    row["artifact_id"], row["run_id"], row["observed_at"], row["artifact_type"],
-                    row["artifact_name"], row["content_sha256"], row["byte_length"],
-                    (row["content_text"] or "")[:1200], archive.backend, object_key,
-                ))
+            if marker_exists:
+                for row in _batched(cur, 100):
+                    object_key = archive.key(f"raw-artifacts/{row['artifact_id']}/{row['content_sha256']}.txt.gz")
+                    raw_metadata.append((
+                        row["artifact_id"], row["run_id"], row["observed_at"], row["artifact_type"],
+                        row["artifact_name"], row["content_sha256"], row["byte_length"],
+                        (row["content_text"] or "")[:1200], archive.backend, object_key,
+                    ))
+            else:
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    pending = []
+                    for row_batch in _batched(cur, 32):
+                        pending.extend(pool.submit(upload_raw_artifact, item) for item in row_batch)
+                        if len(pending) >= 32:
+                            for future in as_completed(pending):
+                                item, object_key = future.result()
+                                raw_metadata.append((
+                                    item["artifact_id"], item["run_id"], item["observed_at"], item["artifact_type"],
+                                    item["artifact_name"], item["content_sha256"], item["byte_length"],
+                                    (item["content_text"] or "")[:1200], archive.backend, object_key,
+                                ))
+                            pending = []
+                    for future in as_completed(pending):
+                        item, object_key = future.result()
+                        raw_metadata.append((
+                            item["artifact_id"], item["run_id"], item["observed_at"], item["artifact_type"],
+                            item["artifact_name"], item["content_sha256"], item["byte_length"],
+                            (item["content_text"] or "")[:1200], archive.backend, object_key,
+                        ))
 
         def protocol_rows():
             with conn.cursor(name="kratos_protocol_history_export", row_factory=dict_row) as cur:
