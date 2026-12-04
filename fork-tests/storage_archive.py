@@ -85,6 +85,13 @@ class EvidenceArchive:
                 "sha256": digest.hexdigest(), "row_count": row_count,
                 "stored_bytes": int(head.get("ContentLength", 0))}
 
+    def get_text(self, relative: str) -> str:
+        if not self.enabled or self.client is None:
+            raise RuntimeError("Object storage is not configured")
+        response = self.client.get_object(Bucket=self.bucket, Key=self.key(relative))
+        payload = response["Body"].read()
+        return gzip.decompress(payload).decode("utf-8", "replace")
+
     def exists(self, relative: str):
         if not self.enabled or self.client is None:
             return False
