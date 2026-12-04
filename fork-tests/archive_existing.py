@@ -31,7 +31,7 @@ def run_legacy_archive(store):
     archive = archive_from_environment()
     batch_id = os.getenv("KRATOS_ARCHIVE_BATCH_ID", "initial-2026-12")
     marker_relative = f"migration-markers/{batch_id}.json"
-    marker_key = archive.key(marker_relative + ".gz")
+    marker_key = marker_relative + ".gz"
 
     with store.connect() as check:
         compacted = check.execute(
@@ -39,7 +39,7 @@ def run_legacy_archive(store):
             "AND table_name='raw_artifacts' AND column_name='storage_backend'"
         ).fetchone()
         if compacted and archive.exists(marker_key):
-            return {"ok": True, "already_archived": True, "marker": marker_key}
+            return {"ok": True, "already_archived": True, "marker": archive.key(marker_key)}
 
     raw_metadata = []
     latest_protocols = {}
