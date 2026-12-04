@@ -76,6 +76,29 @@ class EvidenceArchiveTests(unittest.TestCase):
                 archive.put_bytes("new.bin", b"123", "application/octet-stream")
             client.put_object.assert_not_called()
 
+    def test_jsonl_archive_obeys_hard_limit_before_upload(self):
+        env = {
+            "OBJECT_STORAGE_BACKEND": "neon-object-storage",
+            "OBJECT_STORAGE_ENDPOINT": "https://objects.example",
+            "OBJECT_STORAGE_ACCESS_KEY_ID": "access",
+            "OBJECT_STORAGE_SECRET_ACCESS_KEY": "secret",
+            "OBJECT_STORAGE_BUCKET": "kratos",
+            "OBJECT_STORAGE_MAX_BYTES": "10",
+        }
+        with patch.dict(os.environ, env, clear=True), patch("storage_archive.boto3.client") as factory:
+            client = MagicMock()
+            client.list_objects_v2.return_value = {
+                "Contents": [{"Key": "existing", "Size": 8}], "IsTruncated": False
+            }
+            client.head_object.side_effect = ClientError(
+                {"Error": {"Code": "404"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject"
+            )
+            factory.return_value = client
+            archive = EvidenceArchive()
+            with self.assertRaises(StorageBudgetExceeded):
+                archive.put_jsonl_rows("history/test.jsonl.gz", [{"id": 1}])
+            client.upload_fileobj.assert_not_called()
+
     def test_overwrite_accounts_for_previous_object_size(self):
         env = {
             "OBJECT_STORAGE_BACKEND": "neon-object-storage",
