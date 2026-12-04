@@ -11,6 +11,24 @@ services:
         value: "polygon"
       - key: DATABASE_URL
         sync: false
+      - key: OBJECT_STORAGE_BACKEND
+        value: "neon-object-storage"
+      - key: OBJECT_STORAGE_ENDPOINT
+        sync: false
+      - key: OBJECT_STORAGE_REGION
+        value: "us-east-1"
+      - key: OBJECT_STORAGE_ACCESS_KEY_ID
+        sync: false
+      - key: OBJECT_STORAGE_SECRET_ACCESS_KEY
+        sync: false
+      - key: OBJECT_STORAGE_BUCKET
+        value: "kratos-research-archive"
+      - key: OBJECT_STORAGE_PREFIX
+        value: "kratos"
+      - key: KRATOS_ARCHIVE_LEGACY
+        value: "0"
+      - key: KRATOS_ARCHIVE_BATCH_ID
+        value: "initial-2026-12"
       - key: MAINNET_RPC_URL
         sync: false
       - key: BEEFY_RPC_URL

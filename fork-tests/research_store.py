@@ -30,7 +30,7 @@ DDL = [
  observed_at timestamptz NOT NULL, source text NOT NULL, chain_key text, protocol text,
  product_id text, contract_address text, status text, tvl_usd numeric,
  apy numeric, apr numeric, last_harvest_block bigint, payload jsonb NOT NULL,
- payload_sha256 text NOT NULL
+ payload_sha256 text NOT NULL, observation_key text
 )""",
 """CREATE INDEX IF NOT EXISTS protocol_observations_lookup_idx ON protocol_observations(source, chain_key, product_id, observed_at)""",
 """CREATE TABLE IF NOT EXISTS simulation_results (
@@ -44,7 +44,8 @@ DDL = [
 """CREATE TABLE IF NOT EXISTS raw_artifacts (
  artifact_id bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES research_runs(run_id),
  observed_at timestamptz NOT NULL, artifact_type text NOT NULL, artifact_name text NOT NULL,
- content_sha256 text NOT NULL, byte_length bigint NOT NULL, content_text text NOT NULL
+ content_sha256 text NOT NULL, byte_length bigint NOT NULL, content_text text NOT NULL,
+ storage_backend text, object_key text
 )""",
 """CREATE INDEX IF NOT EXISTS raw_artifacts_run_idx ON raw_artifacts(run_id, artifact_type)""",
 """CREATE INDEX IF NOT EXISTS raw_artifacts_content_idx ON raw_artifacts(content_sha256)""",
@@ -65,6 +66,12 @@ DDL = [
  evidence_grade text NOT NULL, assumptions jsonb NOT NULL, source_observation_ids bigint[] NOT NULL DEFAULT '{}'
 )""",
 """CREATE INDEX IF NOT EXISTS economic_estimates_key_idx ON economic_estimates(opportunity_key, observed_at)""",
+"""CREATE TABLE IF NOT EXISTS research_archive_manifest (
+ archive_id bigserial PRIMARY KEY, batch_id text NOT NULL, table_name text NOT NULL,
+ backend text NOT NULL, bucket text NOT NULL, object_key text NOT NULL,
+ content_sha256 text NOT NULL, row_count bigint NOT NULL, stored_bytes bigint NOT NULL,
+ verified_at timestamptz NOT NULL DEFAULT now(), UNIQUE(batch_id, table_name)
+)""",
 """CREATE TABLE IF NOT EXISTS system_settings (
  key text PRIMARY KEY, value text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
 )"""
@@ -101,6 +108,10 @@ class ResearchStore:
                 )
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (2, %s) ON CONFLICT (version) DO NOTHING", ("historical price evidence and USD economics",))
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (3, %s) ON CONFLICT (version) DO NOTHING", ("persistent active network selection",))
+                cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS storage_backend text")
+                cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS object_key text")
+                cur.execute("ALTER TABLE protocol_observations ADD COLUMN IF NOT EXISTS observation_key text")
+                cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS protocol_observation_key_uq ON protocol_observations(observation_key)")
                 # Render deployments can terminate an in-flight worker. Preserve that run as interrupted
                 # instead of leaving a permanent 'running' row that corrupts later run accounting.
                 cur.execute("""UPDATE research_runs
@@ -144,22 +155,38 @@ class ResearchStore:
             return int(row[0]) if row else 0
 
     def artifact(self, run_id: str, artifact_type: str, name: str, content: str) -> int:
-        # Bound raw text growth and deduplicate identical evidence without requiring a new table.
-        encoded=content.encode("utf-8","replace")
-        max_bytes=max(32768,int(os.getenv("RAW_ARTIFACT_MAX_BYTES","262144")))
-        if len(encoded)>max_bytes:
-            content="[TRUNCATED FOR STORAGE BUDGET; original_bytes="+str(len(encoded))+"]\\n"+encoded[-max_bytes:].decode("utf-8","replace")
-            encoded=content.encode("utf-8","replace")
+        # Preserve complete evidence in object storage; PostgreSQL keeps searchable metadata and a preview.
+        original_content=content
+        encoded=original_content.encode("utf-8","replace")
         digest=hashlib.sha256(encoded).hexdigest()
         observed=utcnow()
+        storage_backend=None
+        object_key=None
+        preview=original_content[:1200]
+        try:
+            from storage_archive import EvidenceArchive
+            archive=EvidenceArchive()
+            if archive.enabled:
+                safe_name=re.sub(r"[^a-zA-Z0-9._-]+","-",name).strip("-")[:100] or "artifact"
+                stored=archive.put_text(f"artifacts/{artifact_type}/{digest}/{safe_name}",original_content)
+                storage_backend=stored["backend"]
+                object_key=stored["object_key"]
+            else:
+                max_bytes=max(32768,int(os.getenv("RAW_ARTIFACT_MAX_BYTES","262144")))
+                if len(encoded)>max_bytes:
+                    original_content="[TRUNCATED FOR STORAGE BUDGET; original_bytes="+str(len(encoded))+"]\\n"+encoded[-max_bytes:].decode("utf-8","replace")
+                    encoded=original_content.encode("utf-8","replace")
+                preview=original_content[:1200]
+        except Exception as exc:
+            raise RuntimeError("Evidence archive upload failed; refusing database-only artifact write: "+type(exc).__name__) from exc
         with self.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT artifact_id FROM raw_artifacts WHERE content_sha256=%s AND artifact_type=%s AND artifact_name=%s ORDER BY artifact_id LIMIT 1",(digest,artifact_type,name))
             row=cur.fetchone()
             if row: return int(row[0])
             cur.execute("""INSERT INTO raw_artifacts
-                (run_id, observed_at, artifact_type, artifact_name, content_sha256, byte_length, content_text)
-                VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING artifact_id""",
-                (run_id,observed,artifact_type,name,digest,len(encoded),content))
+                (run_id, observed_at, artifact_type, artifact_name, content_sha256, byte_length, content_text, storage_backend, object_key)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING artifact_id""",
+                (run_id,observed,artifact_type,name,digest,len(encoded),preview,storage_backend,object_key))
             artifact_id=cur.fetchone()[0]
             conn.commit()
             return artifact_id
@@ -180,13 +207,57 @@ class ResearchStore:
 
     def protocol_observations(self, run_id: str, rows: list[dict]):
         prepared=[]
+        observed=utcnow()
+        archive_rows=[]
         for row in rows:
             payload=_json_safe(row.get("payload", {}))
             digest=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(",",":")).encode()).hexdigest()
-            prepared.append((run_id,utcnow(),row.get("source"),row.get("chain_key"),row.get("protocol"),
-              row.get("product_id"),row.get("contract_address"),row.get("status"),row.get("tvl_usd"),
-              row.get("apy"),row.get("apr"),row.get("last_harvest_block"),Jsonb(payload),digest))
+            source=row.get("source") or ""
+            chain=row.get("chain_key") or ""
+            product=row.get("product_id") or ""
+            observation_key=hashlib.md5((source+"|"+chain+"|"+product).encode()).hexdigest()
+            record={"run_id":run_id,"observed_at":observed.isoformat(),"source":source,
+                "chain_key":row.get("chain_key"),"protocol":row.get("protocol"),
+                "product_id":row.get("product_id"),"contract_address":row.get("contract_address"),
+                "status":row.get("status"),"tvl_usd":row.get("tvl_usd"),"apy":row.get("apy"),
+                "apr":row.get("apr"),"last_harvest_block":row.get("last_harvest_block"),
+                "payload":payload,"payload_sha256":digest,"observation_key":observation_key}
+            archive_rows.append(record)
+            prepared.append((run_id,observed,source,row.get("chain_key"),row.get("protocol"),
+                row.get("product_id"),row.get("contract_address"),row.get("status"),row.get("tvl_usd"),
+                row.get("apy"),row.get("apr"),row.get("last_harvest_block"),Jsonb(payload),digest,observation_key))
         if not prepared:return 0
+        try:
+            from storage_archive import EvidenceArchive
+            archive=EvidenceArchive()
+            if archive.enabled:
+                batch_digest=hashlib.sha256(json.dumps(archive_rows,sort_keys=True,separators=(",",":"),default=str).encode()).hexdigest()
+                day=observed.strftime("%Y/%m/%d")
+                batch_archive=archive.put_jsonl_rows(f"history/protocol-batches/{day}/{batch_digest}.jsonl.gz",archive_rows)
+                with self.connect() as conn, conn.cursor() as cur:
+                    cur.execute("""INSERT INTO research_archive_manifest
+                      (batch_id,table_name,backend,bucket,object_key,content_sha256,row_count,stored_bytes)
+                      VALUES (%s,'protocol_observation_batch',%s,%s,%s,%s,%s,%s)
+                      ON CONFLICT (batch_id,table_name) DO NOTHING""",
+                      (batch_digest,batch_archive["backend"],batch_archive["bucket"],batch_archive["object_key"],
+                       batch_archive["sha256"],batch_archive["row_count"],batch_archive["stored_bytes"]))
+                    for row in prepared:
+                        cur.execute("""INSERT INTO protocol_observations
+                          (run_id,observed_at,source,chain_key,protocol,product_id,contract_address,status,
+                           tvl_usd,apy,apr,last_harvest_block,payload,payload_sha256,observation_key)
+                          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                          ON CONFLICT (observation_key) DO UPDATE SET
+                           run_id=EXCLUDED.run_id,observed_at=EXCLUDED.observed_at,protocol=EXCLUDED.protocol,
+                           contract_address=EXCLUDED.contract_address,status=EXCLUDED.status,tvl_usd=EXCLUDED.tvl_usd,
+                           apy=EXCLUDED.apy,apr=EXCLUDED.apr,last_harvest_block=EXCLUDED.last_harvest_block,
+                           payload=EXCLUDED.payload,payload_sha256=EXCLUDED.payload_sha256
+                          WHERE protocol_observations.observed_at<=EXCLUDED.observed_at""",row)
+                    conn.commit()
+                return len(prepared)
+        except Exception as exc:
+            raise RuntimeError("Protocol evidence archive failed; refusing unarchived history write: "+type(exc).__name__) from exc
+
+        # Compatibility mode: without object storage, keep the previous bounded 24-hour deduplication.
         inserted=0
         with self.connect() as conn, conn.cursor() as cur:
             for row in prepared:
@@ -197,7 +268,7 @@ class ResearchStore:
                     WHERE source=%s AND chain_key IS NOT DISTINCT FROM %s
                       AND product_id IS NOT DISTINCT FROM %s AND payload_sha256=%s
                       AND observed_at>now()-interval '24 hours')""",
-                  tuple(row)+(row[2],row[3],row[5],row[13]))
+                  tuple(row[:14])+(row[2],row[3],row[5],row[13]))
                 inserted+=max(0,cur.rowcount)
             conn.commit()
         return inserted

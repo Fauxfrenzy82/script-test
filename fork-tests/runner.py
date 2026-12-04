@@ -515,6 +515,10 @@ class Handler(BaseHTTPRequestHandler):
 if __name__=="__main__":
     STORE=ResearchStore()
     try:
+        if os.getenv("KRATOS_ARCHIVE_LEGACY","0").lower() in ("1","true","yes"):
+            from archive_existing import run_legacy_archive
+            archive_result=run_legacy_archive(STORE)
+            log("[archive] legacy evidence archive: "+json.dumps(archive_result,default=str)[:2500])
         STORE.migrate()
         persisted_chain=STORE.get_setting("active_chain")
         selected_chain=persisted_chain or os.getenv("ACTIVE_CHAIN","polygon").lower()
