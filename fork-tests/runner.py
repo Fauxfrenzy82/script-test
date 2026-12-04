@@ -514,8 +514,15 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__=="__main__":
     STORE=ResearchStore()
+    port=int(os.getenv("PORT","10000"))
+    server=ThreadingHTTPServer(("0.0.0.0",port),Handler)
+    threading.Thread(target=server.serve_forever,daemon=True,name="http-server").start()
+    log(f"HTTP service listening on 0.0.0.0:{port}")
+
     try:
         if os.getenv("KRATOS_ARCHIVE_LEGACY","0").lower() in ("1","true","yes"):
+            with LOCK: STATE.update({"status":"archiving_legacy_evidence","db":"archiving"})
+            log("[archive] starting verified legacy evidence migration")
             from archive_existing import run_legacy_archive
             archive_result=run_legacy_archive(STORE)
             log("[archive] legacy evidence archive: "+json.dumps(archive_result,default=str)[:2500])
@@ -526,13 +533,13 @@ if __name__=="__main__":
         with LOCK:
             STATE["db"]="connected"
             STATE["active_chain"]=selected_chain
+            STATE["status"]="ready"
     except Exception as exc:
-        with LOCK: STATE.update({"db":"error","last_error":safe_error(exc)})
+        with LOCK: STATE.update({"db":"error","last_error":safe_error(exc),"status":"startup_error"})
         log("[startup] database unavailable: "+safe_error(exc))
-    # Run one complete evidence cycle immediately after boot; stagger independent clocks
-    # from their configured intervals so startup cannot race the first full cycle.
-    threading.Thread(target=research_cycle,daemon=True,name="startup-research-cycle").start()
-    threading.Thread(target=scheduler,daemon=True,name="research-scheduler").start()
-    port=int(os.getenv("PORT","10000"))
-    log(f"HTTP service listening on 0.0.0.0:{port}")
-    ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()
+
+    if STATE.get("db")=="connected":
+        # Run one complete evidence cycle immediately after boot; stagger independent clocks.
+        threading.Thread(target=research_cycle,daemon=True,name="startup-research-cycle").start()
+        threading.Thread(target=scheduler,daemon=True,name="research-scheduler").start()
+    server.serve_forever()
