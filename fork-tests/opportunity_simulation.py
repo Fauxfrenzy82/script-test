@@ -34,7 +34,7 @@ def _now():
 
 def _rpc(url, method, params=None, timeout=12):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or []}).encode()
-    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "Accept": "application/json"})
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": "KRATOS-research/2.0"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         result = json.loads(response.read().decode())
     if result.get("error"):
