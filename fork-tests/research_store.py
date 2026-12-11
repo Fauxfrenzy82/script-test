@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib, json, os, re, time, math
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
@@ -74,7 +75,45 @@ DDL = [
 )""",
 """CREATE TABLE IF NOT EXISTS system_settings (
  key text PRIMARY KEY, value text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
-)"""
+)""",
+"""CREATE SCHEMA IF NOT EXISTS rewards""",
+"""CREATE TABLE IF NOT EXISTS rewards.reward_observations (
+ reward_observation_id bigserial PRIMARY KEY,
+ run_id uuid NOT NULL REFERENCES research_runs(run_id),
+ observed_at timestamptz NOT NULL DEFAULT now(),
+ source text NOT NULL, chain_key text NOT NULL, reward_kind text NOT NULL,
+ reward_id text NOT NULL, protocol text, status text,
+ reward_token_address text, reward_token_symbol text, reward_token_decimals integer,
+ amount_raw numeric(78,0), amount_units numeric, amount_usd numeric,
+ apr numeric, tvl_usd numeric, start_at timestamptz, end_at timestamptz,
+ contract_address text, claim_url text, wallet_address text, eligibility_status text,
+ payload jsonb NOT NULL, payload_sha256 text NOT NULL,
+ UNIQUE(run_id, source, chain_key, reward_kind, reward_id)
+)""",
+"""CREATE INDEX IF NOT EXISTS reward_observations_lookup_idx
+ ON rewards.reward_observations(source, chain_key, reward_kind, observed_at DESC)""",
+"""CREATE TABLE IF NOT EXISTS rewards.claim_checks (
+ claim_check_id bigserial PRIMARY KEY,
+ run_id uuid NOT NULL REFERENCES research_runs(run_id),
+ checked_at timestamptz NOT NULL DEFAULT now(),
+ source text NOT NULL, chain_key text NOT NULL, wallet_address text NOT NULL,
+ status text NOT NULL, reward_record_count integer NOT NULL DEFAULT 0,
+ claimable_count integer NOT NULL DEFAULT 0, total_usd_estimate numeric, payload jsonb NOT NULL
+)""",
+"""CREATE INDEX IF NOT EXISTS reward_claim_checks_wallet_idx
+ ON rewards.claim_checks(wallet_address, source, checked_at DESC)""",
+"""CREATE TABLE IF NOT EXISTS rewards.valuations (
+ valuation_id bigserial PRIMARY KEY,
+ run_id uuid NOT NULL REFERENCES research_runs(run_id),
+ valued_at timestamptz NOT NULL DEFAULT now(),
+ source text NOT NULL, chain_key text NOT NULL, reward_id text NOT NULL,
+ token_address text NOT NULL, token_symbol text, token_price_usd numeric,
+ token_price_timestamp timestamptz, amount_units numeric, gross_usd numeric,
+ estimated_gas_usd numeric, net_usd numeric, evidence_grade text NOT NULL,
+ assumptions jsonb NOT NULL
+)""",
+"""CREATE INDEX IF NOT EXISTS reward_valuations_lookup_idx
+ ON rewards.valuations(source, chain_key, reward_id, valued_at DESC)"""
 ]
 
 def utcnow():
@@ -108,6 +147,7 @@ class ResearchStore:
                 )
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (2, %s) ON CONFLICT (version) DO NOTHING", ("historical price evidence and USD economics",))
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (3, %s) ON CONFLICT (version) DO NOTHING", ("persistent active network selection",))
+                cur.execute("INSERT INTO schema_migrations(version, description) VALUES (4, %s) ON CONFLICT (version) DO NOTHING", ("isolated reward intelligence observations, claim checks and valuations",))
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS storage_backend text")
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS object_key text")
                 cur.execute("ALTER TABLE protocol_observations ADD COLUMN IF NOT EXISTS observation_key text")
@@ -190,6 +230,91 @@ class ResearchStore:
             artifact_id=cur.fetchone()[0]
             conn.commit()
             return artifact_id
+
+
+    def reward_observations(self, run_id: str, rows: list[dict]):
+        if not rows:
+            return 0
+        def dec(value):
+            if value is None or value == "":
+                return None
+            try:
+                number = Decimal(str(value))
+                return number if number.is_finite() else None
+            except (InvalidOperation, ValueError, TypeError):
+                return None
+        def dt(value):
+            if not value:
+                return None
+            try:
+                return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            except (ValueError, TypeError):
+                return None
+        inserted = 0
+        with self.connect() as conn, conn.cursor() as cur:
+            for row in rows:
+                payload = _json_safe(row.get("payload", row))
+                digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                cur.execute("""INSERT INTO rewards.reward_observations
+                    (run_id,source,chain_key,reward_kind,reward_id,protocol,status,
+                     reward_token_address,reward_token_symbol,reward_token_decimals,
+                     amount_raw,amount_units,amount_usd,apr,tvl_usd,start_at,end_at,
+                     contract_address,claim_url,wallet_address,eligibility_status,payload,payload_sha256)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (run_id,source,chain_key,reward_kind,reward_id) DO NOTHING""",
+                    (run_id, str(row.get("source") or "unknown"), str(row.get("chain_key") or "unknown"),
+                     str(row.get("reward_kind") or "unknown"), str(row.get("reward_id") or digest[:24]),
+                     row.get("protocol"), row.get("status"), row.get("reward_token_address"),
+                     row.get("reward_token_symbol"), row.get("reward_token_decimals"),
+                     dec(row.get("amount_raw")), dec(row.get("amount_units")), dec(row.get("amount_usd")),
+                     dec(row.get("apr")), dec(row.get("tvl_usd")), dt(row.get("start_at")), dt(row.get("end_at")),
+                     row.get("contract_address"), row.get("claim_url"), row.get("wallet_address"),
+                     row.get("eligibility_status"), Jsonb(payload), digest))
+                inserted += cur.rowcount
+            conn.commit()
+        return inserted
+
+    def reward_claim_check(self, run_id: str, row: dict):
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("""INSERT INTO rewards.claim_checks
+                (run_id,source,chain_key,wallet_address,status,reward_record_count,claimable_count,total_usd_estimate,payload)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING claim_check_id""",
+                (run_id, row.get("source") or "unknown", row.get("chain_key") or "unknown",
+                 row.get("wallet_address"), row.get("status") or "unknown",
+                 int(row.get("reward_record_count") or 0), int(row.get("claimable_count") or 0),
+                 row.get("total_usd_estimate"), Jsonb(_json_safe(row.get("payload") or {}))))
+            result = cur.fetchone()[0]
+            conn.commit()
+            return result
+
+    def reward_valuation(self, run_id: str, row: dict):
+        def dec(value):
+            if value is None or value == "":
+                return None
+            try:
+                number = Decimal(str(value))
+                return number if number.is_finite() else None
+            except (InvalidOperation, ValueError, TypeError):
+                return None
+        timestamp = row.get("token_price_timestamp")
+        try:
+            timestamp = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00")) if timestamp else None
+        except (ValueError, TypeError):
+            timestamp = None
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("""INSERT INTO rewards.valuations
+                (run_id,source,chain_key,reward_id,token_address,token_symbol,token_price_usd,
+                 token_price_timestamp,amount_units,gross_usd,estimated_gas_usd,net_usd,evidence_grade,assumptions)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                RETURNING valuation_id""",
+                (run_id, row.get("source") or "unknown", row.get("chain_key") or "unknown",
+                 row.get("reward_id") or "unknown", row.get("token_address"), row.get("token_symbol"),
+                 dec(row.get("token_price_usd")), timestamp, dec(row.get("amount_units")),
+                 dec(row.get("gross_usd")), dec(row.get("estimated_gas_usd")), dec(row.get("net_usd")),
+                 row.get("evidence_grade") or "unknown", Jsonb(_json_safe(row.get("assumptions") or {}))))
+            result = cur.fetchone()[0]
+            conn.commit()
+            return result
 
     def rpc_observation(self, run_id: str, row: dict):
         with self.connect() as conn, conn.cursor() as cur:
