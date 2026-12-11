@@ -22,8 +22,17 @@ STATE={"status":"starting","started_at":None,"finished_at":None,"last_run_id":No
        "last_error":None,"db":"unknown","active_chain":os.getenv("ACTIVE_CHAIN","polygon").lower(),"next_interval_seconds":int(os.getenv("RUN_INTERVAL_SECONDS","21600"))}
 LOCK=threading.Lock()
 RUN_LOCK=threading.Lock()
+REWARD_LOCK=threading.Lock()
 NETWORK_SWITCH_LOCK=threading.Lock()
 STORE=None
+
+def _collect_rewards(run_id, network=None):
+    if not REWARD_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "reason": "reward scan already active"}
+    try:
+        return collect_reward_intelligence(STORE, run_id)
+    finally:
+        REWARD_LOCK.release()
 
 def utc(): return datetime.now(timezone.utc).isoformat()
 def log(message):
@@ -241,7 +250,7 @@ def research_cycle():
             log(f"[run:{run_id}] Beefy economics={json.dumps(economics,sort_keys=True)}")
             if not economics.get("ok"): warnings.append("beefy_economics:"+economics.get("error","unavailable"))
         results.append(run_forge(run_id,"liquity","test/LiquityLiquidate.t.sol","MAINNET_RPC_URL") if network=="ethereum" else {"suite":"liquity","outcome":"skipped","reason":"Liquity V2 suite is Ethereum-specific","chain_key":"ethereum"})
-        rewards=collect_reward_intelligence(STORE,run_id)
+        rewards=_collect_rewards(run_id,network)
         log(f"[run:{run_id}] Reward intelligence={json.dumps(rewards,sort_keys=True,default=str)[:5000]}")
         if not rewards.get("ok"): warnings.append("reward_intelligence:one or more reward sources unavailable or persistence failed")
         failed=[r for r in results if r["outcome"] in ("failed","error")]
@@ -290,11 +299,13 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    if not RUN_LOCK.acquire(blocking=False):
+    owns_run_lock = layer != "rewards"
+    if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
     if not layer_lock.acquire(blocking=False):
-        RUN_LOCK.release()
+        if owns_run_lock:
+            RUN_LOCK.release()
         log(f"[scheduler:{layer}] deferred: same layer is active")
         return None
     run_id = str(uuid.uuid4())
@@ -330,6 +341,8 @@ def _scheduled_run(layer, operation):
         return None
     finally:
         layer_lock.release()
+        if owns_run_lock:
+            RUN_LOCK.release()
 
 def _rpc_layer(run_id, network=None):
     rows = collect_rpc(STORE, run_id)
@@ -427,7 +440,7 @@ def scheduler():
         "market_quotes": _market_quote_layer,
         "opportunities": _opportunity_layer,
         "advanced_research": _advanced_research_layer,
-        "rewards": lambda run_id, network=None: collect_reward_intelligence(STORE, run_id),
+        "rewards": _collect_rewards,
         "gas_intelligence": lambda run_id, network=None: collect_gas_intelligence(STORE, run_id),
         "capital_universe": lambda run_id, network=None: collect_capital_universe(STORE, run_id),
         "capital_allocation": lambda run_id, network=None: collect_capital_allocation(STORE, run_id),
