@@ -54,7 +54,7 @@ class OpportunitySimulationTests(unittest.TestCase):
             return "0x1"
         cfg = {"id": 8453, "env": "BASE_RPC_URL", "native": "ETH", "rpc": "https://mainnet.base.org"}
         with patch("opportunity_simulation.rpc_url", return_value="https://rpc.example"), patch("opportunity_simulation._rpc", side_effect=fake_rpc):
-            with self.assertRaisesRegex(ValueError, "chain ID mismatch"):
+            with self.assertRaisesRegex(RuntimeError, "chain ID mismatch"):
                 _gas_snapshot("base", cfg)
 
     def test_transaction_context_requires_source_supplied_from_to_and_calldata(self):
