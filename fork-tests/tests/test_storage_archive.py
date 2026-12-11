@@ -16,12 +16,12 @@ class EvidenceArchiveTests(unittest.TestCase):
             self.assertIsNone(archive.client)
 
     def test_object_key_is_namespaced(self):
-        with patch.dict(os.environ, {"OBJECT_STORAGE_PREFIX": "kratos"}, clear=False):
+        with patch.dict(os.environ, {"OBJECT_STORAGE_PREFIX": "kratos", "KRATOS_ENABLE_EXTERNAL_ARCHIVE": "true"}, clear=False):
             archive = EvidenceArchive()
             self.assertEqual(archive.key("history/run.jsonl.gz"), "kratos/history/run.jsonl.gz")
 
     def test_archive_backend_is_configurable(self):
-        with patch.dict(os.environ, {"OBJECT_STORAGE_BACKEND": "cloudflare-r2"}, clear=False):
+        with patch.dict(os.environ, {"OBJECT_STORAGE_BACKEND": "cloudflare-r2", "KRATOS_ENABLE_EXTERNAL_ARCHIVE": "true"}, clear=False):
             archive = EvidenceArchive()
             self.assertEqual(archive.backend, "cloudflare-r2")
 
@@ -37,10 +37,11 @@ class EvidenceArchiveTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True):
             archive = EvidenceArchive()
             self.assertFalse(archive.enabled)
-            self.assertEqual(archive.backend, "neon-object-storage")
+            self.assertEqual(archive.backend, "neon-postgres")
 
     def test_r2_backend_uses_staged_r2_variables(self):
         env = {
+            "KRATOS_ENABLE_EXTERNAL_ARCHIVE": "true",
             "OBJECT_STORAGE_BACKEND": "r2",
             "R2_ACCOUNT_ID": "account123",
             "R2_ACCESS_KEY_ID": "r2-access",
@@ -57,6 +58,7 @@ class EvidenceArchiveTests(unittest.TestCase):
 
     def test_hard_limit_blocks_write_before_put(self):
         env = {
+            "KRATOS_ENABLE_EXTERNAL_ARCHIVE": "true",
             "OBJECT_STORAGE_BACKEND": "neon-object-storage",
             "OBJECT_STORAGE_ENDPOINT": "https://objects.example",
             "OBJECT_STORAGE_ACCESS_KEY_ID": "access",
@@ -78,6 +80,7 @@ class EvidenceArchiveTests(unittest.TestCase):
 
     def test_jsonl_archive_obeys_hard_limit_before_upload(self):
         env = {
+            "KRATOS_ENABLE_EXTERNAL_ARCHIVE": "true",
             "OBJECT_STORAGE_BACKEND": "neon-object-storage",
             "OBJECT_STORAGE_ENDPOINT": "https://objects.example",
             "OBJECT_STORAGE_ACCESS_KEY_ID": "access",
@@ -101,6 +104,7 @@ class EvidenceArchiveTests(unittest.TestCase):
 
     def test_overwrite_accounts_for_previous_object_size(self):
         env = {
+            "KRATOS_ENABLE_EXTERNAL_ARCHIVE": "true",
             "OBJECT_STORAGE_BACKEND": "neon-object-storage",
             "OBJECT_STORAGE_ENDPOINT": "https://objects.example",
             "OBJECT_STORAGE_ACCESS_KEY_ID": "access",
