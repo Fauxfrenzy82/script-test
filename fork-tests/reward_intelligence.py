@@ -329,6 +329,7 @@ def collect_merkl_rewards(store, run_id):
                 except Exception as exc:
                     summary["errors"].append("wallet:" + chain + ":" + type(exc).__name__ + ":" + str(exc)[:140])
 
+    summary["valuation"] = value_reward_tokens(store, run_id, rows)
     try:
         summary["persisted"] = store.reward_observations(run_id, rows)
     except Exception as exc:
@@ -389,12 +390,11 @@ def value_reward_tokens(store, run_id, rows):
 def collect_reward_intelligence(store, run_id):
     beefy = collect_beefy_rewards(store, run_id)
     merkl = collect_merkl_rewards(store, run_id)
-    # Value only token-bearing records collected in this cycle. The reward store remains the source of truth.
-    token_rows = []
-    # Collector summaries intentionally contain counts, not full raw rows. Query valuation candidates from
-    # the in-memory records on a future cycle; this pass records campaign and boost evidence without fabricating amounts.
-    valuation = {"ok": True, "priced": 0, "unpriced": 0,
-                 "interpretation": "Token pricing is deferred unless a source supplies a normalized amount and decimals."}
+    # Valuations are persisted by each source collector when token amount and decimals are present.
+    valuation = {"ok": bool(merkl.get("valuation", {}).get("ok", True)),
+                 "priced": merkl.get("valuation", {}).get("priced", 0),
+                 "unpriced": merkl.get("valuation", {}).get("unpriced", 0),
+                 "interpretation": "Current indicative prices only; gas and claim costs remain unknown."}
     result = {
         "ok": bool(beefy.get("ok")) and bool(merkl.get("ok")),
         "beefy": beefy, "merkl": merkl, "valuation": valuation,
