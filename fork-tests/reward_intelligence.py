@@ -349,6 +349,11 @@ def collect_merkl_rewards(store, run_id):
                 except Exception as exc:
                     summary["errors"].append("wallet:" + chain + ":" + type(exc).__name__ + ":" + str(exc)[:140])
 
+    if wallet:
+        summary["claimability"]["status"] = (
+            "scan_complete" if summary["claimability"]["wallet_checks_completed"] == len(CHAINS)
+            else "partial_scan"
+        )
     summary["valuation"] = value_reward_tokens(store, run_id, rows)
     try:
         summary["persisted"] = store.reward_observations(run_id, rows)
@@ -437,9 +442,10 @@ def collect_reward_intelligence(store, run_id):
         "ok": bool(beefy.get("ok")) and bool(merkl.get("ok")),
         "beefy": beefy, "merkl": merkl, "valuation": valuation,
         "claimability": {
+            **(merkl.get("claimability") or {}),
             "wallet_configured": bool((os.getenv("REWARD_WALLET_ADDRESS") or os.getenv("MERKL_WALLET_ADDRESS") or "").strip()),
             "transactions_submitted": False,
-            "note": "No wallet signing, approvals, deposits, staking, or reward claims are performed.",
+            "note": "Only source-confirmed wallet claimables count. No signing, approvals, deposits, staking, or claims are performed.",
         },
         "collected_at": _now(),
     }
