@@ -106,6 +106,39 @@ class RewardIntelligenceTests(unittest.TestCase):
         self.assertEqual(store.valuations[0]["gross_usd"], 2.5)
         self.assertIsNone(store.valuations[0]["net_usd"])
 
+    def test_merkl_wallet_rewards_use_cumulative_amount_delta_and_proofs(self):
+        wallet = "0x" + "88" * 20
+        token = "0x" + "77" * 20
+        proof = "0x" + "ab" * 32
+        def fake_http(url, timeout=25):
+            if "opportunities?" in url:
+                return {"data": []}
+            if "/users/" in url and "chainId=8453" in url:
+                return [{"chain": {"id": 8453, "name": "Base"}, "rewards": [{
+                    "campaignId": "campaign-base-1",
+                    "token": {"address": token, "symbol": "USDC", "decimals": 6},
+                    "amount": "5000000", "claimed": "2000000", "pending": "900000",
+                    "proofs": [proof],
+                }]}]
+            if "/users/" in url:
+                return []
+            if "coins.llama.fi" in url:
+                return {"coins": {"base:" + token: {
+                    "price": 1.0, "timestamp": 1800000000, "symbol": "USDC"}}}
+            raise AssertionError(url)
+        store = FakeStore()
+        with patch.dict("os.environ", {"REWARD_WALLET_ADDRESS": wallet}, clear=True), patch(
+            "reward_intelligence._http_json", side_effect=fake_http
+        ):
+            result = collect_merkl_rewards(store, "run-id")
+        self.assertEqual(result["claimability"]["claimable_rewards_confirmed"], 1)
+        self.assertEqual(result["claimability"]["wallet_checks_completed"], 5)
+        claim = next(row for row in store.rows if row["reward_kind"] == "wallet_reward")
+        self.assertEqual(claim["amount_raw"], "3000000")
+        self.assertEqual(claim["amount_units"], "3")
+        self.assertEqual(claim["eligibility_status"], "claimable_confirmed_by_api")
+        self.assertEqual(len(store.claim_checks), 5)
+
     def test_merkl_campaigns_are_discovered_but_not_counted_as_wallet_claimables(self):
         token = "0x" + "44" * 20
         opportunity = {
