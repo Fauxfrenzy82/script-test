@@ -9,10 +9,19 @@ import os
 import statistics
 import time
 import urllib.request
+from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from decimal import Decimal
 from chain_registry import EVM_CHAINS, rpc_url
+
+RPC_FALLBACKS = {
+    "ethereum": ("https://ethereum-rpc.publicnode.com", "https://eth.llamarpc.com", "https://cloudflare-eth.com"),
+    "arbitrum": ("https://arbitrum-one-rpc.publicnode.com", "https://arbitrum.drpc.org", "https://arb1.arbitrum.io/rpc"),
+    "base": ("https://base-rpc.publicnode.com", "https://base.drpc.org", "https://mainnet.base.org"),
+    "optimism": ("https://optimism-rpc.publicnode.com", "https://optimism.drpc.org", "https://mainnet.optimism.io"),
+    "polygon": ("https://polygon-bor-rpc.publicnode.com", "https://polygon.drpc.org", "https://polygon-rpc.com", "https://polygon.llamarpc.com", "https://rpc.ankr.com/polygon"),
+}
 
 GAS_TABLE = "rewards.chain_gas_observations"
 SIM_TABLE = "rewards.opportunity_simulations"
@@ -43,30 +52,44 @@ def _address(value):
 
 
 def _gas_snapshot(chain, cfg):
-    url = rpc_url(chain)
-    started = time.perf_counter()
-    expected = cfg["id"]
-    actual = _hexint(_rpc(url, "eth_chainId"))
-    if actual != expected:
-        raise ValueError("RPC chain ID mismatch: expected " + str(expected) + ", got " + str(actual))
-    block = _rpc(url, "eth_getBlockByNumber", ["latest", False]) or {}
-    gas_price = _hexint(_rpc(url, "eth_gasPrice"))
-    if gas_price is None:
-        raise ValueError("eth_gasPrice returned no value")
-    try:
-        priority = _hexint(_rpc(url, "eth_maxPriorityFeePerGas"))
-    except Exception:
-        priority = None
-    base_fee = _hexint(block.get("baseFeePerGas"))
-    return {
-        "chain_key": chain, "chain_id": expected, "actual_chain_id": actual,
-        "block_number": _hexint(block.get("number")), "block_hash": block.get("hash"),
-        "gas_price_wei": str(gas_price), "base_fee_wei": str(base_fee) if base_fee is not None else None,
-        "priority_fee_wei": str(priority) if priority is not None else None,
-        "native_symbol": cfg["native"], "rpc_latency_ms": round((time.perf_counter() - started) * 1000, 2),
-        "endpoint_class": "configured_rpc" if os.getenv(cfg["env"]) else "public_fallback",
-        "status": "measured", "observed_at": _now(),
-    }
+    configured = os.getenv(cfg["env"])
+    preferred = rpc_url(chain)
+    candidates = []
+    for endpoint in (preferred, cfg.get("rpc")) + RPC_FALLBACKS.get(chain, ()):
+        if endpoint and endpoint not in candidates:
+            candidates.append(endpoint)
+    errors = []
+    for url in candidates:
+        host = urlsplit(url).hostname or "rpc"
+        started = time.perf_counter()
+        try:
+            expected = cfg["id"]
+            actual = _hexint(_rpc(url, "eth_chainId"))
+            if actual != expected:
+                raise ValueError("RPC chain ID mismatch: expected " + str(expected) + ", got " + str(actual))
+            block = _rpc(url, "eth_getBlockByNumber", ["latest", False]) or {}
+            gas_price = _hexint(_rpc(url, "eth_gasPrice"))
+            if gas_price is None:
+                raise ValueError("eth_gasPrice returned no value")
+            try:
+                priority = _hexint(_rpc(url, "eth_maxPriorityFeePerGas"))
+            except Exception:
+                priority = None
+            base_fee = _hexint(block.get("baseFeePerGas"))
+            return {
+                "chain_key": chain, "chain_id": expected, "actual_chain_id": actual,
+                "block_number": _hexint(block.get("number")), "block_hash": block.get("hash"),
+                "gas_price_wei": str(gas_price), "base_fee_wei": str(base_fee) if base_fee is not None else None,
+                "priority_fee_wei": str(priority) if priority is not None else None,
+                "native_symbol": cfg["native"], "rpc_latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                "endpoint_host": host,
+                "endpoint_class": "configured_rpc" if configured and url == configured else "public_fallback",
+                "failover_errors": errors,
+                "status": "measured", "observed_at": _now(),
+            }
+        except Exception as exc:
+            errors.append(host + ":" + type(exc).__name__ + ":" + str(exc)[:100])
+    raise RuntimeError("All RPC endpoints failed for " + chain + ": " + "; ".join(errors[-5:]))
 
 
 def _tx_context(payload):
@@ -151,6 +174,8 @@ def _load_unchecked_opportunities(store, limit):
                    SELECT 1 FROM rewards.opportunity_simulations s
                    WHERE s.source=r.source AND s.chain_key=r.chain_key
                      AND s.reward_kind=r.reward_kind AND s.reward_id=r.reward_id
+                     AND s.status IN ('simulated_success','hold_no_transaction',
+                       'contract_verified_needs_tx_context','insufficient_execution_context','contract_code_missing')
                  )
                ORDER BY r.source,r.chain_key,r.reward_kind,r.reward_id,r.observed_at DESC
                LIMIT %s""", (kinds, limit)
@@ -226,7 +251,7 @@ def _simulate_one(store, run_id, opportunity, gas):
                gas_observation_id,block_number,gas_price_wei,base_fee_wei,priority_fee_wei,target_address,
                simulation_type,status,gas_limit,gas_used,gas_cost_wei,gas_cost_native,revert_reason,payload)
               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-              ON CONFLICT (source,chain_key,reward_kind,reward_id) DO NOTHING""",
+              ON CONFLICT (run_id,reward_observation_id) DO NOTHING""",
             (result["run_id"], result["reward_observation_id"], result["source"], chain, result["chain_id"],
              result["reward_kind"], result["reward_id"], result["protocol"], result["gas_observation_id"],
              result["block_number"], result["gas_price_wei"], result["base_fee_wei"], result["priority_fee_wei"],
@@ -255,7 +280,7 @@ def collect_opportunity_simulations(store, run_id):
             median = _median_gas_history(store, chain)
             snapshot = _persist_gas(store, run_id, snapshot, median)
             gas[chain] = snapshot
-            summary["gas_chains"][chain] = {k: snapshot.get(k) for k in ("chain_id","block_number","gas_price_wei","gas_price_gwei","base_fee_wei","priority_fee_wei","native_symbol","rpc_latency_ms","gas_market_condition","vs_24h_median_percent")}
+            summary["gas_chains"][chain] = {k: snapshot.get(k) for k in ("chain_id","block_number","gas_price_wei","gas_price_gwei","base_fee_wei","priority_fee_wei","native_symbol","rpc_latency_ms","endpoint_host","endpoint_class","gas_market_condition","vs_24h_median_percent")}
         except Exception as exc:
             summary["gas_chains"][chain] = {"status":"unavailable","error":type(exc).__name__ + ": " + str(exc)[:180]}
             summary["failures"].append(chain + ":" + type(exc).__name__)
