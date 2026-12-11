@@ -10,7 +10,7 @@ class OpportunitySimulationTests(unittest.TestCase):
         sql = " ".join(DDL)
         self.assertIn("rewards.chain_gas_observations", sql)
         self.assertIn("rewards.opportunity_simulations", sql)
-        self.assertIn("UNIQUE(source,chain_key,reward_kind,reward_id)", sql)
+        self.assertIn("opportunity_simulations_run_reward_uq", sql)
 
     def test_gas_snapshot_uses_live_chain_rpc_values_and_checks_chain_id(self):
         def fake_rpc(url, method, params=None, timeout=12):
@@ -29,6 +29,25 @@ class OpportunitySimulationTests(unittest.TestCase):
         self.assertEqual(result["gas_price_wei"], str(int("0x77359400", 16)))
         self.assertEqual(result["base_fee_wei"], str(int("0x3b9aca00", 16)))
         self.assertEqual(result["block_number"], 0x123)
+
+    def test_gas_snapshot_fails_over_after_http_block(self):
+        def fake_rpc(url, method, params=None, timeout=12):
+            if url == "https://blocked.example":
+                raise RuntimeError("HTTP 403 Forbidden")
+            values = {
+                "eth_chainId": "0x2105",
+                "eth_getBlockByNumber": {"number": "0x124", "hash": "0xdef", "baseFeePerGas": "0x3b9aca00"},
+                "eth_gasPrice": "0x77359400",
+                "eth_maxPriorityFeePerGas": "0x3b9aca00",
+            }
+            return values[method]
+
+        cfg = {"id": 8453, "env": "BASE_RPC_URL", "native": "ETH", "rpc": "https://mainnet.base.org"}
+        with patch("opportunity_simulation.rpc_url", return_value="https://blocked.example"), patch("opportunity_simulation._rpc", side_effect=fake_rpc):
+            result = _gas_snapshot("base", cfg)
+        self.assertEqual(result["endpoint_host"], "mainnet.base.org")
+        self.assertEqual(result["status"], "measured")
+        self.assertTrue(result["failover_errors"])
 
     def test_gas_snapshot_rejects_wrong_chain(self):
         def fake_rpc(url, method, params=None, timeout=12):
