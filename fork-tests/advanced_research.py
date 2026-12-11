@@ -567,7 +567,7 @@ def collect_advanced_research(store, run_id, include_base_markets=True):
     else:
         results["base_markets"]={"ok":True,"skipped":True,"reason":"Base pool discovery runs on its independent hourly clock"}
     sources.extend((("morpho_base",collect_morpho_base_readiness),("morpho_markets",collect_morpho_base_markets),
-                    ("rewards",collect_merkl_rewards),("solver_readiness",collect_solver_readiness)))
+                    ("solver_readiness",collect_solver_readiness)))
     for name,fn in sources:
         try:
             results[name]=fn(store,run_id)
