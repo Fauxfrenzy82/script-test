@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from opportunity_simulation import _gas_snapshot, _tx_context
+from opportunity_simulation import _gas_snapshot, _rpc_on_chain, _tx_context
 from research_store import DDL
 
 
@@ -48,6 +48,21 @@ class OpportunitySimulationTests(unittest.TestCase):
         self.assertEqual(result["endpoint_host"], "mainnet.base.org")
         self.assertEqual(result["status"], "measured")
         self.assertTrue(result["failover_errors"])
+
+    def test_opportunity_reads_reuse_validated_rpc_and_fail_over(self):
+        def fake_rpc(url, method, params=None, timeout=12):
+            if url == "https://blocked.example":
+                raise RuntimeError("HTTP 429 Too Many Requests")
+            if method == "eth_chainId":
+                return "0x2105"
+            if method == "eth_getCode":
+                return "0x60006000"
+            raise AssertionError(method)
+
+        cfg = {"id": 8453, "env": "BASE_RPC_URL", "native": "ETH", "rpc": "https://mainnet.base.org"}
+        with patch("opportunity_simulation.rpc_url", return_value="https://blocked.example"), patch("opportunity_simulation._rpc", side_effect=fake_rpc):
+            result = _rpc_on_chain("base", "eth_getCode", ["0x" + "11" * 20, "latest"], "https://blocked.example")
+        self.assertEqual(result, "0x60006000")
 
     def test_gas_snapshot_rejects_wrong_chain(self):
         def fake_rpc(url, method, params=None, timeout=12):

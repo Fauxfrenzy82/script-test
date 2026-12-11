@@ -51,6 +51,30 @@ def _address(value):
     return isinstance(value, str) and len(value) == 42 and value.startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in value[2:])
 
 
+_RPC_VALIDATED = set()
+
+
+def _rpc_on_chain(chain, method, params=None, preferred=None):
+    cfg = EVM_CHAINS[chain]
+    candidates = []
+    for endpoint in (preferred, rpc_url(chain), cfg.get("rpc")) + RPC_FALLBACKS.get(chain, ()):
+        if endpoint and endpoint not in candidates:
+            candidates.append(endpoint)
+    errors = []
+    for endpoint in candidates:
+        host = urlsplit(endpoint).hostname or "rpc"
+        try:
+            if endpoint not in _RPC_VALIDATED:
+                actual = _hexint(_rpc(endpoint, "eth_chainId"))
+                if actual != cfg["id"]:
+                    raise ValueError("RPC chain ID mismatch")
+                _RPC_VALIDATED.add(endpoint)
+            return _rpc(endpoint, method, params)
+        except Exception as exc:
+            errors.append(host + ":" + type(exc).__name__ + ":" + str(exc)[:100])
+    raise RuntimeError("All RPC endpoints failed for " + chain + " " + method + ": " + "; ".join(errors[-5:]))
+
+
 def _gas_snapshot(chain, cfg):
     configured = os.getenv(cfg["env"])
     preferred = rpc_url(chain)
@@ -76,7 +100,9 @@ def _gas_snapshot(chain, cfg):
             except Exception:
                 priority = None
             base_fee = _hexint(block.get("baseFeePerGas"))
+            _RPC_VALIDATED.add(url)
             return {
+                "_rpc_url": url,
                 "chain_key": chain, "chain_id": expected, "actual_chain_id": actual,
                 "block_number": _hexint(block.get("number")), "block_hash": block.get("hash"),
                 "gas_price_wei": str(gas_price), "base_fee_wei": str(base_fee) if base_fee is not None else None,
@@ -130,6 +156,7 @@ def _median_gas_history(store, chain):
 
 
 def _persist_gas(store, run_id, snapshot, median):
+    private_rpc_url = snapshot.pop("_rpc_url", None)
     if isinstance(snapshot.get("observed_at"), datetime):
         snapshot["observed_at"] = snapshot["observed_at"].isoformat()
     gas = Decimal(snapshot["gas_price_wei"])
@@ -158,6 +185,7 @@ def _persist_gas(store, run_id, snapshot, median):
         ).fetchone()
         conn.commit()
     snapshot["gas_observation_id"] = row[0]
+    snapshot["_rpc_url"] = private_rpc_url
     return snapshot
 
 
@@ -213,8 +241,8 @@ def _simulate_one(store, run_id, opportunity, gas):
         if tx:
             try:
                 url = rpc_url(chain)
-                _rpc(url, "eth_call", [tx, "latest"])
-                gas_units = _hexint(_rpc(url, "eth_estimateGas", [tx, "latest"]))
+                _rpc_on_chain(chain, "eth_call", [tx, "latest"], gas.get("_rpc_url"))
+                gas_units = _hexint(_rpc_on_chain(chain, "eth_estimateGas", [tx, "latest"], gas.get("_rpc_url")))
                 if gas_units is None:
                     raise ValueError("eth_estimateGas returned no gas units")
                 cost_wei = Decimal(gas_units) * Decimal(gas["gas_price_wei"])
@@ -230,7 +258,7 @@ def _simulate_one(store, run_id, opportunity, gas):
                 result["revert_reason"] = (type(exc).__name__ + ": " + str(exc))[:500]
         elif _address(address):
             try:
-                code = _rpc(rpc_url(chain), "eth_getCode", [address, "latest"])
+                code = _rpc_on_chain(chain, "eth_getCode", [address, "latest"], gas.get("_rpc_url"))
                 if not isinstance(code, str) or code in ("0x", "0x0"):
                     result["status"] = "contract_code_missing"
                     result["payload"]["reason"] = "No deployed bytecode at the source-reported target address"
