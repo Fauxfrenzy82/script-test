@@ -306,30 +306,35 @@ def collect_merkl_rewards(store, run_id):
                     url = MERKL_API + "/users/" + wallet + "/rewards?" + urllib.parse.urlencode({"chainId": chain_id})
                     response = _http_json(url, timeout=25)
                     items = _items(response)
-                    claimable = []
+                    reward_records = []
+                    claimable_count = 0
                     for item in items:
                         if not isinstance(item, dict):
                             continue
-                        claimable.append(item)
+                        reward_records.append(item)
+                        is_claimable = item.get("claimable") is True or item.get("isClaimable") is True
+                        if is_claimable:
+                            claimable_count += 1
                         token = item.get("token") or item.get("rewardToken") or {}
                         if not isinstance(token, dict):
                             token = {}
-                        rid = item.get("campaignId") or item.get("opportunityId") or item.get("id") or str(len(claimable))
+                        rid = item.get("campaignId") or item.get("opportunityId") or item.get("id") or str(len(reward_records))
                         rows.append(_base_row(
                             "merkl", chain, "wallet_reward", rid, "Merkl", "claimable_or_reported",
                             item, reward_token_address=_address(token.get("address") or item.get("tokenAddress")),
                             reward_token_symbol=token.get("symbol") or item.get("symbol"),
                             reward_token_decimals=token.get("decimals") if isinstance(token.get("decimals"), int) else None,
                             amount_raw=str(item.get("amount") or item.get("claimableAmount") or ""),
-                            wallet_address=wallet, eligibility_status="wallet_endpoint_returned",
+                            wallet_address=wallet, eligibility_status="claimable_confirmed_by_api" if is_claimable else "record_returned_claimability_unconfirmed",
                             claim_url="https://app.merkl.xyz/",
                         ))
                     store.reward_claim_check(run_id, {
                         "source": "merkl", "chain_key": chain, "wallet_address": wallet,
-                        "status": "records_returned" if claimable else "no_records_returned",
-                        "claimable_count": len(claimable), "payload": response,
+                        "status": "claimable_confirmed_by_api" if claimable_count else ("records_returned_claimability_unconfirmed" if reward_records else "no_records_returned"),
+                        "reward_record_count": len(reward_records), "claimable_count": claimable_count, "payload": response,
                     })
-                    summary["chains"][chain]["wallet_reward_records"] = len(claimable)
+                    summary["chains"][chain]["wallet_reward_records"] = len(reward_records)
+                    summary["chains"][chain]["wallet_claimable_records_confirmed"] = claimable_count
                 except Exception as exc:
                     summary["errors"].append("wallet:" + chain + ":" + type(exc).__name__ + ":" + str(exc)[:140])
 
