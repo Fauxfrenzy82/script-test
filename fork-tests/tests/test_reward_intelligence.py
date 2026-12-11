@@ -106,7 +106,7 @@ class RewardIntelligenceTests(unittest.TestCase):
         self.assertEqual(store.valuations[0]["gross_usd"], 2.5)
         self.assertIsNone(store.valuations[0]["net_usd"])
 
-    def test_merkl_campaigns_are_persisted_and_token_priced(self):
+    def test_merkl_campaigns_are_discovered_but_not_counted_as_wallet_claimables(self):
         token = "0x" + "44" * 20
         opportunity = {
             "id": "op-1", "chainId": 8453, "apr": 0.1, "tvl": 1000,
@@ -130,9 +130,7 @@ class RewardIntelligenceTests(unittest.TestCase):
         self.assertEqual(result["opportunities"], 1)
         self.assertEqual(result["campaigns"], 1)
         self.assertTrue(any(row["reward_kind"] == "campaign" for row in store.rows))
-        self.assertEqual(len(store.valuations), 1)
-        self.assertEqual(store.valuations[0]["gross_usd"], 2.5)
-        self.assertIsNone(store.valuations[0]["net_usd"])
+        self.assertEqual(len(store.valuations), 0)
 
 
 if __name__ == "__main__":
