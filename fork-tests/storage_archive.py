@@ -37,6 +37,20 @@ class StorageBudgetExceeded(RuntimeError):
 
 class EvidenceArchive:
     def __init__(self):
+        # Neon/Postgres is the authoritative store by default. External object storage
+        # is opt-in only, so stale or invalid R2 credentials cannot block collection.
+        external_archive_enabled = os.getenv("KRATOS_ENABLE_EXTERNAL_ARCHIVE", "false").lower() in ("1", "true", "yes")
+        if not external_archive_enabled:
+            self.backend = "neon-postgres"
+            self.bucket = None
+            self.prefix = ""
+            self.endpoint = ""
+            self.enabled = False
+            self.max_bytes = max(1, int(os.getenv("OBJECT_STORAGE_MAX_BYTES", "9000000000")))
+            self.warn_bytes = min(self.max_bytes, max(1, int(os.getenv("OBJECT_STORAGE_WARN_BYTES", "8000000000"))))
+            self.client = None
+            self._cache_key = ("", "")
+            return
         configured_backend = os.getenv("OBJECT_STORAGE_BACKEND", "neon-object-storage").lower()
         self.backend = configured_backend
         if configured_backend in ("r2", "cloudflare-r2"):
