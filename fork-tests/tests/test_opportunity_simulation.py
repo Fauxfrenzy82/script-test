@@ -40,7 +40,7 @@ class OpportunitySimulationTests(unittest.TestCase):
 
     def test_transaction_context_requires_source_supplied_from_to_and_calldata(self):
         tx = {"from": "0x" + "11" * 20, "to": "0x" + "22" * 20, "data": "0x12345678", "value": "0"}
-        self.assertEqual(_tx_context({"raw": {"transaction": tx}}), tx)
+        self.assertEqual(_tx_context({"raw": {"transaction": tx}}), {**tx, "value": "0x0"})
         self.assertIsNone(_tx_context({"raw": {"to": tx["to"], "data": tx["data"]}}))
         self.assertIsNone(_tx_context({"raw": {"to": tx["to"], "from": tx["from"], "data": "0x"}}))
 
