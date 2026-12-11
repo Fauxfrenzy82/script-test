@@ -192,9 +192,6 @@ def research_cycle():
         log(f"[run:{run_id}] started active_chain={network}")
         advanced=collect_advanced_research(STORE,run_id)
         log(f"[run:{run_id}] Advanced research={json.dumps(advanced,sort_keys=True,default=str)[:5000]}")
-        rewards=collect_reward_intelligence(STORE,run_id)
-        log(f"[run:{run_id}] Reward intelligence={json.dumps(rewards,sort_keys=True,default=str)[:5000]}")
-        if not rewards.get("ok"): warnings.append("reward_intelligence:one or more reward sources unavailable or persistence failed")
         if not advanced.get("ok"): warnings.append("advanced_research:one or more sources unavailable or awaiting configuration")
         gas_intelligence=collect_gas_intelligence(STORE,run_id)
         log(f"[run:{run_id}] Gas intelligence={json.dumps(gas_intelligence,sort_keys=True,default=str)[:3500]}")
@@ -244,6 +241,9 @@ def research_cycle():
             log(f"[run:{run_id}] Beefy economics={json.dumps(economics,sort_keys=True)}")
             if not economics.get("ok"): warnings.append("beefy_economics:"+economics.get("error","unavailable"))
         results.append(run_forge(run_id,"liquity","test/LiquityLiquidate.t.sol","MAINNET_RPC_URL") if network=="ethereum" else {"suite":"liquity","outcome":"skipped","reason":"Liquity V2 suite is Ethereum-specific","chain_key":"ethereum"})
+        rewards=collect_reward_intelligence(STORE,run_id)
+        log(f"[run:{run_id}] Reward intelligence={json.dumps(rewards,sort_keys=True,default=str)[:5000]}")
+        if not rewards.get("ok"): warnings.append("reward_intelligence:one or more reward sources unavailable or persistence failed")
         failed=[r for r in results if r["outcome"] in ("failed","error")]
         skipped=[r for r in results if r["outcome"]=="skipped"]
         status="completed_with_errors" if errors or failed else ("completed_partial" if skipped else "completed")
@@ -279,7 +279,7 @@ SCHEDULE = {
     "market_quotes": _interval("MARKET_QUOTE_INTERVAL_SECONDS", 21600),
     "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 120),
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 900),
-    "rewards": _interval("REWARD_INTELLIGENCE_INTERVAL_SECONDS", 1800),
+    "rewards": _interval("REWARD_INTELLIGENCE_INTERVAL_SECONDS", 120),
     "gas_intelligence": _interval("GAS_INTELLIGENCE_INTERVAL_SECONDS", 900),
     "capital_universe": _interval("CAPITAL_UNIVERSE_INTERVAL_SECONDS", 21600),
     "capital_allocation": _interval("CAPITAL_ALLOCATION_INTERVAL_SECONDS", 1800),
@@ -533,7 +533,7 @@ if __name__=="__main__":
     log(f"HTTP service listening on 0.0.0.0:{port}")
 
     try:
-        if os.getenv("KRATOS_ARCHIVE_LEGACY","0").lower() in ("1","true","yes"):
+        if (os.getenv("KRATOS_ARCHIVE_LEGACY","0").lower() in ("1","true","yes") and os.getenv("KRATOS_ENABLE_EXTERNAL_ARCHIVE","false").lower() in ("1","true","yes")):
             with LOCK: STATE.update({"status":"archiving_legacy_evidence","db":"archiving"})
             log("[archive] starting verified legacy evidence migration")
             from archive_existing import run_legacy_archive
