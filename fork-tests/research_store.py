@@ -97,8 +97,8 @@ DDL = [
  run_id uuid NOT NULL REFERENCES research_runs(run_id),
  checked_at timestamptz NOT NULL DEFAULT now(),
  source text NOT NULL, chain_key text NOT NULL, wallet_address text NOT NULL,
- status text NOT NULL, claimable_count integer NOT NULL DEFAULT 0,
- total_usd_estimate numeric, payload jsonb NOT NULL
+ status text NOT NULL, reward_record_count integer NOT NULL DEFAULT 0,
+ claimable_count integer NOT NULL DEFAULT 0, total_usd_estimate numeric, payload jsonb NOT NULL
 )""",
 """CREATE INDEX IF NOT EXISTS reward_claim_checks_wallet_idx
  ON rewards.claim_checks(wallet_address, source, checked_at DESC)""",
@@ -277,12 +277,12 @@ class ResearchStore:
     def reward_claim_check(self, run_id: str, row: dict):
         with self.connect() as conn, conn.cursor() as cur:
             cur.execute("""INSERT INTO rewards.claim_checks
-                (run_id,source,chain_key,wallet_address,status,claimable_count,total_usd_estimate,payload)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING claim_check_id""",
+                (run_id,source,chain_key,wallet_address,status,reward_record_count,claimable_count,total_usd_estimate,payload)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING claim_check_id""",
                 (run_id, row.get("source") or "unknown", row.get("chain_key") or "unknown",
                  row.get("wallet_address"), row.get("status") or "unknown",
-                 int(row.get("claimable_count") or 0), row.get("total_usd_estimate"),
-                 Jsonb(_json_safe(row.get("payload") or {}))))
+                 int(row.get("reward_record_count") or 0), int(row.get("claimable_count") or 0),
+                 row.get("total_usd_estimate"), Jsonb(_json_safe(row.get("payload") or {}))))
             result = cur.fetchone()[0]
             conn.commit()
             return result
