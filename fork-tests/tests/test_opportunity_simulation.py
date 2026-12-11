@@ -1,8 +1,9 @@
+import inspect
 import unittest
 from unittest.mock import patch
 
 from opportunity_simulation import _gas_snapshot, _rpc_on_chain, _tx_context
-from research_store import DDL
+from research_store import DDL, ResearchStore
 
 
 class OpportunitySimulationTests(unittest.TestCase):
@@ -11,6 +12,11 @@ class OpportunitySimulationTests(unittest.TestCase):
         self.assertIn("rewards.chain_gas_observations", sql)
         self.assertIn("rewards.opportunity_simulations", sql)
         self.assertIn("opportunity_simulations_run_reward_uq", sql)
+
+    def test_migration_drops_legacy_unique_constraint_for_retry_attempts(self):
+        migration_source = inspect.getsource(ResearchStore.migrate)
+        self.assertIn("opportunity_simulations_source_chain_key_reward_kind_reward_key", migration_source)
+        self.assertIn("opportunity_simulations_run_reward_uq", migration_source)
 
     def test_gas_snapshot_uses_live_chain_rpc_values_and_checks_chain_id(self):
         def fake_rpc(url, method, params=None, timeout=12):
