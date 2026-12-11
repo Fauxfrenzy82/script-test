@@ -163,6 +163,8 @@ class RewardIntelligenceTests(unittest.TestCase):
         self.assertEqual(result["opportunities"], 1)
         self.assertEqual(result["campaigns"], 1)
         self.assertTrue(any(row["reward_kind"] == "campaign" for row in store.rows))
+        self.assertEqual(result["claimability"]["status"], "wallet_address_required")
+        self.assertIsNone(result["claimability"]["claimable_rewards_confirmed"])
         self.assertEqual(len(store.valuations), 0)
 
 
