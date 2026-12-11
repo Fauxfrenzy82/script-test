@@ -239,7 +239,12 @@ def _simulate_one(store, run_id, opportunity, gas):
 def collect_opportunity_simulations(store, run_id):
     limit = max(1, min(5000, int(os.getenv("OPPORTUNITY_SIMULATION_BACKFILL_LIMIT", "2000"))))
     pending = _load_unchecked_opportunities(store, limit)
-    chains = sorted({row["chain_key"] for row in pending if row["chain_key"] in EVM_CHAINS})
+    with store.connect() as conn:
+        chain_rows = conn.execute(
+            "SELECT DISTINCT chain_key FROM rewards.reward_observations WHERE reward_kind = ANY(%s)",
+            (list(REWARD_KINDS),)
+        ).fetchall()
+    chains = sorted({row[0] for row in chain_rows if row and row[0] in EVM_CHAINS})
     gas = {}
     summary = {"ok": True, "gas_chains": {}, "opportunities_seen": len(pending), "simulated": 0, "preflight_only": 0, "hold_no_transaction": 0, "failures": [], "pending_limit": limit}
     for chain in chains:
