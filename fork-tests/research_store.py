@@ -160,9 +160,10 @@ DDL = [
  gas_cost_native numeric,
  revert_reason text,
  payload jsonb NOT NULL,
- created_at timestamptz NOT NULL DEFAULT now(),
- UNIQUE(source,chain_key,reward_kind,reward_id)
+ created_at timestamptz NOT NULL DEFAULT now()
 )""",
+"""CREATE UNIQUE INDEX IF NOT EXISTS opportunity_simulations_run_reward_uq
+ ON rewards.opportunity_simulations(run_id,reward_observation_id)""",
 """CREATE INDEX IF NOT EXISTS opportunity_simulations_status_idx
  ON rewards.opportunity_simulations(status, chain_key, created_at DESC)"""
 ]
@@ -200,6 +201,9 @@ class ResearchStore:
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (3, %s) ON CONFLICT (version) DO NOTHING", ("persistent active network selection",))
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (4, %s) ON CONFLICT (version) DO NOTHING", ("isolated reward intelligence observations, claim checks and valuations",))
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (5, %s) ON CONFLICT (version) DO NOTHING", ("live chain gas snapshots and per-opportunity simulation/preflight evidence",))
+                cur.execute("ALTER TABLE rewards.opportunity_simulations DROP CONSTRAINT IF EXISTS opportunity_simulations_source_chain_key_reward_kind_reward_id_key")
+                cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS opportunity_simulations_run_reward_uq ON rewards.opportunity_simulations(run_id,reward_observation_id)")
+                cur.execute("INSERT INTO schema_migrations(version, description) VALUES (6, %s) ON CONFLICT (version) DO NOTHING", ("retry transiently unavailable opportunity simulations and preserve each attempt",))
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS storage_backend text")
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS object_key text")
                 cur.execute("ALTER TABLE protocol_observations ADD COLUMN IF NOT EXISTS observation_key text")
