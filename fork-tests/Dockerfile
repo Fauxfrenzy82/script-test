@@ -12,7 +12,7 @@ ENV PATH="/opt/venv/bin:${PATH}"
 RUN pip install --no-cache-dir "psycopg[binary]>=3.2,<4" "boto3>=1.35,<2"
 
 RUN [ -d lib/forge-std ] || git clone --depth 1 https://github.com/foundry-rs/forge-std lib/forge-std
-RUN python3 -m py_compile runner.py research_store.py collectors.py market_discovery.py opportunity_engine.py advanced_research.py chain_registry.py gas_intelligence.py capital_intelligence.py storage_archive.py archive_existing.py
+RUN python3 -m py_compile runner.py research_store.py collectors.py market_discovery.py opportunity_engine.py advanced_research.py reward_intelligence.py chain_registry.py gas_intelligence.py capital_intelligence.py storage_archive.py archive_existing.py
 RUN python3 -m unittest discover -s tests -v
 RUN forge build
 RUN mkdir -p logs
