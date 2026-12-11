@@ -13,6 +13,7 @@ from gas_intelligence import collect_gas_intelligence
 from capital_intelligence import collect_capital_universe, collect_capital_allocation
 from storage_archive import EvidenceArchive
 from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config, discover_beefy_fork_target
+from reward_intelligence import collect_reward_intelligence
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -191,6 +192,9 @@ def research_cycle():
         log(f"[run:{run_id}] started active_chain={network}")
         advanced=collect_advanced_research(STORE,run_id)
         log(f"[run:{run_id}] Advanced research={json.dumps(advanced,sort_keys=True,default=str)[:5000]}")
+        rewards=collect_reward_intelligence(STORE,run_id)
+        log(f"[run:{run_id}] Reward intelligence={json.dumps(rewards,sort_keys=True,default=str)[:5000]}")
+        if not rewards.get("ok"): warnings.append("reward_intelligence:one or more reward sources unavailable or persistence failed")
         if not advanced.get("ok"): warnings.append("advanced_research:one or more sources unavailable or awaiting configuration")
         gas_intelligence=collect_gas_intelligence(STORE,run_id)
         log(f"[run:{run_id}] Gas intelligence={json.dumps(gas_intelligence,sort_keys=True,default=str)[:3500]}")
@@ -243,7 +247,7 @@ def research_cycle():
         failed=[r for r in results if r["outcome"] in ("failed","error")]
         skipped=[r for r in results if r["outcome"]=="skipped"]
         status="completed_with_errors" if errors or failed else ("completed_partial" if skipped else "completed")
-        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"defillama":defi,"market_discovery":markets,"opportunities":opportunities,"market_quotes":market_quotes,"advanced_research":advanced,"gas_intelligence":gas_intelligence,"capital_universe":capital_universe,"capital_allocation":capital_allocation,"suites":results,"errors":errors,"warnings":warnings}
+        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"defillama":defi,"market_discovery":markets,"opportunities":opportunities,"market_quotes":market_quotes,"advanced_research":advanced,"reward_intelligence":rewards,"gas_intelligence":gas_intelligence,"capital_universe":capital_universe,"capital_allocation":capital_allocation,"suites":results,"errors":errors,"warnings":warnings}
         STORE.artifact(run_id,"run_summary","run-summary.json",json.dumps(summary,sort_keys=True,default=str))
         STORE.finish_run(run_id,status,"; ".join(errors+[r.get("error","") for r in failed if r.get("error")]))
         with LOCK: STATE.update({"status":status,"finished_at":utc(),"db":"connected","last_error":None if not errors else "; ".join(errors)[:1200]})
