@@ -268,6 +268,6 @@ def collect_opportunity_simulations(store, run_id):
                 else: summary["preflight_only"] += 1
             except Exception as exc:
                 summary["failures"].append("persist_or_simulation:" + type(exc).__name__)
-    summary["ok"] = not summary["failures"] and (bool(pending) or not chains)
+    summary["ok"] = not summary["failures"] and (bool(gas) or not chains)
     summary["interpretation"] = "Only source-supplied complete transactions are eth_call/eth_estimateGas simulated. Other opportunities receive live chain gas snapshots and contract/eligibility preflight; missing transaction context is never replaced with assumed gas units."
     return summary
