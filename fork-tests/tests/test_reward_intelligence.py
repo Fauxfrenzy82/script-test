@@ -83,6 +83,29 @@ class RewardIntelligenceTests(unittest.TestCase):
         self.assertTrue(any(row["reward_kind"] == "boost" for row in store.rows))
         self.assertTrue(any(row["reward_kind"] == "bifi_buyback" for row in store.rows))
 
+    def test_claim_meter_prices_only_confirmed_wallet_claims(self):
+        token = "0x" + "77" * 20
+        rows = [
+            {"reward_kind": "campaign", "source": "merkl", "chain_key": "base",
+             "reward_token_address": "0x" + "55" * 20},
+            {"reward_kind": "wallet_reward", "source": "merkl", "chain_key": "base",
+             "eligibility_status": "record_returned_claimability_unconfirmed",
+             "reward_token_address": "0x" + "66" * 20},
+            {"reward_kind": "wallet_reward", "source": "merkl", "chain_key": "base",
+             "eligibility_status": "claimable_confirmed_by_api", "reward_id": "wallet-1",
+             "wallet_address": "0x" + "88" * 20, "reward_token_address": token,
+             "reward_token_decimals": 6, "amount_raw": "2500000", "reward_token_symbol": "USDC"},
+        ]
+        store = FakeStore()
+        with patch("reward_intelligence._http_json", return_value={
+            "coins": {"base:" + token: {"price": 1.0, "timestamp": 1800000000, "symbol": "USDC"}}}):
+            result = value_reward_tokens(store, "run-id", rows)
+        self.assertEqual(result["priced"], 1)
+        self.assertEqual(len(store.valuations), 1)
+        self.assertEqual(store.valuations[0]["reward_id"], "wallet-1")
+        self.assertEqual(store.valuations[0]["gross_usd"], 2.5)
+        self.assertIsNone(store.valuations[0]["net_usd"])
+
     def test_merkl_campaigns_are_persisted_and_token_priced(self):
         token = "0x" + "44" * 20
         opportunity = {
