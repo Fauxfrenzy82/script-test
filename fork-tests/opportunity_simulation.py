@@ -107,6 +107,8 @@ def _median_gas_history(store, chain):
 
 
 def _persist_gas(store, run_id, snapshot, median):
+    if isinstance(snapshot.get("observed_at"), datetime):
+        snapshot["observed_at"] = snapshot["observed_at"].isoformat()
     gas = Decimal(snapshot["gas_price_wei"])
     if median is None:
         analysis = "baseline_no_24h_history"
@@ -193,10 +195,10 @@ def _simulate_one(store, run_id, opportunity, gas):
                 cost_wei = Decimal(gas_units) * Decimal(gas["gas_price_wei"])
                 result.update({
                     "status": "simulated_success", "simulation_type": "eth_call_and_estimate_gas",
-                    "gas_limit": gas_units, "gas_used": gas_units, "gas_cost_wei": str(int(cost_wei)),
+                    "gas_limit": gas_units, "gas_used": None, "gas_cost_wei": str(int(cost_wei)),
                     "gas_cost_native": str(cost_wei / Decimal(10**18)),
                     "payload": {**result["payload"], "transaction_context": "source_supplied_complete_transaction",
-                                "gas_cost_basis": "eth_estimateGas multiplied by same-block eth_gasPrice; not a mined receipt"},
+                                "gas_cost_basis": "eth_estimateGas gas units multiplied by same-snapshot eth_gasPrice; not a mined receipt or guaranteed final cost"},
                 })
             except Exception as exc:
                 result["status"] = "simulation_reverted_or_rpc_error"
