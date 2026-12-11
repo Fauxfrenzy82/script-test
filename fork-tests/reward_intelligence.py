@@ -117,12 +117,13 @@ def _campaign_row(chain, opportunity, campaign, index):
 
 
 def collect_beefy_rewards(store, run_id):
-    summary = {"ok": True, "chains": {}, "boosts": 0, "bifi_records": 0, "errors": []}
+    summary = {"ok": True, "chains": {}, "boosts": 0, "bifi_records": 0, "successful_endpoints": 0, "errors": []}
     rows = []
     try:
         vaults = _http_json(BEEFY_API + "/vaults", timeout=35)
         if not isinstance(vaults, list):
             raise ValueError("Beefy /vaults response is not a list")
+        summary["successful_endpoints"] += 1
         for vault in vaults:
             if not isinstance(vault, dict):
                 continue
@@ -147,6 +148,7 @@ def collect_beefy_rewards(store, run_id):
         chain_rows = []
         try:
             boosts = _items(_http_json(BEEFY_API + "/boosts/" + chain, timeout=25))
+            summary["successful_endpoints"] += 1
             for boost in boosts:
                 if not isinstance(boost, dict):
                     continue
@@ -174,6 +176,7 @@ def collect_beefy_rewards(store, run_id):
 
     try:
         fees = _http_json(BEEFY_API + "/fees", timeout=25)
+        summary["successful_endpoints"] += 1
         if isinstance(fees, dict):
             for key, fee in fees.items():
                 if not isinstance(fee, dict):
@@ -194,6 +197,7 @@ def collect_beefy_rewards(store, run_id):
 
     try:
         buybacks = _http_json(BEEFY_API + "/bifibuyback", timeout=25)
+        summary["successful_endpoints"] += 1
         if isinstance(buybacks, dict):
             for chain, data in buybacks.items():
                 if not isinstance(data, dict):
@@ -215,7 +219,7 @@ def collect_beefy_rewards(store, run_id):
     except Exception as exc:
         summary["ok"] = False
         summary["errors"].append("persist:" + type(exc).__name__ + ":" + str(exc)[:180])
-    summary["ok"] = summary["ok"] and not any(x.startswith("persist:") for x in summary["errors"])
+    summary["ok"] = summary["ok"] and summary["successful_endpoints"] > 0 and not any(x.startswith("persist:") for x in summary["errors"])
     summary["interpretation"] = (
         "Beefy boosts and BIFI protocol-level fee/buyback indicators are discovered. "
         "A boost or protocol fee share is not wallet income; deposit, staking, lockup, "
@@ -335,7 +339,7 @@ def collect_merkl_rewards(store, run_id):
     except Exception as exc:
         summary["ok"] = False
         summary["errors"].append("persist:" + type(exc).__name__ + ":" + str(exc)[:180])
-    summary["ok"] = summary["ok"] and not any(x.startswith("persist:") for x in summary["errors"])
+    summary["ok"] = summary["ok"] and (summary["opportunities"] > 0 or not summary["errors"]) and not any(x.startswith("persist:") for x in summary["errors"])
     summary["interpretation"] = (
         "Live Merkl opportunities and campaign terms are discovery evidence. Wallet rewards are queried only "
         "when REWARD_WALLET_ADDRESS or MERKL_WALLET_ADDRESS is configured. A returned reward record is not "
