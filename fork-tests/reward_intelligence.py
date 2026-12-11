@@ -362,7 +362,8 @@ def value_reward_tokens(store, run_id, rows):
         chain = row.get("chain_key")
         if address and chain in CHAINS:
             unique[(chain, address.lower())] = row
-    for (chain, address), row in list(unique.items())[:100]:
+    max_tokens = max(1, min(100, int(os.getenv("REWARD_MAX_PRICE_TOKENS", "30"))))
+    for (chain, address), row in list(unique.items())[:max_tokens]:
         key = f"{chain}:{address}"
         try:
             data = _http_json(PRICE_API + "/" + urllib.parse.quote(key, safe=":"), timeout=18)
@@ -392,6 +393,7 @@ def value_reward_tokens(store, run_id, rows):
         except Exception as exc:
             summary["unpriced"] += 1
             summary["errors"].append(chain + ":" + type(exc).__name__)
+    summary["skipped_price_tokens"] = max(0, len(unique) - max_tokens)
     summary["interpretation"] = "Current indicative spot prices only. Gross reward valuation is not realized value; gas, slippage, lockups, dilution and claim eligibility are not netted."
     return summary
 
