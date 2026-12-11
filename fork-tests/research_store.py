@@ -165,7 +165,19 @@ DDL = [
 """CREATE UNIQUE INDEX IF NOT EXISTS opportunity_simulations_run_reward_uq
  ON rewards.opportunity_simulations(run_id,reward_observation_id)""",
 """CREATE INDEX IF NOT EXISTS opportunity_simulations_status_idx
- ON rewards.opportunity_simulations(status, chain_key, created_at DESC)"""
+ ON rewards.opportunity_simulations(status, chain_key, created_at DESC)""",
+"""CREATE TABLE IF NOT EXISTS rewards.claim_profitability_assessments (
+ claim_assessment_id bigserial PRIMARY KEY, run_id uuid NOT NULL REFERENCES research_runs(run_id),
+ assessed_at timestamptz NOT NULL DEFAULT now(), wallet_address text NOT NULL,
+ source text NOT NULL, chain_key text NOT NULL, reward_id text NOT NULL, token_address text,
+ token_symbol text, token_decimals integer, amount_raw numeric(78,0), amount_units numeric,
+ token_price_usd numeric, gross_reward_usd numeric, gas_price_wei numeric(78,0), gas_units bigint,
+ gas_cost_native numeric, native_price_usd numeric, gas_cost_usd numeric, net_claim_value_usd numeric,
+ claimability_status text NOT NULL, simulation_status text NOT NULL, verdict text NOT NULL,
+ evidence jsonb NOT NULL DEFAULT '{}'::jsonb
+)""",
+"""CREATE INDEX IF NOT EXISTS claim_profitability_wallet_idx
+ ON rewards.claim_profitability_assessments(wallet_address, assessed_at DESC)"""
 ]
 
 def utcnow():
@@ -208,6 +220,7 @@ class ResearchStore:
                 cur.execute("ALTER TABLE rewards.opportunity_simulations DROP CONSTRAINT IF EXISTS opportunity_simulations_source_chain_key_reward_kind_reward_id_key")
                 cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS opportunity_simulations_run_reward_uq ON rewards.opportunity_simulations(run_id,reward_observation_id)")
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (7, %s) ON CONFLICT (version) DO NOTHING", ("drop legacy truncated uniqueness constraint so transient RPC failures can be retried",))
+                cur.execute("INSERT INTO schema_migrations(version, description) VALUES (8, %s) ON CONFLICT (version) DO NOTHING", ("wallet-specific claim profitability assessments, isolated from APR discovery",))
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS storage_backend text")
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS object_key text")
                 cur.execute("ALTER TABLE protocol_observations ADD COLUMN IF NOT EXISTS observation_key text")
@@ -346,6 +359,35 @@ class ResearchStore:
             result = cur.fetchone()[0]
             conn.commit()
             return result
+
+    def claim_profitability_assessment(self, run_id: str, row: dict):
+        def dec(value):
+            if value is None or value == "":
+                return None
+            try:
+                number = Decimal(str(value))
+                return number if number.is_finite() else None
+            except (InvalidOperation, ValueError, TypeError):
+                return None
+        with self.connect() as conn, conn.cursor() as cur:
+            cur.execute("""INSERT INTO rewards.claim_profitability_assessments
+              (run_id,wallet_address,source,chain_key,reward_id,token_address,token_symbol,token_decimals,
+               amount_raw,amount_units,token_price_usd,gross_reward_usd,gas_price_wei,gas_units,
+               gas_cost_native,native_price_usd,gas_cost_usd,net_claim_value_usd,
+               claimability_status,simulation_status,verdict,evidence)
+              VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+              RETURNING claim_assessment_id""",
+              (run_id,row.get("wallet_address"),row.get("source"),row.get("chain_key"),row.get("reward_id"),
+               row.get("token_address"),row.get("token_symbol"),row.get("token_decimals"),
+               dec(row.get("amount_raw")),dec(row.get("amount_units")),dec(row.get("token_price_usd")),
+               dec(row.get("gross_reward_usd")),dec(row.get("gas_price_wei")),row.get("gas_units"),
+               dec(row.get("gas_cost_native")),dec(row.get("native_price_usd")),dec(row.get("gas_cost_usd")),
+               dec(row.get("net_claim_value_usd")),row.get("claimability_status") or "unknown",
+               row.get("simulation_status") or "not_simulated",row.get("verdict") or "not_evaluated",
+               Jsonb(_json_safe(row.get("evidence") or {}))))
+            result=cur.fetchone()
+            conn.commit()
+            return result[0] if result else None
 
     def reward_valuation(self, run_id: str, row: dict):
         def dec(value):
