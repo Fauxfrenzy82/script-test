@@ -1,8 +1,9 @@
+import inspect
 import unittest
 from unittest.mock import patch
 
-from opportunity_simulation import _gas_snapshot, _tx_context
-from research_store import DDL
+from opportunity_simulation import _gas_snapshot, _rpc_on_chain, _tx_context
+from research_store import DDL, ResearchStore
 
 
 class OpportunitySimulationTests(unittest.TestCase):
