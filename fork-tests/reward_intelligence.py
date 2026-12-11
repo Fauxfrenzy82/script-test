@@ -340,13 +340,14 @@ def collect_merkl_rewards(store, run_id):
     wallet = (os.getenv("REWARD_WALLET_ADDRESS") or os.getenv("MERKL_WALLET_ADDRESS") or "").strip().lower()
     summary["claimability"] = {
         "wallet_configured": bool(wallet), "wallet_checks_completed": 0,
-        "wallet_reward_records": 0, "claimable_rewards_confirmed": 0,
+        "wallet_reward_records": 0 if wallet else None, "claimable_rewards_confirmed": 0 if wallet else None,
         "gross_claimable_usd": None, "net_claim_value_usd": None,
         "net_profitability_evaluated": False,
         "status": "wallet_address_required" if not wallet else "checking_wallet",
     }
     if wallet:
         if not _address(wallet):
+            summary["claimability"]["status"] = "invalid_wallet_address"
             summary["errors"].append("wallet:configured reward wallet address is invalid")
         else:
             for chain, chain_id in CHAINS.items():
@@ -406,7 +407,7 @@ def collect_merkl_rewards(store, run_id):
                 except Exception as exc:
                     summary["errors"].append("wallet:" + chain + ":" + type(exc).__name__ + ":" + str(exc)[:140])
 
-    if wallet:
+    if wallet and _address(wallet):
         summary["claimability"]["status"] = (
             "scan_complete" if summary["claimability"]["wallet_checks_completed"] == len(CHAINS)
             else "partial_scan"
