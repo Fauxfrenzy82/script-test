@@ -14,6 +14,7 @@ from capital_intelligence import collect_capital_universe, collect_capital_alloc
 from storage_archive import EvidenceArchive
 from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config, discover_beefy_fork_target
 from reward_intelligence import collect_reward_intelligence
+from opportunity_simulation import collect_opportunity_simulations
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -30,7 +31,10 @@ def _collect_rewards(run_id, network=None):
     if not REWARD_LOCK.acquire(blocking=False):
         return {"ok": True, "skipped": True, "reason": "reward scan already active"}
     try:
-        return collect_reward_intelligence(STORE, run_id)
+        rewards = collect_reward_intelligence(STORE, run_id)
+        simulations = collect_opportunity_simulations(STORE, run_id)
+        return {"ok": rewards.get("ok", False) and simulations.get("ok", False),
+                "reward_intelligence": rewards, "opportunity_simulations": simulations}
     finally:
         REWARD_LOCK.release()
 

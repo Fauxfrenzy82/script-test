@@ -113,7 +113,58 @@ DDL = [
  assumptions jsonb NOT NULL
 )""",
 """CREATE INDEX IF NOT EXISTS reward_valuations_lookup_idx
- ON rewards.valuations(source, chain_key, reward_id, valued_at DESC)"""
+ ON rewards.valuations(source, chain_key, reward_id, valued_at DESC)""",
+"""CREATE TABLE IF NOT EXISTS rewards.chain_gas_observations (
+ gas_observation_id bigserial PRIMARY KEY,
+ run_id uuid NOT NULL REFERENCES research_runs(run_id),
+ observed_at timestamptz NOT NULL,
+ chain_key text NOT NULL,
+ chain_id bigint NOT NULL,
+ block_number bigint,
+ block_hash text,
+ gas_price_wei numeric(78,0) NOT NULL,
+ base_fee_wei numeric(78,0),
+ priority_fee_wei numeric(78,0),
+ native_symbol text NOT NULL,
+ rpc_latency_ms double precision,
+ endpoint_class text NOT NULL,
+ status text NOT NULL,
+ gas_market_condition text,
+ median_24h_gas_price_wei numeric(78,0),
+ vs_24h_median_percent double precision,
+ payload jsonb NOT NULL
+)""",
+"""CREATE INDEX IF NOT EXISTS chain_gas_observations_lookup_idx
+ ON rewards.chain_gas_observations(chain_key, observed_at DESC)""",
+"""CREATE TABLE IF NOT EXISTS rewards.opportunity_simulations (
+ opportunity_simulation_id bigserial PRIMARY KEY,
+ run_id uuid NOT NULL REFERENCES research_runs(run_id),
+ reward_observation_id bigint NOT NULL REFERENCES rewards.reward_observations(reward_observation_id),
+ source text NOT NULL,
+ chain_key text NOT NULL,
+ chain_id bigint,
+ reward_kind text NOT NULL,
+ reward_id text NOT NULL,
+ protocol text,
+ gas_observation_id bigint REFERENCES rewards.chain_gas_observations(gas_observation_id),
+ block_number bigint,
+ gas_price_wei numeric(78,0),
+ base_fee_wei numeric(78,0),
+ priority_fee_wei numeric(78,0),
+ target_address text,
+ simulation_type text NOT NULL,
+ status text NOT NULL,
+ gas_limit bigint,
+ gas_used bigint,
+ gas_cost_wei numeric(78,0),
+ gas_cost_native numeric,
+ revert_reason text,
+ payload jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(source,chain_key,reward_kind,reward_id)
+)""",
+"""CREATE INDEX IF NOT EXISTS opportunity_simulations_status_idx
+ ON rewards.opportunity_simulations(status, chain_key, created_at DESC)"""
 ]
 
 def utcnow():
@@ -148,6 +199,7 @@ class ResearchStore:
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (2, %s) ON CONFLICT (version) DO NOTHING", ("historical price evidence and USD economics",))
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (3, %s) ON CONFLICT (version) DO NOTHING", ("persistent active network selection",))
                 cur.execute("INSERT INTO schema_migrations(version, description) VALUES (4, %s) ON CONFLICT (version) DO NOTHING", ("isolated reward intelligence observations, claim checks and valuations",))
+                cur.execute("INSERT INTO schema_migrations(version, description) VALUES (5, %s) ON CONFLICT (version) DO NOTHING", ("live chain gas snapshots and per-opportunity simulation/preflight evidence",))
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS storage_backend text")
                 cur.execute("ALTER TABLE raw_artifacts ADD COLUMN IF NOT EXISTS object_key text")
                 cur.execute("ALTER TABLE protocol_observations ADD COLUMN IF NOT EXISTS observation_key text")
