@@ -297,6 +297,13 @@ def collect_merkl_rewards(store, run_id):
         summary["campaigns"] += campaign_count
 
     wallet = (os.getenv("REWARD_WALLET_ADDRESS") or os.getenv("MERKL_WALLET_ADDRESS") or "").strip().lower()
+    summary["claimability"] = {
+        "wallet_configured": bool(wallet), "wallet_checks_completed": 0,
+        "wallet_reward_records": 0, "claimable_rewards_confirmed": 0,
+        "gross_claimable_usd": None, "net_claim_value_usd": None,
+        "net_profitability_evaluated": False,
+        "status": "wallet_address_required" if not wallet else "checking_wallet",
+    }
     if wallet:
         if not _address(wallet):
             summary["errors"].append("wallet:configured reward wallet address is invalid")
@@ -324,7 +331,8 @@ def collect_merkl_rewards(store, run_id):
                             item, reward_token_address=_address(token.get("address") or item.get("tokenAddress")),
                             reward_token_symbol=token.get("symbol") or item.get("symbol"),
                             reward_token_decimals=token.get("decimals") if isinstance(token.get("decimals"), int) else None,
-                            amount_raw=str(item.get("amount") or item.get("claimableAmount") or ""),
+                            amount_raw=str(item.get("amountRaw") or item.get("amount") or item.get("claimableAmount") or ""),
+                            amount_units=str(item.get("amountFormatted") or item.get("claimableAmountFormatted") or item.get("amountDecimal") or "") or None,
                             wallet_address=wallet, eligibility_status="claimable_confirmed_by_api" if is_claimable else "record_returned_claimability_unconfirmed",
                             claim_url="https://app.merkl.xyz/",
                         ))
@@ -335,6 +343,9 @@ def collect_merkl_rewards(store, run_id):
                     })
                     summary["chains"][chain]["wallet_reward_records"] = len(reward_records)
                     summary["chains"][chain]["wallet_claimable_records_confirmed"] = claimable_count
+                    summary["claimability"]["wallet_checks_completed"] += 1
+                    summary["claimability"]["wallet_reward_records"] += len(reward_records)
+                    summary["claimability"]["claimable_rewards_confirmed"] += claimable_count
                 except Exception as exc:
                     summary["errors"].append("wallet:" + chain + ":" + type(exc).__name__ + ":" + str(exc)[:140])
 
@@ -360,10 +371,13 @@ def value_reward_tokens(store, run_id, rows):
     for row in rows:
         address = row.get("reward_token_address")
         chain = row.get("chain_key")
-        if address and chain in CHAINS:
-            unique[(chain, address.lower())] = row
+        # The claim meter excludes APR campaigns, protocol budgets and unverified wallet records.
+        if (row.get("reward_kind") == "wallet_reward"
+                and row.get("eligibility_status") == "claimable_confirmed_by_api"
+                and address and chain in CHAINS):
+            unique[(chain, address.lower(), row.get("reward_id"))] = row
     max_tokens = max(1, min(100, int(os.getenv("REWARD_MAX_PRICE_TOKENS", "30"))))
-    for (chain, address), row in list(unique.items())[:max_tokens]:
+    for (chain, address, reward_id), row in list(unique.items())[:max_tokens]:
         key = f"{chain}:{address}"
         try:
             data = _http_json(PRICE_API + "/" + urllib.parse.quote(key, safe=":"), timeout=18)
@@ -378,7 +392,7 @@ def value_reward_tokens(store, run_id, rows):
             grade = "indicative_gross_only_costs_unknown" if gross is not None else "price_only_or_amount_unknown"
             store.reward_valuation(run_id, {
                 "source": row.get("source"), "chain_key": chain,
-                "reward_id": row.get("reward_id"), "token_address": address,
+                "reward_id": reward_id, "token_address": address,
                 "token_symbol": row.get("reward_token_symbol") or coin.get("symbol"),
                 "token_price_usd": price, "token_price_timestamp": _epoch(coin.get("timestamp")),
                 "amount_units": amount, "gross_usd": gross,
@@ -386,6 +400,19 @@ def value_reward_tokens(store, run_id, rows):
                 "evidence_grade": grade,
                 "assumptions": {"price_source": "DefiLlama current token price", "net_value_not_calculated": True},
             })
+            if hasattr(store, "claim_profitability_assessment"):
+                store.claim_profitability_assessment(run_id, {
+                    "wallet_address": row.get("wallet_address"), "source": row.get("source"),
+                    "chain_key": chain, "reward_id": reward_id, "token_address": address,
+                    "token_symbol": row.get("reward_token_symbol") or coin.get("symbol"),
+                    "token_decimals": decimals, "amount_raw": raw, "amount_units": amount,
+                    "token_price_usd": price, "gross_reward_usd": gross,
+                    "claimability_status": "confirmed_by_source_api",
+                    "simulation_status": "awaiting_exact_claim_transaction_context",
+                    "verdict": "not_evaluated_gas_unknown",
+                    "evidence": {"price_source": "DefiLlama", "claim_source": "Merkl wallet rewards API",
+                                 "gas_estimation": "not attempted; no verified complete claim transaction context"},
+                })
             if price is not None:
                 summary["priced"] += 1
             else:
@@ -394,7 +421,7 @@ def value_reward_tokens(store, run_id, rows):
             summary["unpriced"] += 1
             summary["errors"].append(chain + ":" + type(exc).__name__)
     summary["skipped_price_tokens"] = max(0, len(unique) - max_tokens)
-    summary["interpretation"] = "Current indicative spot prices only. Gross reward valuation is not realized value; gas, slippage, lockups, dilution and claim eligibility are not netted."
+    summary["interpretation"] = "Only wallet-specific, API-confirmed claimable rewards are priced for the claim meter. Gas and net value remain unevaluated until a complete source-provided claim transaction can be simulated."
     return summary
 
 
