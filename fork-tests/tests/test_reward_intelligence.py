@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from reward_intelligence import _address, _campaign_row, _epoch, _num, collect_beefy_rewards, collect_merkl_rewards
+from reward_intelligence import _address, _campaign_row, _epoch, _num, collect_beefy_rewards, collect_merkl_rewards, value_reward_tokens
 from research_store import DDL
 
 
