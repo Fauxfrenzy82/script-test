@@ -1,7 +1,7 @@
 import unittest
 from decimal import Decimal
 
-from permissionless_harvest import (_active_polygon_vault, _catalogue_diagnostics, _databarn_polygon_inventory, _harvest_on_deposit, evaluate_economics)
+from permissionless_harvest import (_active_polygon_vault, _catalogue_diagnostics, _databarn_polygon_inventory, _harvest_on_deposit, _live_polygon_vault_candidates, evaluate_economics)
 from research_store import DDL
 
 
@@ -14,6 +14,17 @@ class PermissionlessHarvestTests(unittest.TestCase):
         self.assertFalse(_active_polygon_vault({**active, "chain": "ethereum"}))
         self.assertFalse(_active_polygon_vault({**active, "status": "eol"}))
         self.assertFalse(_active_polygon_vault({**active, "strategy": "not-an-address"}))
+
+    def test_live_vault_fallback_keeps_only_active_polygon_strategies(self):
+        active = {"id": "polygon-live", "chain": "polygon", "status": "active",
+                  "strategy": "0x" + "11" * 20}
+        retired = {"id": "polygon-old", "chain": "polygon", "status": "eol",
+                   "strategy": "0x" + "22" * 20}
+        other_chain = {"id": "base-live", "chain": "base", "status": "active",
+                       "strategy": "0x" + "33" * 20}
+        missing_strategy = {"id": "polygon-no-strategy", "chain": "polygon", "status": "active"}
+        self.assertEqual(_live_polygon_vault_candidates(
+            [active, retired, other_chain, missing_strategy]), [active])
 
     def test_catalogue_diagnostics_expose_filter_mismatches(self):
         report = _catalogue_diagnostics([
