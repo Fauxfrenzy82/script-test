@@ -88,7 +88,6 @@ def _wallet_address() -> str:
     private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
     if private_key:
         from web3 import Web3
-    from web3.middleware import ExtraDataToPOAMiddleware
         derived = Web3().eth.account.from_key(private_key).address
         if configured and configured.lower() != derived.lower():
             raise ValueError("REWARD_WALLET_ADDRESS does not match the Polygon execution key")
@@ -132,6 +131,7 @@ def _simulate_harvest(strategy, wallet: str, web3) -> tuple[str, int]:
 def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
     """Scan active Polygon Beefy vaults and persist caller-fee simulations only."""
     from web3 import Web3
+    from web3.middleware import ExtraDataToPOAMiddleware
 
     rpc_url = (os.getenv("POLYGON_RPC_URL") or "").strip()
     if not rpc_url:
