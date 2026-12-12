@@ -17,6 +17,7 @@ _LAST_ARTIFACT_AT = 0.0
 POLYGON_CHAIN_ID = 137
 AAVE_V3_POLYGON_POOL = "0x794a61358D6845594F94c1DB02A252b5b4814aD"
 MORPHO_FLASHLOAN_SIGNATURE = "flashLoan(address,uint256,bytes)"
+MORPHO_BLUE_POLYGON = "0x1bF0c2541F820E775182832f06c0B7Fc27A25f67"
 AAVE_FLASHLOAN_SIGNATURE = "flashLoanSimple(address,address,uint256,bytes,uint16)"
 
 
@@ -46,7 +47,7 @@ def scan_flashloan_providers(store: Any, run_id: str, network: str = "polygon") 
         configured = {
             "aave_v3": AAVE_V3_POLYGON_POOL,
             # Never guess this address. Populate only from Morpho's official deployment registry.
-            "morpho_blue": (os.getenv("MORPHO_BLUE_ADDRESS_POLYGON") or "").strip(),
+            "morpho_blue": (os.getenv("MORPHO_BLUE_ADDRESS_POLYGON") or MORPHO_BLUE_POLYGON).strip(),
         }
         providers = []
         for name, raw_address in configured.items():
