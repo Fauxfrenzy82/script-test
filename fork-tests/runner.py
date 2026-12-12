@@ -18,6 +18,7 @@ from reward_execution import run_polygon_merkl_claim
 from wallet_diagnostic import run_polygon_wallet_diagnostic
 from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
+from continuous_scanner import PolygonBlockWatcher
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -30,6 +31,14 @@ REWARD_LOCK=threading.Lock()
 HARVEST_LOCK=threading.Lock()
 NETWORK_SWITCH_LOCK=threading.Lock()
 STORE=None
+CONTINUOUS_INTERVALS = {
+    "rewards": max(5, int(os.getenv("CONTINUOUS_MERKL_REFRESH_SECONDS", "15"))),
+    "profitability": max(10, int(os.getenv("CONTINUOUS_PROFITABILITY_REFRESH_SECONDS", "30"))),
+    "wallet_diagnostic": max(60, int(os.getenv("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", "300"))),
+    "harvest": max(15, int(os.getenv("CONTINUOUS_BEEFY_REFRESH_SECONDS", "45"))),
+}
+CONTINUOUS_LAST_RUN = {name: 0.0 for name in CONTINUOUS_INTERVALS}
+CONTINUOUS_TRIGGER_LOCK = threading.Lock()
 
 def _collect_rewards(run_id, network=None):
     if not REWARD_LOCK.acquire(blocking=False):
@@ -253,7 +262,15 @@ SCHEDULE = {
     "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
 }
 STATE["schedule"] = dict(SCHEDULE)
-STATE["next_interval_seconds"] = min(SCHEDULE.values())
+STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
+STATE["scan_mode"] = "polygon_new_heads_stream"
+STATE["next_interval_seconds"] = min(CONTINUOUS_INTERVALS.values())
+STATE["continuous_scan"] = {
+    "mode": "starting", "chain_id": 137, "latest_block": None,
+    "latest_block_hash": None, "last_block_at": None,
+    "last_merkl_scan_at": None, "last_beefy_scan_at": None,
+    "last_profitability_at": None, "last_error": None,
+}
 LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
@@ -426,16 +443,54 @@ def _deep_verification_layer(run_id, network=None):
     liquity_ok=liquity.get("outcome") in ("passed","passed_no_candidate","skipped")
     return {"ok": beefy_ok and liquity_ok, "active_chain":network, "suites": results}
 
-def scheduler():
-    # Separate clocks and worker threads: a long fork test must not stall 2-minute RPC sampling.
+def _continuous_block_received(block_number, block_hash, mode):
+    """A new Polygon block is the trigger; source adapters are debounced in seconds."""
+    now = time.monotonic()
+    with LOCK:
+        scan = STATE.setdefault("continuous_scan", {})
+        scan.update({
+            "mode": mode, "chain_id": 137, "latest_block": block_number,
+            "latest_block_hash": block_hash, "last_block_at": utc(),
+            "last_error": None,
+        })
     operations = {
-        "rpc": _rpc_layer,
         "rewards": _collect_rewards,
         "profitability": _reward_profitability_layer,
         "wallet_diagnostic": _wallet_diagnostic_layer,
         "harvest": _permissionless_harvest_layer,
     }
-    due = {name: time.monotonic() + (0 if name in ("wallet_diagnostic", "harvest") else SCHEDULE[name]) for name in operations}
+    for name, operation in operations.items():
+        with CONTINUOUS_TRIGGER_LOCK:
+            if now - CONTINUOUS_LAST_RUN[name] < CONTINUOUS_INTERVALS[name]:
+                continue
+            CONTINUOUS_LAST_RUN[name] = now
+        def launch(layer=name, fn=operation):
+            result = _scheduled_run(layer, fn)
+            with LOCK:
+                scan = STATE.setdefault("continuous_scan", {})
+                if layer == "rewards":
+                    scan["last_merkl_scan_at"] = utc()
+                elif layer == "harvest":
+                    scan["last_beefy_scan_at"] = utc()
+                elif layer == "profitability":
+                    scan["last_profitability_at"] = utc()
+                if isinstance(result, dict) and result.get("ok") is False:
+                    scan["last_error"] = str(result.get("error") or result.get("status") or "scan_failed")[:300]
+        threading.Thread(target=launch, daemon=True, name="continuous-" + name).start()
+
+
+def continuous_block_stream():
+    watcher = PolygonBlockWatcher(_continuous_block_received, log=log)
+    with LOCK:
+        STATE.setdefault("continuous_scan", {})["mode"] = "connecting"
+    watcher.run()
+
+
+def scheduler():
+    # The low-latency rewards and harvest lanes are driven by Polygon newHeads.
+    # This fallback scheduler retains only slower RPC health sampling.
+    operations = {"rpc": _rpc_layer}
+    due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
 
     def execute_and_reschedule(name, operation):
         result = _scheduled_run(name, operation)
@@ -556,4 +611,5 @@ if __name__=="__main__":
         # Run one complete evidence cycle immediately after boot; stagger independent clocks.
         threading.Thread(target=research_cycle,daemon=True,name="startup-research-cycle").start()
         threading.Thread(target=scheduler,daemon=True,name="research-scheduler").start()
+        threading.Thread(target=continuous_block_stream,daemon=True,name="polygon-block-stream").start()
     server.serve_forever()
