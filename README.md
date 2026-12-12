@@ -1,6 +1,6 @@
-# KRATOS — DeFi Capital Intelligence Research
+# KRATOS — Polygon-first DeFi Profit Engine
 
-KRATOS is an evidence-first DeFi research system. It discovers protocol and vault candidates, measures chain conditions, runs isolated fork simulations, and evaluates economics without disguising missing evidence as certainty.
+KRATOS is a Polygon-first DeFi profit engine. It discovers wallet-specific rewards and other executable value, verifies eligibility and transaction economics, then executes only through explicit safety gates. Research collectors remain evidence sources—not the product's objective.
 
 ## Network model
 
@@ -73,3 +73,15 @@ Merkl campaign evidence distinguishes priced tokens from unpriced points, preser
 
 
 Storage controls now defer full catalog snapshots near the Neon project limit and deduplicate identical raw artifact content while preserving per-run references. No historical evidence is deleted by this change.
+
+
+## Profit engine execution boundary
+
+- Wallet income, not campaign budgets or arbitrary DEX notional, is the primary output.
+- The current live-execution adapter is Polygon Merkl wallet rewards (chain ID 137). It fetches wallet-specific amounts and Merkle proofs, simulates the distributor claim from the earning wallet, estimates gas, prices reward tokens and POL, and checks net value before a claim can be broadcast.
+- A claim is sent by the earning wallet itself. Claimed reward tokens remain in that same execution wallet; no treasury sweep is performed in this phase. Treasury separation is deferred until realised profit exceeds $200 and is explicitly approved.
+- Live execution is OFF by default. Required live variables: `POLYGON_EXECUTION_PRIVATE_KEY` and `KRATOS_EXECUTION_ENABLED=true`. `REWARD_WALLET_ADDRESS` is optional; if blank, the worker derives the public address locally from the key. If provided, it must match. The private key remains only in Render secrets.
+- Additional controls: `KRATOS_MIN_NET_CLAIM_USD` (default $0.05), `KRATOS_MAX_CLAIM_GAS_USD` (default $0.10), `KRATOS_MAX_PRIORITY_FEE_WEI`, and `KRATOS_TX_RECEIPT_TIMEOUT_SECONDS`.
+- The executor verifies RPC chain ID, signer/wallet equality, distributor and token bytecode, Merkle proof shape, exact claim simulation, gas affordability, and profitability. Claimed tokens remain in the execution wallet. Missing price, stale price, missing proof, unknown token, insufficient gas or non-positive net value fails closed.
+- Reward execution has its own 5-minute scheduler and shares a lock with reward discovery. It writes transaction receipts and received token deltas as run artifacts.
+- Merkl is the first execution adapter, not universal execution coverage. Other reward protocols, airdrop claim contracts, staking distributions, harvesters, liquidations and cross-chain delivery need source-specific adapters and transaction simulations before they can execute.

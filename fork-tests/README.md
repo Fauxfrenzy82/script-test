@@ -139,3 +139,14 @@ A GitHub Actions keepalive workflow pings the Render `/health` endpoint every fi
 
 - Catalog storage is guarded at 900 MB by default. Full Beefy/DefiLlama catalog snapshots are deferred above that threshold; their discovery clock is six hours, while Polygon market discovery runs every 30 minutes and Base pool discovery every hour. Morpho/reward/0x/latency research keeps its 15-minute clock.
 - Raw artifacts are content-addressed. Identical content is stored once and linked to every research run through `raw_artifact_refs`; existing artifact rows and run history are preserved.
+
+
+## Polygon reward execution (new)
+
+KRATOS now has a separate, guarded Polygon Merkl claim executor. The read-only reward scanner remains responsible for discovery; the executor queries the configured wallet's Polygon rewards endpoint, validates cumulative amounts and proofs, simulates the claim from the earning wallet, checks token/POL pricing and gas economics, then optionally signs and broadcasts. Merkl's distributor claim uses the cumulative `amount` from its API, while the newly claimable delta is used only for valuation and post-claim balance accounting.
+
+After a confirmed claim, reward tokens remain in the execution wallet. No treasury transfer is attempted in this phase. Treasury separation is deferred until accumulated realised profit exceeds $200 and the user explicitly approves that expansion.
+
+Live execution is disabled unless `KRATOS_EXECUTION_ENABLED=true`. Required Render variable: `POLYGON_EXECUTION_PRIVATE_KEY`. `REWARD_WALLET_ADDRESS` is optional; the worker derives the public address internally from the key when absent, and validates equality when present. The key remains in Render's secret store and is never logged or returned. The scheduler checks every five minutes and shares a mutex with reward discovery to prevent overlapping reward operations.
+
+The executor fails closed on wrong chain ID, absent contract/token bytecode, malformed proof, unpriced/stale reward token, missing POL price, failed `eth_call`, excessive estimated gas, insufficient native gas balance, or insufficient net USD value. Claimed tokens stay in the execution wallet. Default economics controls are a $0.05 minimum estimated net claim value and a $0.10 maximum estimated claim gas cost. These are configurable, not promises of profit. The first adapter is Merkl on Polygon; no other protocol is considered executable merely because it appears in discovery data.
