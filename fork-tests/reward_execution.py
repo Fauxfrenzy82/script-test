@@ -228,6 +228,8 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broa
         gas_cost_pol = Decimal(gas_limit * max_fee_per_gas) / Decimal(10**18)
         gas_cost_usd = gas_cost_pol * pol_price
         net_usd = gross_usd - gas_cost_usd
+        wallet_native_balance = Decimal(web3.eth.get_balance(call_from)) / Decimal(10**18)
+        gas_coverage_sufficient = wallet_native_balance >= gas_cost_pol
         # Persist one auditable assessment per claimable reward. Shared claim gas is
         # allocated by each reward's share of the simulated gross value.
         if store is not None and run_id:
@@ -274,6 +276,8 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broa
             "estimated_gas_cost_pol": str(gas_cost_pol), "estimated_gas_cost_usd": str(gas_cost_usd),
             "estimated_net_usd": str(net_usd), "minimum_net_usd": str(minimum_net),
             "maximum_gas_usd": str(max_gas_usd), "signer_address": signer_address,
+            "wallet_native_balance_pol": str(wallet_native_balance),
+            "gas_coverage_sufficient": gas_coverage_sufficient,
             "profit_destination": wallet, "broadcast": False,
         }
         if not execution_enabled:
@@ -283,10 +287,8 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broa
         elif gross_usd <= 0 or net_usd < minimum_net or gas_cost_usd > max_gas_usd:
             result["status"] = "blocked_unprofitable_or_gas_cap"
         else:
-            native_balance = Decimal(web3.eth.get_balance(account.address)) / Decimal(10**18)
-            if native_balance < gas_cost_pol:
+            if not gas_coverage_sufficient:
                 result["status"] = "blocked_insufficient_native_gas"
-                result["wallet_native_balance_pol"] = str(native_balance)
                 result["reason"] = "Execution wallet cannot cover claim gas"
                 if store is not None and run_id:
                     store.artifact(run_id, "reward_execution", "polygon-merkl-execution.json",
