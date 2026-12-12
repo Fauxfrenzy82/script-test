@@ -60,6 +60,19 @@ class RewardExecutionTests(unittest.TestCase):
         self.assertEqual(wallet, WALLET)
         self.assertIsNone(account)
 
+    def test_default_mode_never_broadcasts_even_if_render_flag_is_true(self):
+        from unittest.mock import patch
+        from reward_execution import run_polygon_merkl_claim
+        key = "0x" + ("0" * 63) + "1"
+        with patch.dict("os.environ", {
+            "POLYGON_EXECUTION_PRIVATE_KEY": key,
+            "KRATOS_EXECUTION_ENABLED": "true",
+        }, clear=True), patch("reward_execution._wallet_rewards", return_value=[]):
+            result = run_polygon_merkl_claim()
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["broadcast"])
+        self.assertEqual(result["status"], "no_verified_polygon_claims")
+
     def test_polygon_constants(self):
         self.assertEqual(POLYGON_CHAIN_ID, 137)
         self.assertEqual(MERKL_DISTRIBUTOR.lower(), "0x3ef3d8ba38ebe18db133cec108f4d14ce00dd9ae")
