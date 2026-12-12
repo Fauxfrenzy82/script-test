@@ -1,7 +1,7 @@
 import unittest
 from decimal import Decimal
 
-from permissionless_harvest import _active_polygon_vault, evaluate_economics
+from permissionless_harvest import _active_polygon_vault, _catalogue_diagnostics, evaluate_economics
 from research_store import DDL
 
 
@@ -10,10 +10,20 @@ class PermissionlessHarvestTests(unittest.TestCase):
         active = {"id": "polygon-vault", "chain": "polygon", "status": "active",
                   "strategy": "0x" + "11" * 20}
         self.assertTrue(_active_polygon_vault(active))
+        self.assertTrue(_active_polygon_vault({**active, "chain": None, "network": "polygon"}))
         self.assertFalse(_active_polygon_vault({**active, "chain": "ethereum"}))
         self.assertFalse(_active_polygon_vault({**active, "status": "eol"}))
         self.assertFalse(_active_polygon_vault({**active, "strategy": "not-an-address"}))
 
+    def test_catalogue_diagnostics_expose_filter_mismatches(self):
+        report = _catalogue_diagnostics([
+            {"id": "a", "chain": "polygon", "status": "active", "strategy": "0x" + "11" * 20},
+            {"id": "b", "network": "polygon", "status": "eol"},
+            {"id": "c", "chain": "ethereum", "status": "active"},
+        ])
+        self.assertEqual(report["chain_counts"]["polygon"], 1)
+        self.assertEqual(report["chain_counts"]["<missing>"], 1)
+        self.assertEqual(report["status_counts"]["active"], 2)
     def test_net_value_deducts_buffered_gas_and_haircuts_reward(self):
         result = evaluate_economics(
             caller_reward_wei=100_000_000_000_000_000,
