@@ -97,6 +97,12 @@ services:
         sync: false
       - key: RPC_INTERVAL_SECONDS
         value: "120"
+      - key: REWARD_INTELLIGENCE_INTERVAL_SECONDS
+        value: "120"
+      - key: WALLET_DIAGNOSTIC_INTERVAL_SECONDS
+        value: "600"
+      - key: KRATOS_EXECUTION_ENABLED
+        value: "false"
       - key: DISCOVERY_INTERVAL_SECONDS
         value: "600"
       - key: ECONOMICS_INTERVAL_SECONDS
