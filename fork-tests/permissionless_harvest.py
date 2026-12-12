@@ -317,7 +317,7 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
             json.dumps({
                 "source": "beefy_databarn_polygon_products",
                 "chain": "polygon",
-                "observed_at_block": block_number,
+                "snapshot_kind": "product_configuration_catalogue",
                 "inventory": product_inventory,
                 "catalogue_diagnostics": catalogue_diagnostics,
                 "products": products,
