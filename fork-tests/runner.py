@@ -43,7 +43,7 @@ CONTINUOUS_INTERVALS = {
     "profitability": _continuous_interval("CONTINUOUS_PROFITABILITY_REFRESH_SECONDS", 30, 10),
     "wallet_diagnostic": _continuous_interval("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", 300, 60),
     "harvest": _continuous_interval("CONTINUOUS_BEEFY_REFRESH_SECONDS", 45, 15),
-    "flashloan": _continuous_interval("CONTINUOUS_FLASHLOAN_REFRESH_SECONDS", 30, 10),
+    "flashloan": _continuous_interval("CONTINUOUS_FLASHLOAN_REFRESH_SECONDS", 120, 30),
 }
 _continuous_start = time.monotonic()
 CONTINUOUS_LAST_RUN = {
@@ -275,7 +275,7 @@ SCHEDULE = {
     "profitability": _interval("REWARD_PROFITABILITY_INTERVAL_SECONDS", 300),
     "wallet_diagnostic": _interval("WALLET_DIAGNOSTIC_INTERVAL_SECONDS", 600),
     "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
-    "flashloan": _interval("FLASHLOAN_READINESS_INTERVAL_SECONDS", 120),
+    "flashloan": _interval("FLASHLOAN_READINESS_INTERVAL_SECONDS", 300),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
