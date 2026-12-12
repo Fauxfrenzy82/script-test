@@ -111,6 +111,16 @@ See `RESEARCH_SPEC.md` for research standards, measurement model, limitations, a
 A GitHub Actions keepalive workflow pings the Render `/health` endpoint every five minutes to prevent the Free web service's 15-minute idle spin-down. This is an uptime mitigation, not an always-on guarantee: Render can restart free instances, and the workspace's 750 monthly free instance hours are shared across its free services. The worker is designed to resume from Neon-backed state after restart.
 
 
+## Polygon-first, multi-chain reward discovery
+
+- Polygon remains KRATOS's primary market-scanning and future execution network. Other EVM networks are research-only unless a separate, explicit execution policy is added; the Polygon execution wallet must never be used as a cross-chain wallet by implication.
+- Merkl reward discovery now reads its public `/v4/chains` directory and scans every network returned by that directory. The scan falls back to the existing Ethereum, Arbitrum, Base, Optimism and Polygon set if the directory is unavailable. Wallet-specific reward checks use the same discovered chain set. It reads one 100-item page per chain by default to keep unauthenticated public API traffic bounded; `MERKL_REWARD_MAX_PAGES` can raise the per-chain page limit.
+- Beefy boost discovery derives additional network names from the public all-vault catalogue, rather than restricting boost collection to the original five-chain shortlist.
+- These are public read-only endpoints; no API key, provider account, private RPC URL or new contract is required. Public RPC fallbacks remain chain-ID checked before on-chain data is trusted.
+- Reward evidence is classified by source and type: wallet-specific Merkl balances with valid proofs, live campaigns, airdrop/points candidates, Beefy boosts, BIFI staking/fee-share indicators, and protocol-level buyback statistics. Campaign budgets, APY/APR, points and protocol metrics are never counted as wallet-claimable income.
+- Only source-confirmed wallet claimables enter the claim-value meter. Gross token value is indicative; exact claim calldata, gas simulation, exit costs and net proceeds must still be established before any execution decision.
+- Morpho Blue market research currently uses the public Morpho Read API on Base. The official Morpho contract address directory lists Polygon under Morpho Midnight, but does not establish a Morpho Blue deployment on Polygon; KRATOS must not mislabel Midnight as Blue or fabricate a Polygon Blue market. Morpho Blue remains a Base research source unless an official Blue deployment is verified on another chain.
+
 ## Advanced research layer
 
 - Advanced collectors run on full research cycles and every 15 minutes by default. They use the existing append-only Neon protocol-observation and artifact stores.
