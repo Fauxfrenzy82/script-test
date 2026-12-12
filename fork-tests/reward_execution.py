@@ -182,12 +182,15 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broa
 
         prices, pol_price = _prices_usd(claimable)
         gross_usd = Decimal("0")
+        priced_claims = []
         for row in claimable:
             price = prices.get("polygon:" + row["token"].lower())
             if price is None:
-                raise ValueError("Unpriced reward token; refusing automatic claim")
+                raise ValueError("Unpriced reward token; refusing profitability assessment")
             units = Decimal(row["newly_claimable_raw"]) / (Decimal(10) ** row["decimals"])
-            gross_usd += units * price
+            row_gross_usd = units * price
+            gross_usd += row_gross_usd
+            priced_claims.append({"claim": row, "price_usd": price, "units": units, "gross_usd": row_gross_usd})
 
         contract = web3.eth.contract(
             address=Web3.to_checksum_address(MERKL_DISTRIBUTOR), abi=MERKL_ABI
@@ -225,6 +228,40 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broa
         gas_cost_pol = Decimal(gas_limit * max_fee_per_gas) / Decimal(10**18)
         gas_cost_usd = gas_cost_pol * pol_price
         net_usd = gross_usd - gas_cost_usd
+        # Persist one auditable assessment per claimable reward. Shared claim gas is
+        # allocated by each reward's share of the simulated gross value.
+        if store is not None and run_id:
+            for item in priced_claims:
+                row = item["claim"]
+                share = item["gross_usd"] / gross_usd if gross_usd > 0 else Decimal("0")
+                allocated_gas_pol = gas_cost_pol * share
+                allocated_gas_usd = gas_cost_usd * share
+                allocated_net_usd = item["gross_usd"] - allocated_gas_usd
+                store.claim_profitability_assessment(run_id, {
+                    "wallet_address": wallet, "source": "merkl", "chain_key": "polygon",
+                    "reward_id": row.get("campaign_id") or row.get("reward_id") or row["token"].lower(),
+                    "token_address": row["token"], "token_symbol": row.get("symbol"),
+                    "token_decimals": row["decimals"], "amount_raw": row["newly_claimable_raw"],
+                    "amount_units": item["units"], "token_price_usd": item["price_usd"],
+                    "gross_reward_usd": item["gross_usd"], "gas_price_wei": max_fee_per_gas,
+                    "gas_units": gas_limit, "gas_cost_native": allocated_gas_pol,
+                    "native_price_usd": pol_price, "gas_cost_usd": allocated_gas_usd,
+                    "net_claim_value_usd": allocated_net_usd,
+                    "claimability_status": "claimable_confirmed_by_api",
+                    "simulation_status": "eth_call_and_gas_estimate_passed",
+                    "verdict": "positive_estimate_after_gas_not_authorization" if allocated_net_usd > 0 else "non_positive_after_gas",
+                    "evidence": {
+                        "chain_id": POLYGON_CHAIN_ID, "distributor": MERKL_DISTRIBUTOR,
+                        "proof_count": len(row.get("proofs") or []),
+                        "cumulative_claim_amount_raw": str(row.get("amount")),
+                        "claimed_cumulative_raw": str(row.get("claimed")),
+                        "newly_claimable_raw": str(row["newly_claimable_raw"]),
+                        "gas_limit_includes_20_percent_margin": True,
+                        "gas_price_basis": "maxFeePerGas" if base_fee is not None else "gasPrice",
+                        "gas_cost_allocation": "proportional_to_gross_reward_usd",
+                        "broadcast": False,
+                    },
+                })
         minimum_net = _decimal(os.getenv("KRATOS_MIN_NET_CLAIM_USD", "0.05")) or Decimal("0.05")
         max_gas_usd = _decimal(os.getenv("KRATOS_MAX_CLAIM_GAS_USD", "0.10")) or Decimal("0.10")
 
