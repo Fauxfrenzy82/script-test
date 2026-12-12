@@ -139,12 +139,23 @@ def _prices_usd(claimable: list[dict]) -> tuple[dict[str, Decimal], Decimal]:
 
 def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
     """Inspect, simulate, and optionally submit the Polygon Merkl claim for the signer wallet."""
-    wallet = (os.getenv("REWARD_WALLET_ADDRESS") or "").strip()
-    if not ADDRESS_RE.fullmatch(wallet):
-        return {"ok": False, "status": "wallet_address_required_or_invalid",
-                "claimable_count": None, "broadcast": False}
-    wallet = wallet.lower()
+    configured_wallet = (os.getenv("REWARD_WALLET_ADDRESS") or "").strip()
+    private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
+    execution_enabled = os.getenv("KRATOS_EXECUTION_ENABLED", "false").lower() == "true"
+    wallet = configured_wallet.lower() if ADDRESS_RE.fullmatch(configured_wallet) else ""
     try:
+        from web3 import Web3
+        account = None
+        if private_key:
+            # Derive the public address inside the worker; never log or return the key.
+            account = Web3().eth.account.from_key(private_key)
+            derived_wallet = account.address.lower()
+            if wallet and wallet != derived_wallet:
+                raise ValueError("REWARD_WALLET_ADDRESS does not match the execution key")
+            wallet = derived_wallet
+        if not wallet:
+            return {"ok": False, "status": "execution_key_or_wallet_address_required",
+                    "claimable_count": None, "broadcast": False}
         rewards = _wallet_rewards(wallet)
         claimable = _claimable_rows(wallet, rewards)
         if not claimable:
@@ -152,7 +163,6 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
                       "claimable_count": 0, "broadcast": False, "wallet": wallet}
             return result
 
-        from web3 import Web3
         rpc_url = (os.getenv("POLYGON_RPC_URL") or "").strip()
         if not rpc_url:
             raise ValueError("POLYGON_RPC_URL is required for transaction simulation")
@@ -181,22 +191,7 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
         proofs = [[bytes.fromhex(proof[2:]) for proof in row["proofs"]] for row in claimable]
         function = contract.functions.claim(users, tokens, amounts, proofs)
 
-        private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
-        execution_enabled = os.getenv("KRATOS_EXECUTION_ENABLED", "false").lower() == "true"
-        treasury = (os.getenv("KRATOS_TREASURY_WALLET_ADDRESS") or "").strip()
-        if execution_enabled and (
-            not ADDRESS_RE.fullmatch(treasury) or treasury.lower() == wallet
-        ):
-            raise ValueError("Live claims require a valid, separate KRATOS_TREASURY_WALLET_ADDRESS")
-        treasury = treasury.lower() if treasury else None
-        if private_key:
-            account = web3.eth.account.from_key(private_key)
-            if account.address.lower() != wallet:
-                raise ValueError("Execution key address does not match REWARD_WALLET_ADDRESS")
-            signer_address = account.address
-        else:
-            account = None
-            signer_address = None
+        signer_address = account.address if account is not None else None
 
         # The read-only simulation uses the reward wallet as msg.sender, matching the
         # documented Merkl restriction against an unauthorised third-party claim sender.
@@ -219,11 +214,8 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
             gas_price = int(web3.eth.gas_price)
             fee_fields = {"gasPrice": gas_price}
             max_fee_per_gas = gas_price
-        # Reserve a conservative 70k gas per distinct ERC-20 sweep. Actual transfer
-        # gas is estimated again after claim, against the newly received balance delta.
-        sweep_reserve_gas = 150000 * len({row["token"].lower() for row in claimable}) if execution_enabled else 0
-        total_reserved_gas = gas_limit + sweep_reserve_gas
-        gas_cost_pol = Decimal(total_reserved_gas * max_fee_per_gas) / Decimal(10**18)
+        # Reward tokens remain in the execution wallet. No treasury transfer is made.
+        gas_cost_pol = Decimal(gas_limit * max_fee_per_gas) / Decimal(10**18)
         gas_cost_usd = gas_cost_pol * pol_price
         net_usd = gross_usd - gas_cost_usd
         minimum_net = _decimal(os.getenv("KRATOS_MIN_NET_CLAIM_USD", "0.05")) or Decimal("0.05")
@@ -238,8 +230,7 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
             "estimated_gas_cost_pol": str(gas_cost_pol), "estimated_gas_cost_usd": str(gas_cost_usd),
             "estimated_net_usd": str(net_usd), "minimum_net_usd": str(minimum_net),
             "maximum_gas_usd": str(max_gas_usd), "signer_address": signer_address,
-            "treasury_wallet": treasury, "reserved_sweep_gas": sweep_reserve_gas,
-            "broadcast": False,
+            "profit_destination": wallet, "broadcast": False,
         }
         if not execution_enabled:
             result["reason"] = "KRATOS_EXECUTION_ENABLED is not true"
@@ -252,19 +243,19 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
             if native_balance < gas_cost_pol:
                 result["status"] = "blocked_insufficient_native_gas"
                 result["wallet_native_balance_pol"] = str(native_balance)
-                result["reason"] = "Execution wallet cannot cover claim plus conservative sweep gas reserve"
+                result["reason"] = "Execution wallet cannot cover claim gas"
                 if store is not None and run_id:
                     store.artifact(run_id, "reward_execution", "polygon-merkl-execution.json",
                                    json.dumps(result, sort_keys=True, default=str))
                 return result
             before_balances = {}
-            token_contracts = {}
-            for token_address in {row["token"].lower() for row in claimable}:
+            for row in claimable:
                 token_contract = web3.eth.contract(
-                    address=Web3.to_checksum_address(token_address), abi=ERC20_ABI
+                    address=Web3.to_checksum_address(row["token"]), abi=ERC20_ABI
                 )
-                token_contracts[token_address] = token_contract
-                before_balances[token_address] = int(token_contract.functions.balanceOf(account.address).call())
+                before_balances[row["token"].lower()] = int(
+                    token_contract.functions.balanceOf(account.address).call()
+                )
             nonce = web3.eth.get_transaction_count(account.address, "pending")
             tx = function.build_transaction({
                 "from": account.address, "chainId": POLYGON_CHAIN_ID,
@@ -279,57 +270,26 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
                 "status": "claim_confirmed" if int(receipt.status) == 1 else "claim_reverted",
                 "broadcast": True, "transaction_hash": tx_hash.hex(),
                 "block_number": int(receipt.blockNumber), "receipt_status": int(receipt.status),
-                "actual_gas_used": int(receipt.gasUsed), "sweep_transactions": [],
+                "actual_gas_used": int(receipt.gasUsed),
             })
             result["ok"] = int(receipt.status) == 1
             if result["ok"]:
-                sweep_nonce = web3.eth.get_transaction_count(account.address, "pending")
-                swept_count = 0
-                try:
-                    for token_address, token_contract in token_contracts.items():
-                        after_balance = int(token_contract.functions.balanceOf(account.address).call())
-                        delta = max(0, after_balance - before_balances[token_address])
-                        if delta <= 0:
-                            raise RuntimeError("Claim confirmed but no new token balance delta appeared for " + token_address)
-                        transfer = token_contract.functions.transfer(
-                            Web3.to_checksum_address(treasury), delta
-                        )
-                        transfer_gas = int(transfer.estimate_gas({"from": account.address}) * Decimal("1.20"))
-                        sweep_tx = transfer.build_transaction({
-                            "from": account.address, "chainId": POLYGON_CHAIN_ID,
-                            "nonce": sweep_nonce, "gas": transfer_gas, **fee_fields,
-                        })
-                        sweep_signed = account.sign_transaction(sweep_tx)
-                        sweep_hash = web3.eth.send_raw_transaction(sweep_signed.raw_transaction)
-                        sweep_receipt = web3.eth.wait_for_transaction_receipt(
-                            sweep_hash, timeout=int(os.getenv("KRATOS_TX_RECEIPT_TIMEOUT_SECONDS", "180"))
-                        )
-                        result["sweep_transactions"].append({
-                            "token": token_address, "amount_raw": str(delta),
-                            "transaction_hash": sweep_hash.hex(),
-                            "receipt_status": int(sweep_receipt.status),
-                            "gas_used": int(sweep_receipt.gasUsed),
-                        })
-                        if int(sweep_receipt.status) != 1:
-                            raise RuntimeError("Treasury sweep reverted for token " + token_address)
-                        swept_count += 1
-                        sweep_nonce += 1
-                    total_actual_gas = int(receipt.gasUsed) + sum(
-                        int(item["gas_used"]) for item in result["sweep_transactions"]
+                # No sweep: claimed tokens intentionally remain in the execution wallet.
+                result["status"] = "claim_confirmed_profit_retained_in_execution_wallet"
+                after_balances = {}
+                for token_address in before_balances:
+                    token_contract = web3.eth.contract(
+                        address=Web3.to_checksum_address(token_address), abi=ERC20_ABI
                     )
-                    result["actual_total_gas_used"] = total_actual_gas
-                    result["actual_gas_cost_pol"] = str(
-                        Decimal(total_actual_gas * max_fee_per_gas) / Decimal(10**18)
+                    after_balances[token_address] = int(
+                        token_contract.functions.balanceOf(account.address).call()
                     )
-                    if swept_count:
-                        result["status"] = "claim_and_sweep_confirmed"
-                    else:
-                        result["ok"] = False
-                        result["status"] = "claim_confirmed_no_sweep_delta"
-                except Exception as sweep_exc:
-                    result["ok"] = False
-                    result["status"] = "claim_confirmed_sweep_pending"
-                    result["sweep_error"] = type(sweep_exc).__name__ + ": " + str(sweep_exc)[:250]
+                result["received_token_deltas_raw"] = {
+                    token: str(max(0, after_balances[token] - before_balances[token]))
+                    for token in before_balances
+                }
+                result["profit_destination"] = account.address
+
 
         if store is not None and run_id:
             store.artifact(run_id, "reward_execution", "polygon-merkl-execution.json",
