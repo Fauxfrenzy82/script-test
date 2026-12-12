@@ -281,7 +281,9 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broa
             "profit_destination": wallet, "broadcast": False,
         }
         if not execution_enabled:
-            result["reason"] = "KRATOS_EXECUTION_ENABLED is not true"
+            economically_eligible = gross_usd > 0 and net_usd >= minimum_net and gas_cost_usd <= max_gas_usd and gas_coverage_sufficient
+            result["status"] = "simulated_only_economically_eligible" if economically_eligible else "simulated_only_not_economically_eligible"
+            result["reason"] = "broadcasting is disabled; simulation result is evidence only"
         elif account is None:
             result["status"] = "blocked_missing_execution_key"
         elif gross_usd <= 0 or net_usd < minimum_net or gas_cost_usd > max_gas_usd:
