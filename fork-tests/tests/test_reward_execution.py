@@ -1,6 +1,6 @@
 import unittest
 
-from reward_execution import _claimable_rows, MERKL_DISTRIBUTOR, POLYGON_CHAIN_ID
+from reward_execution import _claimable_rows, _resolve_wallet, MERKL_DISTRIBUTOR, POLYGON_CHAIN_ID
 
 
 WALLET = "0x" + "11" * 20
@@ -43,6 +43,22 @@ class RewardExecutionTests(unittest.TestCase):
              "amount": "bad", "claimed": "0", "proofs": [PROOF]},
         ])
         self.assertEqual(rows, [])
+
+    def test_public_wallet_is_derived_from_private_key_without_configured_address(self):
+        key = "0x" + ("0" * 63) + "1"
+        wallet, account = _resolve_wallet(key, "")
+        self.assertEqual(wallet, "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf")
+        self.assertEqual(account.address.lower(), wallet)
+
+    def test_configured_wallet_must_match_private_key(self):
+        key = "0x" + ("0" * 63) + "1"
+        with self.assertRaises(ValueError):
+            _resolve_wallet(key, "0x" + ("11" * 20))
+
+    def test_configured_wallet_can_be_used_for_read_only_mode(self):
+        wallet, account = _resolve_wallet("", WALLET)
+        self.assertEqual(wallet, WALLET)
+        self.assertIsNone(account)
 
     def test_polygon_constants(self):
         self.assertEqual(POLYGON_CHAIN_ID, 137)
