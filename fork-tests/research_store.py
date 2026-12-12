@@ -177,7 +177,23 @@ DDL = [
  evidence jsonb NOT NULL DEFAULT '{}'::jsonb
 )""",
 """CREATE INDEX IF NOT EXISTS claim_profitability_wallet_idx
- ON rewards.claim_profitability_assessments(wallet_address, assessed_at DESC)"""
+ ON rewards.claim_profitability_assessments(wallet_address, assessed_at DESC)""",
+"""CREATE TABLE IF NOT EXISTS rewards.permissionless_harvest_assessments (
+ assessment_id bigserial PRIMARY KEY,
+ run_id uuid NOT NULL REFERENCES research_runs(run_id),
+ assessed_at timestamptz NOT NULL DEFAULT now(),
+ chain_key text NOT NULL CHECK (chain_key='polygon'),
+ chain_id bigint NOT NULL CHECK (chain_id=137),
+ vault_id text NOT NULL, vault_address text NOT NULL, strategy_address text NOT NULL,
+ recipient_address text NOT NULL, block_number bigint, caller_reward_wei numeric(78,0),
+ gas_price_wei numeric(78,0), gas_units bigint, gas_cost_native numeric, native_price_usd numeric,
+ gross_reward_usd numeric, gas_cost_usd numeric, expected_net_usd numeric, call_method text,
+ simulation_status text NOT NULL, verdict text NOT NULL, reason text, strategy_code_hash text,
+ evidence jsonb NOT NULL DEFAULT '{}'::jsonb, UNIQUE(run_id,vault_id)
+)""",
+"""CREATE INDEX IF NOT EXISTS permissionless_harvest_lookup_idx
+ ON rewards.permissionless_harvest_assessments(chain_key, verdict, assessed_at DESC)"""
+
 ]
 
 def utcnow():
@@ -359,6 +375,41 @@ class ResearchStore:
             result = cur.fetchone()[0]
             conn.commit()
             return result
+
+
+    def permissionless_harvest_assessments(self, run_id: str, rows: list[dict]):
+        """Persist immutable Polygon-only caller-fee assessments."""
+        def dec(value):
+            if value is None or value == "":
+                return None
+            try:
+                number = Decimal(str(value))
+                return number if number.is_finite() else None
+            except (InvalidOperation, ValueError, TypeError):
+                return None
+        inserted = 0
+        with self.connect() as conn, conn.cursor() as cur:
+            for row in rows:
+                if row.get("chain_key") != "polygon" or int(row.get("chain_id") or 0) != 137:
+                    raise ValueError("permissionless harvest assessments are Polygon-only")
+                cur.execute("""INSERT INTO rewards.permissionless_harvest_assessments
+                    (run_id,chain_key,chain_id,vault_id,vault_address,strategy_address,recipient_address,
+                     block_number,caller_reward_wei,gas_price_wei,gas_units,gas_cost_native,native_price_usd,
+                     gross_reward_usd,gas_cost_usd,expected_net_usd,call_method,simulation_status,verdict,
+                     reason,strategy_code_hash,evidence)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (run_id,vault_id) DO NOTHING""",
+                    (run_id,row["chain_key"],row["chain_id"],row["vault_id"],row["vault_address"],
+                     row["strategy_address"],row["recipient_address"],row.get("block_number"),
+                     dec(row.get("caller_reward_wei")),dec(row.get("gas_price_wei")),row.get("gas_units"),
+                     dec(row.get("gas_cost_native")),dec(row.get("native_price_usd")),
+                     dec(row.get("gross_reward_usd")),dec(row.get("gas_cost_usd")),
+                     dec(row.get("expected_net_usd")),row.get("call_method"),row.get("simulation_status"),
+                     row.get("verdict"),row.get("reason"),row.get("strategy_code_hash"),
+                     Jsonb(_json_safe(row.get("evidence") or {}))))
+                inserted += cur.rowcount
+            conn.commit()
+        return inserted
 
     def claim_profitability_assessment(self, run_id: str, row: dict):
         def dec(value):
