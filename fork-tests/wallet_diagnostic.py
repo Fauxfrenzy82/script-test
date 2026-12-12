@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -83,7 +84,7 @@ def _claimable_summary(rows):
         if not isinstance(decimals, int) or not 0 <= decimals <= 36:
             continue
         has_proof = isinstance(proofs, list) and bool(proofs) and all(
-            isinstance(proof, str) and len(proof) == 66 and proof.startswith("0x")
+            isinstance(proof, str) and re.fullmatch(r"0x[a-fA-F0-9]{64}", proof) is not None
             for proof in proofs
         )
         delta = amount - claimed
