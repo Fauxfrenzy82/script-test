@@ -142,7 +142,7 @@ def run_polygon_wallet_diagnostic(*, store=None, run_id=None):
     wallet = None
     try:
         private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
-        configured = (os.getenv("REWARD_WALLET_ADDRESS") or "").strip()
+        configured = (os.getenv("REWARD_WALLET_ADDRESS") or os.getenv("MERKL_WALLET_ADDRESS") or "").strip()
         wallet = _wallet_from_key(private_key)
         if configured and not Web3.is_address(configured):
             raise ValueError("REWARD_WALLET_ADDRESS is malformed")
@@ -198,7 +198,8 @@ def run_polygon_wallet_diagnostic(*, store=None, run_id=None):
             "chain_id": POLYGON_CHAIN_ID,
             "wallet": wallet,
             "wallet_source": "derived_from_POLYGON_EXECUTION_PRIVATE_KEY",
-            "configured_reward_wallet_matches": bool(configured),
+            "configured_reward_wallet_matches": (wallet.lower() == configured.lower()) if configured else None,
+            "configured_reward_wallet_address_present": bool(configured),
             "rpc_source": "configured" if rpc_source == (os.getenv("POLYGON_RPC_URL") or "").strip() else "public_fallback",
             "native_balance": {"symbol": "POL", "raw": str(native_wei), "units": str(native_pol),
                                "price_usd": str(pol_price) if pol_price is not None else None,
