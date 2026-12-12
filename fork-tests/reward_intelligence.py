@@ -160,6 +160,7 @@ def _campaign_row(chain, opportunity, campaign, index):
 def collect_beefy_rewards(store, run_id):
     summary = {"ok": True, "chains": {}, "boosts": 0, "bifi_records": 0, "successful_endpoints": 0, "errors": []}
     rows = []
+    boost_chains = set(CHAINS)
     try:
         vaults = _http_json(BEEFY_API + "/vaults", timeout=35)
         if not isinstance(vaults, list):
@@ -169,8 +170,10 @@ def collect_beefy_rewards(store, run_id):
             if not isinstance(vault, dict):
                 continue
             chain = str(vault.get("chain") or "").lower()
+            if chain:
+                boost_chains.add(chain)
             text = " ".join(str(vault.get(k) or "") for k in ("id", "name", "token", "earnedToken", "platform")).lower()
-            if chain not in CHAINS or "bifi" not in text:
+            if not chain or "bifi" not in text:
                 continue
             rows.append(_base_row(
                 "beefy", chain, "bifi_pool", vault.get("id") or vault.get("vaultAddress") or len(rows),
@@ -185,7 +188,7 @@ def collect_beefy_rewards(store, run_id):
     except Exception as exc:
         summary["errors"].append("vaults:" + type(exc).__name__ + ":" + str(exc)[:180])
 
-    for chain in CHAINS:
+    for chain in sorted(boost_chains):
         chain_rows = []
         try:
             boosts = _items(_http_json(BEEFY_API + "/boosts/" + chain, timeout=25))
@@ -269,11 +272,42 @@ def collect_beefy_rewards(store, run_id):
     return summary
 
 
+def _merkl_supported_chains():
+    """Discover Merkl's supported networks from its public, keyless API; retain a safe fallback."""
+    try:
+        response = _http_json(MERKL_API + "/chains", timeout=20)
+        entries = _items(response)
+        if isinstance(response, dict) and not entries:
+            entries = response.get("chains") if isinstance(response.get("chains"), list) else []
+        discovered = {}
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            raw_id = item.get("id", item.get("chainId", item.get("chain_id")))
+            raw_name = item.get("name") or item.get("slug") or item.get("key") or item.get("network")
+            try:
+                chain_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                continue
+            chain = raw_name.strip().lower().replace(" ", "-")
+            if chain_id > 0 and len(chain) <= 48:
+                discovered[chain] = chain_id
+        if discovered:
+            return dict(sorted(discovered.items()))
+    except Exception:
+        pass
+    return dict(CHAINS)
+
+
 def collect_merkl_rewards(store, run_id):
-    summary = {"ok": True, "chains": {}, "opportunities": 0, "campaigns": 0, "airdrop_candidates": 0, "errors": []}
+    merkl_chains = _merkl_supported_chains()
+    summary = {"ok": True, "chains": {}, "opportunities": 0, "campaigns": 0, "airdrop_candidates": 0, "errors": [],
+               "supported_chains_source": "Merkl public /v4/chains" if merkl_chains != CHAINS else "static_fallback"}
     rows = []
     max_pages = max(1, min(20, int(os.getenv("MERKL_REWARD_MAX_PAGES", "5"))))
-    for chain, chain_id in CHAINS.items():
+    for chain, chain_id in merkl_chains.items():
         page_count = 0
         opportunity_count = 0
         campaign_count = 0
@@ -350,7 +384,7 @@ def collect_merkl_rewards(store, run_id):
             summary["claimability"]["status"] = "invalid_wallet_address"
             summary["errors"].append("wallet:configured reward wallet address is invalid")
         else:
-            for chain, chain_id in CHAINS.items():
+            for chain, chain_id in merkl_chains.items():
                 try:
                     url = MERKL_API + "/users/" + wallet + "/rewards?" + urllib.parse.urlencode({"chainId": chain_id})
                     response = _http_json(url, timeout=25)
@@ -409,7 +443,7 @@ def collect_merkl_rewards(store, run_id):
 
     if wallet and _address(wallet):
         summary["claimability"]["status"] = (
-            "scan_complete" if summary["claimability"]["wallet_checks_completed"] == len(CHAINS)
+            "scan_complete" if summary["claimability"]["wallet_checks_completed"] == len(merkl_chains)
             else "partial_scan"
         )
     summary["valuation"] = value_reward_tokens(store, run_id, rows)
