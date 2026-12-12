@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from reward_intelligence import _address, _campaign_row, _epoch, _num, collect_beefy_rewards, collect_merkl_rewards, value_reward_tokens, _merkl_supported_chains
+from reward_intelligence import _address, _campaign_row, _epoch, _num, collect_beefy_rewards, collect_merkl_rewards, value_reward_tokens, _merkl_supported_chains, collect_reward_intelligence
 from research_store import DDL
 
 
@@ -35,6 +35,19 @@ class RewardIntelligenceTests(unittest.TestCase):
         self.assertEqual(chains, {"polygon": 137})
         http.assert_not_called()
 
+    def test_reward_intelligence_does_not_invoke_beefy(self):
+        store = FakeStore()
+        merkl_result = {"ok": True, "valuation": {"ok": True, "priced": 0, "unpriced": 0},
+                        "claimability": {}}
+        with patch("reward_intelligence.collect_merkl_rewards", return_value=merkl_result), \
+             patch("reward_intelligence.collect_beefy_rewards", side_effect=AssertionError("Beefy must be inactive")):
+            result = collect_reward_intelligence(store, "run-id")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["scope"]["chain"], "polygon")
+        self.assertEqual(result["scope"]["reward_source"], "merkl")
+        self.assertFalse(result["scope"]["cross_chain"])
+        self.assertFalse(result["scope"]["beefy"])
+
     def test_reward_schema_is_isolated_and_append_only(self):
         sql = " ".join(DDL)
         self.assertIn("CREATE SCHEMA IF NOT EXISTS rewards", sql)
@@ -65,7 +78,7 @@ class RewardIntelligenceTests(unittest.TestCase):
             "endTimestamp": 1800100000,
             "rewardToken": {"address": "0x" + "11" * 20, "symbol": "USDC", "decimals": 6},
         }
-        row = _campaign_row("base", "opportunity-1", campaign, 0)
+        row = _campaign_row("polygon", "opportunity-1", campaign, 0)
         self.assertEqual(row["reward_kind"], "airdrop_watch")
         self.assertEqual(row["amount_units"], "2.5")
         self.assertEqual(row["reward_token_symbol"], "USDC")
@@ -102,7 +115,7 @@ class RewardIntelligenceTests(unittest.TestCase):
         rows = [
             {"reward_kind": "campaign", "source": "merkl", "chain_key": "polygon",
              "reward_token_address": "0x" + "55" * 20},
-            {"reward_kind": "wallet_reward", "source": "merkl", "chain_key": "base",
+            {"reward_kind": "wallet_reward", "source": "merkl", "chain_key": "polygon",
              "eligibility_status": "record_returned_claimability_unconfirmed",
              "reward_token_address": "0x" + "66" * 20},
             {"reward_kind": "wallet_reward", "source": "merkl", "chain_key": "base",
@@ -129,7 +142,7 @@ class RewardIntelligenceTests(unittest.TestCase):
                 return {"data": []}
             if "/users/" in url and "chainId=137" in url:
                 return [{"chain": {"id": 137, "name": "Polygon"}, "rewards": [{
-                    "campaignId": "campaign-base-1",
+                    "campaignId": "campaign-polygon-1",
                     "token": {"address": token, "symbol": "USDC", "decimals": 6},
                     "amount": "5000000", "claimed": "2000000", "pending": "900000",
                     "proofs": [proof],
@@ -137,7 +150,7 @@ class RewardIntelligenceTests(unittest.TestCase):
             if "/users/" in url:
                 return []
             if "coins.llama.fi" in url:
-                return {"coins": {"base:" + token: {
+                return {"coins": {"polygon:" + token: {
                     "price": 1.0, "timestamp": 1800000000, "symbol": "USDC"}}}
             raise AssertionError(url)
         store = FakeStore()
@@ -156,13 +169,13 @@ class RewardIntelligenceTests(unittest.TestCase):
     def test_merkl_campaigns_are_discovered_but_not_counted_as_wallet_claimables(self):
         token = "0x" + "44" * 20
         opportunity = {
-            "id": "op-1", "chainId": 8453, "apr": 0.1, "tvl": 1000,
-            "campaigns": [{"id": "camp-1", "name": "Base reward campaign",
+            "id": "op-1", "chainId": 137, "apr": 0.1, "tvl": 1000,
+            "campaigns": [{"id": "camp-1", "name": "Polygon reward campaign",
                            "amount": "2500000", "rewardToken": {
                                "address": token, "symbol": "USDC", "decimals": 6}}],
         }
         def fake_http(url, timeout=25):
-            if "opportunities?" in url and "chainId=8453" in url:
+            if "opportunities?" in url and "chainId=137" in url:
                 return {"data": [opportunity]}
             if "opportunities?" in url:
                 return {"data": []}
