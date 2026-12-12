@@ -60,6 +60,19 @@ def _decimal(value: Any) -> Decimal | None:
         return None
 
 
+def _resolve_wallet(private_key: str, configured_wallet: str = "") -> tuple[str, Any]:
+    """Derive the wallet from the Render key and validate an optional configured address."""
+    from web3 import Web3
+    account = Web3().eth.account.from_key(private_key) if private_key else None
+    derived = account.address.lower() if account is not None else ""
+    configured = configured_wallet.strip().lower()
+    if configured and not ADDRESS_RE.fullmatch(configured):
+        raise ValueError("REWARD_WALLET_ADDRESS is malformed")
+    if derived and configured and derived != configured:
+        raise ValueError("REWARD_WALLET_ADDRESS does not match the execution key")
+    return derived or configured, account
+
+
 def _wallet_rewards(wallet: str) -> list[dict]:
     url = MERKL_API + "/users/" + wallet.lower() + "/rewards?" + urllib.parse.urlencode(
         {"chainId": POLYGON_CHAIN_ID}
@@ -144,15 +157,9 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
     execution_enabled = os.getenv("KRATOS_EXECUTION_ENABLED", "false").lower() == "true"
     wallet = configured_wallet.lower() if ADDRESS_RE.fullmatch(configured_wallet) else ""
     try:
+        # Derive the public address inside the worker; never log or return the key.
+        wallet, account = _resolve_wallet(private_key, configured_wallet)
         from web3 import Web3
-        account = None
-        if private_key:
-            # Derive the public address inside the worker; never log or return the key.
-            account = Web3().eth.account.from_key(private_key)
-            derived_wallet = account.address.lower()
-            if wallet and wallet != derived_wallet:
-                raise ValueError("REWARD_WALLET_ADDRESS does not match the execution key")
-            wallet = derived_wallet
         if not wallet:
             return {"ok": False, "status": "execution_key_or_wallet_address_required",
                     "claimable_count": None, "broadcast": False}
