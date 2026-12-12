@@ -314,6 +314,13 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
                             raise RuntimeError("Treasury sweep reverted for token " + token_address)
                         swept_count += 1
                         sweep_nonce += 1
+                    total_actual_gas = int(receipt.gasUsed) + sum(
+                        int(item["gas_used"]) for item in result["sweep_transactions"]
+                    )
+                    result["actual_total_gas_used"] = total_actual_gas
+                    result["actual_gas_cost_pol"] = str(
+                        Decimal(total_actual_gas * max_fee_per_gas) / Decimal(10**18)
+                    )
                     result["status"] = "claim_and_sweep_confirmed" if swept_count else "claim_confirmed_no_sweep_delta"
                 except Exception as sweep_exc:
                     result["ok"] = False
