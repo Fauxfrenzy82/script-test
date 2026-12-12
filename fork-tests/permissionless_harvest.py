@@ -88,6 +88,7 @@ def _wallet_address() -> str:
     private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
     if private_key:
         from web3 import Web3
+    from web3.middleware import ExtraDataToPOAMiddleware
         derived = Web3().eth.account.from_key(private_key).address
         if configured and configured.lower() != derived.lower():
             raise ValueError("REWARD_WALLET_ADDRESS does not match the Polygon execution key")
@@ -142,6 +143,8 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
             raise ConnectionError("Polygon RPC connection failed")
         if int(web3.eth.chain_id) != POLYGON_CHAIN_ID:
             raise ValueError("Polygon RPC chain ID mismatch")
+        # Normalize Polygon Bor's extended consensus extraData before block decoding.
+        web3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
         native_price = _native_price()
         gas_price = int(web3.eth.gas_price)
         block = web3.eth.get_block("latest")
