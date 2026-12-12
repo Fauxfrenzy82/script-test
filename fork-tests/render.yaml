@@ -101,6 +101,8 @@ services:
         value: "120"
       - key: WALLET_DIAGNOSTIC_INTERVAL_SECONDS
         value: "600"
+      - key: REWARD_PROFITABILITY_INTERVAL_SECONDS
+        value: "300"
       - key: KRATOS_EXECUTION_ENABLED
         value: "false"
       - key: DISCOVERY_INTERVAL_SECONDS
