@@ -1,0 +1,242 @@
+"""Polygon-only, read-only Beefy caller-fee scanner.
+
+This module never signs or broadcasts. It discovers active vaults, verifies the
+strategy contract, reads callReward(), simulates the exact harvest entry point,
+and persists conservative gas-adjusted caller economics.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.request
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+BEEFY_API = "https://api.beefy.finance"
+PRICE_API = "https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token"
+ADDRESS_RE = re.compile(r"^0x[a-fA-F0-9]{40}$")
+POLYGON_CHAIN_ID = 137
+CALL_REWARD_ABI = [{
+    "type": "function", "name": "callReward", "stateMutability": "view",
+    "inputs": [], "outputs": [{"type": "uint256"}],
+}]
+HARVEST_ABI = [
+    {"type": "function", "name": "harvest", "stateMutability": "nonpayable",
+     "inputs": [{"name": "callFeeRecipient", "type": "address"}], "outputs": []},
+    {"type": "function", "name": "harvest", "stateMutability": "nonpayable",
+     "inputs": [], "outputs": []},
+]
+
+
+def _decimal(value: Any) -> Decimal | None:
+    try:
+        result = Decimal(str(value))
+        return result if result.is_finite() else None
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _http_json(url: str, timeout: int = 20) -> Any:
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json", "User-Agent": "KRATOS/permissionless-harvest"}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _active_polygon_vault(vault: dict) -> bool:
+    return (
+        isinstance(vault, dict)
+        and str(vault.get("chain", "")).lower() == "polygon"
+        and str(vault.get("status", "")).lower() == "active"
+        and isinstance(vault.get("id"), str)
+        and bool(vault.get("id"))
+        and isinstance(vault.get("strategy"), str)
+        and ADDRESS_RE.fullmatch(vault["strategy"]) is not None
+    )
+
+
+def evaluate_economics(
+    caller_reward_wei: int,
+    gas_units: int,
+    gas_price_wei: int,
+    native_price_usd: Decimal | str | float | None,
+    reward_haircut: Decimal = Decimal("0.90"),
+    gas_buffer: Decimal = Decimal("1.20"),
+) -> dict:
+    price = _decimal(native_price_usd)
+    if caller_reward_wei <= 0 or gas_units <= 0 or gas_price_wei <= 0 or price is None or price <= 0:
+        return {"priced": False, "gross_usd": None, "gas_cost_usd": None, "net_usd": None}
+    reward_native = Decimal(caller_reward_wei) / Decimal(10**18)
+    gas_native = Decimal(gas_units) * Decimal(gas_price_wei) * gas_buffer / Decimal(10**18)
+    gross = reward_native * price * reward_haircut
+    gas_cost = gas_native * price
+    return {
+        "priced": True,
+        "gross_usd": gross,
+        "gas_cost_native": gas_native,
+        "gas_cost_usd": gas_cost,
+        "net_usd": gross - gas_cost,
+        "reward_haircut": reward_haircut,
+        "gas_buffer": gas_buffer,
+    }
+
+
+def _wallet_address() -> str:
+    configured = (os.getenv("REWARD_WALLET_ADDRESS") or "").strip()
+    private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
+    if private_key:
+        from web3 import Web3
+        derived = Web3().eth.account.from_key(private_key).address
+        if configured and configured.lower() != derived.lower():
+            raise ValueError("REWARD_WALLET_ADDRESS does not match the Polygon execution key")
+        return derived
+    if ADDRESS_RE.fullmatch(configured):
+        return configured
+    raise ValueError("Polygon reward wallet is not configured")
+
+
+def _native_price() -> Decimal | None:
+    response = _http_json(PRICE_API)
+    coin = (response.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}
+    price = _decimal(coin.get("price"))
+    timestamp = _decimal(coin.get("timestamp"))
+    import time
+    if price is None or price <= 0 or timestamp is None or abs(Decimal(str(time.time())) - timestamp) > 900:
+        return None
+    return price
+
+
+def _simulate_harvest(strategy, wallet: str, web3) -> tuple[str, int]:
+    # The explicit recipient overload is preferred: it makes the caller payout
+    # destination unambiguous. The no-argument overload is simulated only as the
+    # strategy's legacy caller path, with msg.sender fixed to the KRATOS wallet.
+    explicit = strategy.get_function_by_signature("harvest(address)")(wallet)
+    try:
+        explicit.call({"from": wallet})
+        return "harvest(address)", int(explicit.estimate_gas({"from": wallet}))
+    except Exception as explicit_error:
+        legacy = strategy.get_function_by_signature("harvest()")()
+        try:
+            legacy.call({"from": wallet})
+            return "harvest()", int(legacy.estimate_gas({"from": wallet}))
+        except Exception as legacy_error:
+            raise RuntimeError(
+                "harvest simulation failed for both recipient and legacy entry points: "
+                + type(legacy_error).__name__
+            ) from explicit_error
+
+
+def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
+    """Scan active Polygon Beefy vaults and persist caller-fee simulations only."""
+    from web3 import Web3
+
+    rpc_url = (os.getenv("POLYGON_RPC_URL") or "").strip()
+    if not rpc_url:
+        return {"ok": False, "status": "rpc_not_configured", "chain_id": POLYGON_CHAIN_ID}
+    try:
+        wallet = _wallet_address()
+        web3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 18}))
+        if not web3.is_connected():
+            raise ConnectionError("Polygon RPC connection failed")
+        if int(web3.eth.chain_id) != POLYGON_CHAIN_ID:
+            raise ValueError("Polygon RPC chain ID mismatch")
+        native_price = _native_price()
+        gas_price = int(web3.eth.gas_price)
+        block = web3.eth.get_block("latest")
+        block_number = int(block["number"])
+        vaults = _http_json(BEEFY_API + "/vaults")
+        if not isinstance(vaults, list):
+            raise ValueError("Beefy vault endpoint returned an unsupported response shape")
+        candidates = [vault for vault in vaults if _active_polygon_vault(vault)]
+        limit = max(1, min(150, int(os.getenv("POLYGON_BEEFY_SCAN_LIMIT", "80"))))
+        candidates = candidates[:limit]
+        min_net = _decimal(os.getenv("KRATOS_MIN_HARVEST_NET_USD", "0.05")) or Decimal("0.05")
+        min_multiple = _decimal(os.getenv("KRATOS_MIN_HARVEST_NET_GAS_MULTIPLE", "1.5")) or Decimal("1.5")
+        assessments = []
+        errors = []
+        for vault in candidates:
+            vault_id = vault["id"]
+            strategy_address = Web3.to_checksum_address(vault["strategy"])
+            vault_address = vault.get("earnContractAddress") or vault.get("vaultAddress")
+            if not isinstance(vault_address, str) or not ADDRESS_RE.fullmatch(vault_address):
+                continue
+            evidence = {
+                "vault_id": vault_id, "vault_status": vault.get("status"),
+                "vault_name": vault.get("name"), "strategy_address": strategy_address,
+                "last_harvest": vault.get("lastHarvest"), "chain_id": POLYGON_CHAIN_ID,
+            }
+            row = {
+                "chain_key": "polygon", "chain_id": POLYGON_CHAIN_ID, "vault_id": vault_id,
+                "vault_address": vault_address, "strategy_address": strategy_address,
+                "recipient_address": wallet, "block_number": block_number,
+                "gas_price_wei": gas_price, "native_price_usd": native_price,
+                "caller_reward_wei": None, "gas_units": None, "gas_cost_native": None,
+                "gas_cost_usd": None, "gross_reward_usd": None, "expected_net_usd": None,
+                "call_method": None, "simulation_status": "not_simulated",
+                "verdict": "rejected", "reason": None, "strategy_code_hash": None,
+                "evidence": evidence,
+            }
+            try:
+                code = web3.eth.get_code(strategy_address)
+                if not code:
+                    raise ValueError("strategy_has_no_bytecode")
+                row["strategy_code_hash"] = Web3.keccak(code).hex()
+                strategy = web3.eth.contract(
+                    address=strategy_address, abi=CALL_REWARD_ABI + HARVEST_ABI
+                )
+                caller_reward = int(strategy.functions.callReward().call({"from": wallet}))
+                row["caller_reward_wei"] = caller_reward
+                row["evidence"]["call_reward_source"] = "strategy.callReward()"
+                if caller_reward <= 0:
+                    row["simulation_status"] = "zero_caller_reward"
+                    row["reason"] = "callReward returned zero"
+                else:
+                    method, gas_units = _simulate_harvest(strategy, wallet, web3)
+                    row["call_method"] = method
+                    row["gas_units"] = gas_units
+                    row["simulation_status"] = "simulated"
+                    economics = evaluate_economics(caller_reward, gas_units, gas_price, native_price)
+                    if economics["priced"]:
+                        row["gross_reward_usd"] = str(economics["gross_usd"])
+                        row["gas_cost_native"] = str(economics["gas_cost_native"])
+                        row["gas_cost_usd"] = str(economics["gas_cost_usd"])
+                        row["expected_net_usd"] = str(economics["net_usd"])
+                        multiple = economics["gross_usd"] / economics["gas_cost_usd"] if economics["gas_cost_usd"] else Decimal("0")
+                        if economics["net_usd"] >= min_net and multiple >= min_multiple:
+                            row["verdict"] = "candidate"
+                            row["reason"] = "positive conservative caller-fee estimate"
+                        else:
+                            row["verdict"] = "uneconomic"
+                            row["reason"] = "caller fee does not clear net-value and gross/gas thresholds"
+                        row["evidence"]["gross_to_gas_multiple"] = str(multiple)
+                    else:
+                        row["simulation_status"] = "unpriced"
+                        row["reason"] = "native POL price is missing or stale"
+            except Exception as exc:
+                row["simulation_status"] = "failed"
+                row["reason"] = (type(exc).__name__ + ": " + str(exc))[:500]
+                errors.append({"vault_id": vault_id, "error": row["reason"]})
+            assessments.append(row)
+        persisted = store.permissionless_harvest_assessments(run_id, assessments)
+        candidates_out = [
+            {k: row.get(k) for k in ("vault_id", "vault_address", "strategy_address", "caller_reward_wei",
+                                     "gas_units", "gross_reward_usd", "gas_cost_usd", "expected_net_usd",
+                                     "verdict", "reason", "call_method")}
+            for row in assessments if row.get("verdict") == "candidate"
+        ]
+        candidates_out.sort(key=lambda item: Decimal(item["expected_net_usd"]), reverse=True)
+        return {
+            "ok": True, "status": "scan_complete", "chain": "polygon", "chain_id": POLYGON_CHAIN_ID,
+            "wallet": wallet, "block_number": block_number, "vaults_returned": len(vaults),
+            "active_polygon_vaults": len([v for v in vaults if _active_polygon_vault(v)]),
+            "vaults_scanned": len(assessments), "simulations_passed": sum(1 for r in assessments if r["simulation_status"] == "simulated"),
+            "candidate_count": len(candidates_out), "priced_count": sum(1 for r in assessments if r["expected_net_usd"] is not None),
+            "persisted": persisted, "native_price_usd": str(native_price) if native_price is not None else None,
+            "gas_price_wei": str(gas_price), "top_candidates": candidates_out[:10], "errors": errors[:20],
+            "broadcast": False, "transactions_submitted": False,
+        }
+    except Exception as exc:
+        return {"ok": False, "status": "scan_failed", "error": type(exc).__name__ + ": " + str(exc)[:500],
+                "chain": "polygon", "chain_id": POLYGON_CHAIN_ID, "broadcast": False}
