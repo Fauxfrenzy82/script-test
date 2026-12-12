@@ -1,0 +1,255 @@
+"""Controlled Polygon Merkl claim executor.
+
+This module is deliberately fail-closed. It can inspect and simulate wallet claims
+without a key. Broadcasting requires KRATOS_EXECUTION_ENABLED=true, a signer whose
+derived address exactly matches REWARD_WALLET_ADDRESS, and Polygon chain ID 137.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.parse
+import urllib.request
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+MERKL_API = "https://api.merkl.xyz/v4"
+PRICE_API = "https://coins.llama.fi/prices/current"
+POLYGON_CHAIN_ID = 137
+MERKL_DISTRIBUTOR = "0x3Ef3D8bA38EBe18DB133cEc108f4D14CE00Dd9Ae"
+POLYGON_NATIVE_PRICE_ID = "coingecko:polygon-ecosystem-token"
+ADDRESS_RE = re.compile(r"^0x[a-fA-F0-9]{40}$")
+PROOF_RE = re.compile(r"^0x[a-fA-F0-9]{64}$")
+
+MERKL_ABI = [{
+    "inputs": [
+        {"name": "users", "type": "address[]"},
+        {"name": "tokens", "type": "address[]"},
+        {"name": "amounts", "type": "uint256[]"},
+        {"name": "proofs", "type": "bytes32[][]"},
+    ],
+    "name": "claim",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function",
+}]
+
+
+def _http_json(url: str, timeout: int = 20) -> Any:
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json", "User-Agent": "KRATOS-profit-engine/1.0"}
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _decimal(value: Any) -> Decimal | None:
+    try:
+        result = Decimal(str(value))
+        return result if result.is_finite() else None
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+def _wallet_rewards(wallet: str) -> list[dict]:
+    url = MERKL_API + "/users/" + wallet.lower() + "/rewards?" + urllib.parse.urlencode(
+        {"chainId": POLYGON_CHAIN_ID}
+    )
+    response = _http_json(url)
+    if not isinstance(response, list):
+        raise ValueError("Merkl wallet endpoint returned an unsupported response shape")
+    rows = []
+    for chain_entry in response:
+        if not isinstance(chain_entry, dict):
+            continue
+        chain = chain_entry.get("chain") or {}
+        if not isinstance(chain, dict) or int(chain.get("id", -1)) != POLYGON_CHAIN_ID:
+            continue
+        rewards = chain_entry.get("rewards")
+        if isinstance(rewards, list):
+            rows.extend(row for row in rewards if isinstance(row, dict))
+    return rows
+
+
+def _claimable_rows(wallet: str, rewards: list[dict]) -> list[dict]:
+    claimable = []
+    for row in rewards:
+        token = row.get("token") or {}
+        if not isinstance(token, dict):
+            continue
+        address = token.get("address")
+        amount = _decimal(row.get("amount"))
+        claimed = _decimal(row.get("claimed"))
+        proofs = row.get("proofs")
+        decimals = token.get("decimals")
+        if not isinstance(address, str) or not ADDRESS_RE.fullmatch(address):
+            continue
+        if amount is None or claimed is None or amount <= claimed or claimed < 0:
+            continue
+        if not isinstance(decimals, int) or not 0 <= decimals <= 36:
+            continue
+        if not isinstance(proofs, list) or not proofs or not all(
+            isinstance(proof, str) and PROOF_RE.fullmatch(proof) for proof in proofs
+        ):
+            continue
+        claimable.append({
+            "user": wallet,
+            "token": address,
+            # Merkl expects the cumulative amount, NOT amount minus claimed.
+            "amount": int(amount),
+            "newly_claimable_raw": int(amount - claimed),
+            "proofs": proofs,
+            "symbol": token.get("symbol"),
+            "decimals": decimals,
+        })
+    return claimable
+
+
+def _prices_usd(claimable: list[dict]) -> tuple[dict[str, Decimal], Decimal]:
+    keys = [POLYGON_NATIVE_PRICE_ID]
+    keys.extend("polygon:" + row["token"].lower() for row in claimable)
+    url = PRICE_API + "/" + urllib.parse.quote(",".join(dict.fromkeys(keys)), safe=":,")
+    response = _http_json(url)
+    coins = response.get("coins") if isinstance(response, dict) else {}
+    if not isinstance(coins, dict):
+        raise ValueError("Price provider returned no coin map")
+    now = __import__("time").time()
+    prices: dict[str, Decimal] = {}
+    for key in keys:
+        coin = coins.get(key) or {}
+        price = _decimal(coin.get("price"))
+        timestamp = _decimal(coin.get("timestamp"))
+        if price is None or price <= 0 or timestamp is None or now - float(timestamp) > 3600:
+            continue
+        prices[key] = price
+    native = prices.get(POLYGON_NATIVE_PRICE_ID)
+    if native is None:
+        raise ValueError("Fresh POL/USD price unavailable; refusing profitability decision")
+    return prices, native
+
+
+def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
+    """Inspect, simulate, and optionally submit the Polygon Merkl claim for the signer wallet."""
+    wallet = (os.getenv("REWARD_WALLET_ADDRESS") or "").strip()
+    if not ADDRESS_RE.fullmatch(wallet):
+        return {"ok": False, "status": "wallet_address_required_or_invalid",
+                "claimable_count": None, "broadcast": False}
+    wallet = wallet.lower()
+    try:
+        rewards = _wallet_rewards(wallet)
+        claimable = _claimable_rows(wallet, rewards)
+        if not claimable:
+            result = {"ok": True, "status": "no_verified_polygon_claims",
+                      "claimable_count": 0, "broadcast": False, "wallet": wallet}
+            return result
+
+        from web3 import Web3
+        rpc_url = (os.getenv("POLYGON_RPC_URL") or "").strip()
+        if not rpc_url:
+            raise ValueError("POLYGON_RPC_URL is required for transaction simulation")
+        web3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 20}))
+        if not web3.is_connected():
+            raise ConnectionError("Polygon RPC unavailable")
+        chain_id = int(web3.eth.chain_id)
+        if chain_id != POLYGON_CHAIN_ID:
+            raise ValueError(f"RPC chain ID mismatch: expected 137, received {chain_id}")
+
+        prices, pol_price = _prices_usd(claimable)
+        gross_usd = Decimal("0")
+        for row in claimable:
+            price = prices.get("polygon:" + row["token"].lower())
+            if price is None:
+                raise ValueError("Unpriced reward token; refusing automatic claim")
+            units = Decimal(row["newly_claimable_raw"]) / (Decimal(10) ** row["decimals"])
+            gross_usd += units * price
+
+        contract = web3.eth.contract(
+            address=Web3.to_checksum_address(MERKL_DISTRIBUTOR), abi=MERKL_ABI
+        )
+        users = [Web3.to_checksum_address(row["user"]) for row in claimable]
+        tokens = [Web3.to_checksum_address(row["token"]) for row in claimable]
+        amounts = [row["amount"] for row in claimable]
+        proofs = [[bytes.fromhex(proof[2:]) for proof in row["proofs"]] for row in claimable]
+        function = contract.functions.claim(users, tokens, amounts, proofs)
+
+        private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
+        execution_enabled = os.getenv("KRATOS_EXECUTION_ENABLED", "false").lower() == "true"
+        if private_key:
+            account = web3.eth.account.from_key(private_key)
+            if account.address.lower() != wallet:
+                raise ValueError("Execution key address does not match REWARD_WALLET_ADDRESS")
+            signer_address = account.address
+        else:
+            account = None
+            signer_address = None
+
+        # The read-only simulation uses the reward wallet as msg.sender, matching the
+        # documented Merkl restriction against an unauthorised third-party claim sender.
+        call_from = Web3.to_checksum_address(wallet)
+        function.call({"from": call_from})
+        gas_limit = int(function.estimate_gas({"from": call_from}) * Decimal("1.20"))
+        latest = web3.eth.get_block("latest")
+        base_fee = latest.get("baseFeePerGas")
+        if base_fee is not None:
+            priority = int(os.getenv("KRATOS_MAX_PRIORITY_FEE_WEI", "30000000000"))
+            max_fee = max(int(base_fee) * 2 + priority, priority)
+            fee_fields = {"maxPriorityFeePerGas": priority, "maxFeePerGas": max_fee}
+            max_fee_per_gas = max_fee
+        else:
+            gas_price = int(web3.eth.gas_price)
+            fee_fields = {"gasPrice": gas_price}
+            max_fee_per_gas = gas_price
+        gas_cost_pol = Decimal(gas_limit * max_fee_per_gas) / Decimal(10**18)
+        gas_cost_usd = gas_cost_pol * pol_price
+        net_usd = gross_usd - gas_cost_usd
+        minimum_net = _decimal(os.getenv("KRATOS_MIN_NET_CLAIM_USD", "0.05")) or Decimal("0.05")
+        max_gas_usd = _decimal(os.getenv("KRATOS_MAX_CLAIM_GAS_USD", "0.10")) or Decimal("0.10")
+
+        result = {
+            "ok": True, "status": "simulated_only", "wallet": wallet,
+            "chain_id": chain_id, "claimable_count": len(claimable),
+            "tokens": [{"address": row["token"], "symbol": row["symbol"],
+                        "newly_claimable_raw": str(row["newly_claimable_raw"])} for row in claimable],
+            "gross_reward_usd": str(gross_usd), "estimated_gas_limit": gas_limit,
+            "estimated_gas_cost_pol": str(gas_cost_pol), "estimated_gas_cost_usd": str(gas_cost_usd),
+            "estimated_net_usd": str(net_usd), "minimum_net_usd": str(minimum_net),
+            "maximum_gas_usd": str(max_gas_usd), "signer_address": signer_address,
+            "broadcast": False,
+        }
+        if not execution_enabled:
+            result["reason"] = "KRATOS_EXECUTION_ENABLED is not true"
+        elif account is None:
+            result["status"] = "blocked_missing_execution_key"
+        elif gross_usd <= 0 or net_usd < minimum_net or gas_cost_usd > max_gas_usd:
+            result["status"] = "blocked_unprofitable_or_gas_cap"
+        else:
+            nonce = web3.eth.get_transaction_count(account.address, "pending")
+            tx = function.build_transaction({
+                "from": account.address, "chainId": POLYGON_CHAIN_ID,
+                "nonce": nonce, "gas": gas_limit, **fee_fields,
+            })
+            signed = account.sign_transaction(tx)
+            tx_hash = web3.eth.send_raw_transaction(signed.raw_transaction)
+            receipt = web3.eth.wait_for_transaction_receipt(
+                tx_hash, timeout=int(os.getenv("KRATOS_TX_RECEIPT_TIMEOUT_SECONDS", "180"))
+            )
+            result.update({
+                "status": "claim_confirmed" if int(receipt.status) == 1 else "claim_reverted",
+                "broadcast": True, "transaction_hash": tx_hash.hex(),
+                "block_number": int(receipt.blockNumber), "receipt_status": int(receipt.status),
+                "actual_gas_used": int(receipt.gasUsed),
+            })
+            result["ok"] = int(receipt.status) == 1
+
+        if store is not None and run_id:
+            store.artifact(run_id, "reward_execution", "polygon-merkl-execution.json",
+                           json.dumps(result, sort_keys=True, default=str))
+        return result
+    except Exception as exc:
+        result = {"ok": False, "status": "execution_error", "broadcast": False,
+                  "error": type(exc).__name__ + ": " + str(exc)[:300], "wallet": wallet}
+        if store is not None and run_id:
+            store.artifact(run_id, "reward_execution_error", "polygon-merkl-execution-error.json",
+                           json.dumps(result, sort_keys=True))
+        return result
