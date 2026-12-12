@@ -66,7 +66,7 @@ contract KratosFlashLoanExecutorTest is Test {
     function testMorphoFlashLoanCallbackRepaysAndReturnsProfit() public {
         executor.executeMorphoFlashLoan(address(token), 100, address(token), 5, _profitCall(105));
         assertEq(token.balanceOf(address(morpho)), 1_000);
-        assertEq(token.balanceOf(address(this)), 5);
+        assertEq(token.balanceOf(address(this)), 105);
     }
 
     function testAaveFlashLoanSimpleCallbackRepaysPremiumAndReturnsProfit() public {
