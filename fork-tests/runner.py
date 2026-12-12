@@ -43,7 +43,13 @@ CONTINUOUS_INTERVALS = {
     "wallet_diagnostic": _continuous_interval("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", 300, 60),
     "harvest": _continuous_interval("CONTINUOUS_BEEFY_REFRESH_SECONDS", 45, 15),
 }
-CONTINUOUS_LAST_RUN = {name: 0.0 for name in CONTINUOUS_INTERVALS}
+_continuous_start = time.monotonic()
+CONTINUOUS_LAST_RUN = {
+    "rewards": _continuous_start - CONTINUOUS_INTERVALS["rewards"],
+    "harvest": _continuous_start - CONTINUOUS_INTERVALS["harvest"],
+    "profitability": _continuous_start - max(0, CONTINUOUS_INTERVALS["profitability"] - 15),
+    "wallet_diagnostic": _continuous_start - max(0, CONTINUOUS_INTERVALS["wallet_diagnostic"] - 30),
+}
 CONTINUOUS_TRIGGER_LOCK = threading.Lock()
 
 def _collect_rewards(run_id, network=None):
