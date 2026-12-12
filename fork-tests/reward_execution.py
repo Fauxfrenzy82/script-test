@@ -22,6 +22,14 @@ POLYGON_NATIVE_PRICE_ID = "coingecko:polygon-ecosystem-token"
 ADDRESS_RE = re.compile(r"^0x[a-fA-F0-9]{40}$")
 PROOF_RE = re.compile(r"^0x[a-fA-F0-9]{64}$")
 
+ERC20_ABI = [
+    {"name": "balanceOf", "type": "function", "stateMutability": "view",
+     "inputs": [{"name": "account", "type": "address"}], "outputs": [{"type": "uint256"}]},
+    {"name": "transfer", "type": "function", "stateMutability": "nonpayable",
+     "inputs": [{"name": "recipient", "type": "address"}, {"name": "amount", "type": "uint256"}],
+     "outputs": [{"type": "bool"}]},
+]
+
 MERKL_ABI = [{
     "inputs": [
         {"name": "users", "type": "address[]"},
@@ -175,6 +183,12 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
 
         private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
         execution_enabled = os.getenv("KRATOS_EXECUTION_ENABLED", "false").lower() == "true"
+        treasury = (os.getenv("KRATOS_TREASURY_WALLET_ADDRESS") or "").strip()
+        if execution_enabled and (
+            not ADDRESS_RE.fullmatch(treasury) or treasury.lower() == wallet
+        ):
+            raise ValueError("Live claims require a valid, separate KRATOS_TREASURY_WALLET_ADDRESS")
+        treasury = treasury.lower() if treasury else None
         if private_key:
             account = web3.eth.account.from_key(private_key)
             if account.address.lower() != wallet:
@@ -187,6 +201,11 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
         # The read-only simulation uses the reward wallet as msg.sender, matching the
         # documented Merkl restriction against an unauthorised third-party claim sender.
         call_from = Web3.to_checksum_address(wallet)
+        if not web3.eth.get_code(Web3.to_checksum_address(MERKL_DISTRIBUTOR)):
+            raise ValueError("Merkl distributor has no bytecode on Polygon")
+        for token_address in {row["token"].lower() for row in claimable}:
+            if not web3.eth.get_code(Web3.to_checksum_address(token_address)):
+                raise ValueError("Reward token has no bytecode on Polygon: " + token_address)
         function.call({"from": call_from})
         gas_limit = int(function.estimate_gas({"from": call_from}) * Decimal("1.20"))
         latest = web3.eth.get_block("latest")
@@ -200,7 +219,11 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
             gas_price = int(web3.eth.gas_price)
             fee_fields = {"gasPrice": gas_price}
             max_fee_per_gas = gas_price
-        gas_cost_pol = Decimal(gas_limit * max_fee_per_gas) / Decimal(10**18)
+        # Reserve a conservative 70k gas per distinct ERC-20 sweep. Actual transfer
+        # gas is estimated again after claim, against the newly received balance delta.
+        sweep_reserve_gas = 70000 * len({row["token"].lower() for row in claimable}) if execution_enabled else 0
+        total_reserved_gas = gas_limit + sweep_reserve_gas
+        gas_cost_pol = Decimal(total_reserved_gas * max_fee_per_gas) / Decimal(10**18)
         gas_cost_usd = gas_cost_pol * pol_price
         net_usd = gross_usd - gas_cost_usd
         minimum_net = _decimal(os.getenv("KRATOS_MIN_NET_CLAIM_USD", "0.05")) or Decimal("0.05")
@@ -215,6 +238,7 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
             "estimated_gas_cost_pol": str(gas_cost_pol), "estimated_gas_cost_usd": str(gas_cost_usd),
             "estimated_net_usd": str(net_usd), "minimum_net_usd": str(minimum_net),
             "maximum_gas_usd": str(max_gas_usd), "signer_address": signer_address,
+            "treasury_wallet": treasury, "reserved_sweep_gas": sweep_reserve_gas,
             "broadcast": False,
         }
         if not execution_enabled:
@@ -224,6 +248,23 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
         elif gross_usd <= 0 or net_usd < minimum_net or gas_cost_usd > max_gas_usd:
             result["status"] = "blocked_unprofitable_or_gas_cap"
         else:
+            native_balance = Decimal(web3.eth.get_balance(account.address)) / Decimal(10**18)
+            if native_balance < gas_cost_pol:
+                result["status"] = "blocked_insufficient_native_gas"
+                result["wallet_native_balance_pol"] = str(native_balance)
+                result["reason"] = "Execution wallet cannot cover claim plus conservative sweep gas reserve"
+                if store is not None and run_id:
+                    store.artifact(run_id, "reward_execution", "polygon-merkl-execution.json",
+                                   json.dumps(result, sort_keys=True, default=str))
+                return result
+            before_balances = {}
+            token_contracts = {}
+            for token_address in {row["token"].lower() for row in claimable}:
+                token_contract = web3.eth.contract(
+                    address=Web3.to_checksum_address(token_address), abi=ERC20_ABI
+                )
+                token_contracts[token_address] = token_contract
+                before_balances[token_address] = int(token_contract.functions.balanceOf(account.address).call())
             nonce = web3.eth.get_transaction_count(account.address, "pending")
             tx = function.build_transaction({
                 "from": account.address, "chainId": POLYGON_CHAIN_ID,
@@ -238,9 +279,42 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
                 "status": "claim_confirmed" if int(receipt.status) == 1 else "claim_reverted",
                 "broadcast": True, "transaction_hash": tx_hash.hex(),
                 "block_number": int(receipt.blockNumber), "receipt_status": int(receipt.status),
-                "actual_gas_used": int(receipt.gasUsed),
+                "actual_gas_used": int(receipt.gasUsed), "sweep_transactions": [],
             })
             result["ok"] = int(receipt.status) == 1
+            if result["ok"]:
+                sweep_nonce = web3.eth.get_transaction_count(account.address, "pending")
+                for token_address, token_contract in token_contracts.items():
+                    after_balance = int(token_contract.functions.balanceOf(account.address).call())
+                    delta = max(0, after_balance - before_balances[token_address])
+                    if delta <= 0:
+                        continue
+                    transfer = token_contract.functions.transfer(
+                        Web3.to_checksum_address(treasury), delta
+                    )
+                    transfer_gas = int(transfer.estimate_gas({"from": account.address}) * Decimal("1.20"))
+                    sweep_tx = transfer.build_transaction({
+                        "from": account.address, "chainId": POLYGON_CHAIN_ID,
+                        "nonce": sweep_nonce, "gas": transfer_gas, **fee_fields,
+                    })
+                    sweep_signed = account.sign_transaction(sweep_tx)
+                    sweep_hash = web3.eth.send_raw_transaction(sweep_signed.raw_transaction)
+                    sweep_receipt = web3.eth.wait_for_transaction_receipt(
+                        sweep_hash, timeout=int(os.getenv("KRATOS_TX_RECEIPT_TIMEOUT_SECONDS", "180"))
+                    )
+                    result["sweep_transactions"].append({
+                        "token": token_address, "amount_raw": str(delta),
+                        "transaction_hash": sweep_hash.hex(),
+                        "receipt_status": int(sweep_receipt.status),
+                        "gas_used": int(sweep_receipt.gasUsed),
+                    })
+                    if int(sweep_receipt.status) != 1:
+                        result["ok"] = False
+                        result["status"] = "claim_confirmed_sweep_failed"
+                        break
+                    sweep_nonce += 1
+                if result["ok"]:
+                    result["status"] = "claim_and_sweep_confirmed"
 
         if store is not None and run_id:
             store.artifact(run_id, "reward_execution", "polygon-merkl-execution.json",
