@@ -75,27 +75,26 @@ def probe_rpc(store,run_id,chain_key,url,expected_chain_id=None):
     return row
 
 def collect_rpc(store,run_id):
-    seen=set(); results=[]
-    for chain,(env,expected) in CHAINS.items():
-        configured=os.getenv(env)
-        if chain=="polygon":
-            candidates=([configured] if configured else [])+([os.getenv("BEEFY_RPC_URL_POLYGON")] if os.getenv("BEEFY_RPC_URL_POLYGON") else [])+list(PUBLIC_POLYGON_RPCS)
-            last=None
-            for url in candidates:
-                if not url or url in seen: continue
-                seen.add(url)
-                last=probe_rpc(store,run_id,chain,url,expected)
-                if last.get("success"):
-                    results.append(last)
-                    break
-            if last and not last.get("success"):
-                results.append(last)
-        elif configured and configured not in seen:
-            seen.add(configured); results.append(probe_rpc(store,run_id,chain,configured,expected))
-    url=os.getenv("BEEFY_RPC_URL_ETHEREUM")
-    if url and url not in seen:
-        seen.add(url); results.append(probe_rpc(store,run_id,"ethereum",url,CHAIN_IDS["ethereum"]))
+    """Probe Polygon only. Other configured RPCs are deliberately ignored by production."""
+    configured = os.getenv("POLYGON_RPC_URL")
+    candidates = ([configured] if configured else []) + (
+        [os.getenv("BEEFY_RPC_URL_POLYGON")] if os.getenv("BEEFY_RPC_URL_POLYGON") else []
+    ) + list(PUBLIC_POLYGON_RPCS)
+    seen = set()
+    results = []
+    last = None
+    for url in candidates:
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        last = probe_rpc(store,run_id,"polygon",url,137)
+        if last.get("success"):
+            results.append(last)
+            break
+    if last and not last.get("success"):
+        results.append(last)
     return results
+
 
 def http_json(url,timeout=25):
     req=urllib.request.Request(url,headers={"User-Agent":"script-test-research/1.0","Accept":"application/json"})
