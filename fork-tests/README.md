@@ -13,9 +13,11 @@ The active worker is deliberately narrow:
 
 **Disabled from the active schedule:** cross-chain discovery, Beefy, 0x, Base/Morpho research, global protocol/capital scans, gas-universe scans, Polygon pool discovery, cross-DEX/triangular arbitrage, LI.FI route quotes and opportunity simulations.
 
-**Safety:** the claim executor is not scheduled. `KRATOS_EXECUTION_ENABLED` remains false. The production scheduler performs read-only discovery, wallet checks and valuation; it does not sign or broadcast transactions. No historical rows are deleted.
+**Profitability simulation:** every 300 seconds, KRATOS re-reads the wallet's Polygon Merkl claimables, validates the distributor and token contracts, executes an `eth_call` from the reward wallet, estimates gas with a 20% margin, prices reward tokens and POL, calculates net claim value, and persists one row per reward in `rewards.claim_profitability_assessments`. Shared claim gas is allocated proportionally by gross reward value. This is an estimate, not realized profit.
 
-**Default cadence:** Polygon RPC every 120 seconds; Merkl reward discovery every 120 seconds; wallet diagnostic every 600 seconds (first run at worker startup). The dashboard/health service remains independent from the reward scan clock.
+**Safety:** the scheduler invokes the simulator with broadcasting explicitly disabled. `KRATOS_EXECUTION_ENABLED` remains false. No transaction is signed or broadcast. The separate executor's default is also non-broadcasting; an explicit caller opt-in is required before its live branch can run. No historical rows are deleted.
+
+**Default cadence:** Polygon RPC every 120 seconds; Merkl reward discovery every 120 seconds; wallet diagnostic every 600 seconds (first run at worker startup); claim profitability simulation every 300 seconds. The dashboard/health service remains independent from the reward scan clock.
 
 ---
 
