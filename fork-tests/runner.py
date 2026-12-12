@@ -473,7 +473,7 @@ def scheduler():
         "capital_universe": lambda run_id, network=None: collect_capital_universe(STORE, run_id),
         "capital_allocation": lambda run_id, network=None: collect_capital_allocation(STORE, run_id),
     }
-    due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
+    due = {name: time.monotonic() + (0 if name == "wallet_diagnostic" else SCHEDULE[name]) for name in operations}
 
     def execute_and_reschedule(name, operation):
         result = _scheduled_run(name, operation)
