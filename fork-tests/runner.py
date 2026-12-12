@@ -31,11 +31,17 @@ REWARD_LOCK=threading.Lock()
 HARVEST_LOCK=threading.Lock()
 NETWORK_SWITCH_LOCK=threading.Lock()
 STORE=None
+def _continuous_interval(name, default, floor):
+    try:
+        return max(floor, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
 CONTINUOUS_INTERVALS = {
-    "rewards": max(5, int(os.getenv("CONTINUOUS_MERKL_REFRESH_SECONDS", "15"))),
-    "profitability": max(10, int(os.getenv("CONTINUOUS_PROFITABILITY_REFRESH_SECONDS", "30"))),
-    "wallet_diagnostic": max(60, int(os.getenv("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", "300"))),
-    "harvest": max(15, int(os.getenv("CONTINUOUS_BEEFY_REFRESH_SECONDS", "45"))),
+    "rewards": _continuous_interval("CONTINUOUS_MERKL_REFRESH_SECONDS", 15, 5),
+    "profitability": _continuous_interval("CONTINUOUS_PROFITABILITY_REFRESH_SECONDS", 30, 10),
+    "wallet_diagnostic": _continuous_interval("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", 300, 60),
+    "harvest": _continuous_interval("CONTINUOUS_BEEFY_REFRESH_SECONDS", 45, 15),
 }
 CONTINUOUS_LAST_RUN = {name: 0.0 for name in CONTINUOUS_INTERVALS}
 CONTINUOUS_TRIGGER_LOCK = threading.Lock()
@@ -474,8 +480,15 @@ def _continuous_block_received(block_number, block_hash, mode):
                     scan["last_beefy_scan_at"] = utc()
                 elif layer == "profitability":
                     scan["last_profitability_at"] = utc()
-                if isinstance(result, dict) and result.get("ok") is False:
-                    scan["last_error"] = str(result.get("error") or result.get("status") or "scan_failed")[:300]
+                if isinstance(result, dict):
+                    if layer == "rewards":
+                        scan["last_merkl_scan_at"] = utc()
+                    elif layer == "harvest":
+                        scan["last_beefy_scan_at"] = utc()
+                    elif layer == "profitability":
+                        scan["last_profitability_at"] = utc()
+                    if result.get("ok") is False:
+                        scan["last_error"] = str(result.get("error") or result.get("status") or "scan_failed")[:300]
         threading.Thread(target=launch, daemon=True, name="continuous-" + name).start()
 
 
