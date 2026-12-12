@@ -15,6 +15,7 @@ from storage_archive import EvidenceArchive
 from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config, discover_beefy_fork_target
 from reward_intelligence import collect_reward_intelligence
 from reward_execution import run_polygon_merkl_claim
+from wallet_diagnostic import run_polygon_wallet_diagnostic
 from opportunity_simulation import collect_opportunity_simulations
 
 ROOT=Path(__file__).resolve().parent
@@ -295,6 +296,7 @@ SCHEDULE = {
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 900),
     "rewards": _interval("REWARD_INTELLIGENCE_INTERVAL_SECONDS", 120),
     "reward_execution": _interval("REWARD_EXECUTION_INTERVAL_SECONDS", 300),
+    "wallet_diagnostic": _interval("WALLET_DIAGNOSTIC_INTERVAL_SECONDS", 600),
     "gas_intelligence": _interval("GAS_INTELLIGENCE_INTERVAL_SECONDS", 900),
     "capital_universe": _interval("CAPITAL_UNIVERSE_INTERVAL_SECONDS", 21600),
     "capital_allocation": _interval("CAPITAL_ALLOCATION_INTERVAL_SECONDS", 1800),
@@ -305,7 +307,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "reward_execution")
+    owns_run_lock = layer not in ("rewards", "reward_execution", "wallet_diagnostic")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -349,6 +351,14 @@ def _scheduled_run(layer, operation):
         layer_lock.release()
         if owns_run_lock:
             RUN_LOCK.release()
+
+def _wallet_diagnostic_layer(run_id, network=None):
+    if not REWARD_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "reason": "reward scan or execution already active", "broadcast": False}
+    try:
+        return run_polygon_wallet_diagnostic(store=STORE, run_id=run_id)
+    finally:
+        REWARD_LOCK.release()
 
 def _reward_execution_layer(run_id, network=None):
     if not REWARD_LOCK.acquire(blocking=False):
@@ -458,6 +468,7 @@ def scheduler():
         "advanced_research": _advanced_research_layer,
         "rewards": _collect_rewards,
         "reward_execution": _reward_execution_layer,
+        "wallet_diagnostic": _wallet_diagnostic_layer,
         "gas_intelligence": lambda run_id, network=None: collect_gas_intelligence(STORE, run_id),
         "capital_universe": lambda run_id, network=None: collect_capital_universe(STORE, run_id),
         "capital_allocation": lambda run_id, network=None: collect_capital_allocation(STORE, run_id),
