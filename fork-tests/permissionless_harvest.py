@@ -94,10 +94,13 @@ def _product_vault_config(product: dict) -> dict:
 
 
 def _product_is_eol(product: dict) -> bool:
-    data = _product_data(product)
     vault = _product_vault_config(product)
-    return bool(data.get("dashboardEol") or data.get("dashboard_eol")
-                or vault.get("eol") or vault.get("isEol") or vault.get("is_eol"))
+    return bool(vault.get("eol") or vault.get("isEol") or vault.get("is_eol"))
+
+
+def _product_is_dashboard_eol(product: dict) -> bool:
+    data = _product_data(product)
+    return bool(data.get("dashboardEol") or data.get("dashboard_eol"))
 
 
 def _nested_boolean_flag(value: Any, names: set[str]) -> bool | None:
@@ -137,7 +140,7 @@ def _databarn_polygon_inventory(products: list, live_vaults: list) -> tuple[list
         if contract:
             live_by_contract[contract] = vault
 
-    type_counts, eol_counts, hod_counts = Counter(), Counter(), Counter()
+    type_counts, eol_counts, dashboard_eol_counts, hod_counts = Counter(), Counter(), Counter(), Counter()
     selected, unmatched_standard = [], 0
     for product in products:
         if not isinstance(product, dict) or str(product.get("chain") or "").lower() != "polygon":
@@ -146,7 +149,8 @@ def _databarn_polygon_inventory(products: list, live_vaults: list) -> tuple[list
         type_counts[ptype] += 1
         eol = _product_is_eol(product)
         eol_counts["eol" if eol else "not_eol"] += 1
-        if "vault" not in ptype or eol:
+        dashboard_eol_counts["dashboard_eol" if _product_is_dashboard_eol(product) else "listed"] += 1
+        if ptype != "beefy:vault" or eol:
             continue
         config = _product_vault_config(product)
         product_key = str(product.get("productKey") or product.get("product_key") or config.get("id") or "").lower()
@@ -169,12 +173,13 @@ def _databarn_polygon_inventory(products: list, live_vaults: list) -> tuple[list
         "databarn_products_returned": len(products),
         "product_type_counts": dict(type_counts),
         "eol_counts": dict(eol_counts),
+        "dashboard_eol_counts": dict(dashboard_eol_counts),
         "standard_active_products_joined_to_live_vaults": len(selected),
         "standard_active_products_without_live_vault_match": unmatched_standard,
         "harvest_on_deposit_counts": dict(hod_counts),
-        "boost_products": sum(n for kind, n in type_counts.items() if "boost" in kind),
-        "governance_products": sum(n for kind, n in type_counts.items() if "gov" in kind),
-        "standard_vault_products": sum(n for kind, n in type_counts.items() if "vault" in kind),
+        "boost_products": type_counts.get("beefy:boost", 0),
+        "governance_products": type_counts.get("beefy:gov-vault", 0),
+        "standard_vault_products": type_counts.get("beefy:vault", 0),
     }
     return selected, inventory
 
