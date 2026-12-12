@@ -6,7 +6,13 @@ transactions. Provider presence is not proof of liquidity or profitable executio
 from __future__ import annotations
 
 import os
+import json
+import hashlib
+import time
 from typing import Any
+
+_LAST_ARTIFACT_FINGERPRINT = None
+_LAST_ARTIFACT_AT = 0.0
 
 POLYGON_CHAIN_ID = 137
 AAVE_V3_POLYGON_POOL = "0x794a61358D6845594F94c1DB02A252b5b4814aD"
@@ -68,8 +74,13 @@ def scan_flashloan_providers(store: Any, run_id: str, network: str = "polygon") 
             "readiness": "provider_presence_only_executor_not_verified",
             "broadcast": False,
         }
-        if store is not None and run_id:
-            store.artifact(run_id, "flashloan_provider_readiness", "flashloan-provider-readiness.json", __import__("json").dumps(result, sort_keys=True))
+        global _LAST_ARTIFACT_FINGERPRINT, _LAST_ARTIFACT_AT
+        fingerprint = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+        now = time.monotonic()
+        if store is not None and run_id and (fingerprint != _LAST_ARTIFACT_FINGERPRINT or now - _LAST_ARTIFACT_AT >= 900):
+            store.artifact(run_id, "flashloan_provider_readiness", "flashloan-provider-readiness.json", json.dumps(result, sort_keys=True))
+            _LAST_ARTIFACT_FINGERPRINT = fingerprint
+            _LAST_ARTIFACT_AT = now
         return result
     except Exception as exc:
         return {"ok": False, "chain": network, "chain_id": POLYGON_CHAIN_ID,
