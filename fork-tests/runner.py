@@ -246,6 +246,7 @@ def _interval(name, default):
 SCHEDULE = {
     "rpc": _interval("RPC_INTERVAL_SECONDS", 120),
     "rewards": _interval("REWARD_INTELLIGENCE_INTERVAL_SECONDS", 120),
+    "profitability": _interval("REWARD_PROFITABILITY_INTERVAL_SECONDS", 300),
     "wallet_diagnostic": _interval("WALLET_DIAGNOSTIC_INTERVAL_SECONDS", 600),
 }
 STATE["schedule"] = dict(SCHEDULE)
@@ -254,7 +255,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "reward_execution", "wallet_diagnostic")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -304,6 +305,16 @@ def _wallet_diagnostic_layer(run_id, network=None):
         return {"ok": True, "skipped": True, "reason": "reward scan or execution already active", "broadcast": False}
     try:
         return run_polygon_wallet_diagnostic(store=STORE, run_id=run_id)
+    finally:
+        REWARD_LOCK.release()
+
+def _reward_profitability_layer(run_id, network=None):
+    if not REWARD_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "reason": "another wallet reward operation is active", "broadcast": False}
+    try:
+        if network != "polygon":
+            return {"ok": True, "skipped": True, "reason": "Polygon-only scope", "broadcast": False}
+        return run_polygon_merkl_claim(store=STORE, run_id=run_id, allow_broadcast=False)
     finally:
         REWARD_LOCK.release()
 
@@ -406,6 +417,7 @@ def scheduler():
     operations = {
         "rpc": _rpc_layer,
         "rewards": _collect_rewards,
+        "profitability": _reward_profitability_layer,
         "wallet_diagnostic": _wallet_diagnostic_layer,
     }
     due = {name: time.monotonic() + (0 if name == "wallet_diagnostic" else SCHEDULE[name]) for name in operations}
