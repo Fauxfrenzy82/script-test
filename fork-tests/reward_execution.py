@@ -284,37 +284,41 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
             result["ok"] = int(receipt.status) == 1
             if result["ok"]:
                 sweep_nonce = web3.eth.get_transaction_count(account.address, "pending")
-                for token_address, token_contract in token_contracts.items():
-                    after_balance = int(token_contract.functions.balanceOf(account.address).call())
-                    delta = max(0, after_balance - before_balances[token_address])
-                    if delta <= 0:
-                        continue
-                    transfer = token_contract.functions.transfer(
-                        Web3.to_checksum_address(treasury), delta
-                    )
-                    transfer_gas = int(transfer.estimate_gas({"from": account.address}) * Decimal("1.20"))
-                    sweep_tx = transfer.build_transaction({
-                        "from": account.address, "chainId": POLYGON_CHAIN_ID,
-                        "nonce": sweep_nonce, "gas": transfer_gas, **fee_fields,
-                    })
-                    sweep_signed = account.sign_transaction(sweep_tx)
-                    sweep_hash = web3.eth.send_raw_transaction(sweep_signed.raw_transaction)
-                    sweep_receipt = web3.eth.wait_for_transaction_receipt(
-                        sweep_hash, timeout=int(os.getenv("KRATOS_TX_RECEIPT_TIMEOUT_SECONDS", "180"))
-                    )
-                    result["sweep_transactions"].append({
-                        "token": token_address, "amount_raw": str(delta),
-                        "transaction_hash": sweep_hash.hex(),
-                        "receipt_status": int(sweep_receipt.status),
-                        "gas_used": int(sweep_receipt.gasUsed),
-                    })
-                    if int(sweep_receipt.status) != 1:
-                        result["ok"] = False
-                        result["status"] = "claim_confirmed_sweep_failed"
-                        break
-                    sweep_nonce += 1
-                if result["ok"]:
-                    result["status"] = "claim_and_sweep_confirmed"
+                swept_count = 0
+                try:
+                    for token_address, token_contract in token_contracts.items():
+                        after_balance = int(token_contract.functions.balanceOf(account.address).call())
+                        delta = max(0, after_balance - before_balances[token_address])
+                        if delta <= 0:
+                            continue
+                        transfer = token_contract.functions.transfer(
+                            Web3.to_checksum_address(treasury), delta
+                        )
+                        transfer_gas = int(transfer.estimate_gas({"from": account.address}) * Decimal("1.20"))
+                        sweep_tx = transfer.build_transaction({
+                            "from": account.address, "chainId": POLYGON_CHAIN_ID,
+                            "nonce": sweep_nonce, "gas": transfer_gas, **fee_fields,
+                        })
+                        sweep_signed = account.sign_transaction(sweep_tx)
+                        sweep_hash = web3.eth.send_raw_transaction(sweep_signed.raw_transaction)
+                        sweep_receipt = web3.eth.wait_for_transaction_receipt(
+                            sweep_hash, timeout=int(os.getenv("KRATOS_TX_RECEIPT_TIMEOUT_SECONDS", "180"))
+                        )
+                        result["sweep_transactions"].append({
+                            "token": token_address, "amount_raw": str(delta),
+                            "transaction_hash": sweep_hash.hex(),
+                            "receipt_status": int(sweep_receipt.status),
+                            "gas_used": int(sweep_receipt.gasUsed),
+                        })
+                        if int(sweep_receipt.status) != 1:
+                            raise RuntimeError("Treasury sweep reverted for token " + token_address)
+                        swept_count += 1
+                        sweep_nonce += 1
+                    result["status"] = "claim_and_sweep_confirmed" if swept_count else "claim_confirmed_no_sweep_delta"
+                except Exception as sweep_exc:
+                    result["ok"] = False
+                    result["status"] = "claim_confirmed_sweep_pending"
+                    result["sweep_error"] = type(sweep_exc).__name__ + ": " + str(sweep_exc)[:250]
 
         if store is not None and run_id:
             store.artifact(run_id, "reward_execution", "polygon-merkl-execution.json",
