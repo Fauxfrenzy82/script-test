@@ -310,7 +310,7 @@ def collect_merkl_rewards(store, run_id):
     summary = {"ok": True, "chains": {}, "opportunities": 0, "campaigns": 0, "airdrop_candidates": 0, "errors": [],
                "supported_chains_source": "Merkl public /v4/chains" if merkl_chains != CHAINS else "static_fallback"}
     rows = []
-    max_pages = max(1, min(20, int(os.getenv("MERKL_REWARD_MAX_PAGES", "5"))))
+    max_pages = max(1, min(20, int(os.getenv("MERKL_REWARD_MAX_PAGES", "1"))))
     for chain, chain_id in merkl_chains.items():
         page_count = 0
         opportunity_count = 0
