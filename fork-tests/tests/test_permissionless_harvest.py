@@ -21,8 +21,8 @@ class PermissionlessHarvestTests(unittest.TestCase):
             {"id": "b", "network": "polygon", "status": "eol"},
             {"id": "c", "chain": "ethereum", "status": "active"},
         ])
-        self.assertEqual(report["chain_counts"]["polygon"], 1)
-        self.assertEqual(report["chain_counts"]["<missing>"], 1)
+        self.assertEqual(report["chain_counts"]["polygon"], 2)
+        self.assertNotIn("<missing>", report["chain_counts"])
         self.assertEqual(report["status_counts"]["active"], 2)
     def test_net_value_deducts_buffered_gas_and_haircuts_reward(self):
         result = evaluate_economics(
