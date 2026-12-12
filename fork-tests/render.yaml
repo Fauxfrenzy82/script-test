@@ -93,6 +93,18 @@ services:
         sync: false
       - key: POLYGON_RPC_URL
         sync: false
+      - key: POLYGON_WSS_RPC_URL
+        sync: false
+      - key: CONTINUOUS_BLOCK_POLL_SECONDS
+        value: "2"
+      - key: CONTINUOUS_MERKL_REFRESH_SECONDS
+        value: "15"
+      - key: CONTINUOUS_PROFITABILITY_REFRESH_SECONDS
+        value: "30"
+      - key: CONTINUOUS_BEEFY_REFRESH_SECONDS
+        value: "45"
+      - key: CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS
+        value: "300"
       - key: SIM_GAS_PRICE_WEI
         sync: false
       - key: RPC_INTERVAL_SECONDS
