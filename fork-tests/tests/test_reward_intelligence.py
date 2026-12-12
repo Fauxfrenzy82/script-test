@@ -118,7 +118,7 @@ class RewardIntelligenceTests(unittest.TestCase):
             {"reward_kind": "wallet_reward", "source": "merkl", "chain_key": "polygon",
              "eligibility_status": "record_returned_claimability_unconfirmed",
              "reward_token_address": "0x" + "66" * 20},
-            {"reward_kind": "wallet_reward", "source": "merkl", "chain_key": "base",
+            {"reward_kind": "wallet_reward", "source": "merkl", "chain_key": "polygon",
              "eligibility_status": "claimable_confirmed_by_api", "reward_id": "wallet-1",
              "wallet_address": "0x" + "88" * 20, "reward_token_address": token,
              "reward_token_decimals": 6, "amount_raw": "2500000", "reward_token_symbol": "USDC"},
