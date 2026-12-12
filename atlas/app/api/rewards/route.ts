@@ -16,9 +16,21 @@ export async function GET() {
           count(*) FILTER (WHERE claimability_status = 'claimable_confirmed_by_api')::int AS confirmed_claims,
           count(*) FILTER (WHERE simulation_status = 'eth_call_and_gas_estimate_passed')::int AS simulations_passed,
           count(*) FILTER (WHERE simulation_status IS DISTINCT FROM 'eth_call_and_gas_estimate_passed')::int AS simulations_blocked,
-          COALESCE(sum(gross_reward_usd), 0)::numeric AS gross_reward_usd,
-          COALESCE(sum(gas_cost_usd), 0)::numeric AS gas_cost_usd,
-          COALESCE(sum(net_claim_value_usd), 0)::numeric AS net_claim_value_usd,
+          COALESCE(sum(gross_reward_usd) FILTER (WHERE run_id = (
+            SELECT run_id FROM rewards.claim_profitability_assessments
+            WHERE chain_key = 'polygon' AND source = 'merkl'
+            ORDER BY assessed_at DESC, claim_assessment_id DESC LIMIT 1
+          )), 0)::numeric AS gross_reward_usd,
+          COALESCE(sum(gas_cost_usd) FILTER (WHERE run_id = (
+            SELECT run_id FROM rewards.claim_profitability_assessments
+            WHERE chain_key = 'polygon' AND source = 'merkl'
+            ORDER BY assessed_at DESC, claim_assessment_id DESC LIMIT 1
+          )), 0)::numeric AS gas_cost_usd,
+          COALESCE(sum(net_claim_value_usd) FILTER (WHERE run_id = (
+            SELECT run_id FROM rewards.claim_profitability_assessments
+            WHERE chain_key = 'polygon' AND source = 'merkl'
+            ORDER BY assessed_at DESC, claim_assessment_id DESC LIMIT 1
+          )), 0)::numeric AS net_claim_value_usd,
           max(assessed_at) AS last_assessed_at,
           count(DISTINCT wallet_address)::int AS wallets,
           count(DISTINCT token_address)::int AS reward_tokens
@@ -48,16 +60,22 @@ export async function GET() {
         LIMIT 1
       `),
       sql.unsafe(`
-        SELECT date_trunc('day', assessed_at) AS day,
-          count(*)::int AS assessments,
+        WITH daily AS (
+          SELECT DISTINCT ON (date_trunc('day', assessed_at), reward_id, token_address)
+            date_trunc('day', assessed_at) AS day, reward_id, token_address,
+            gross_reward_usd, gas_cost_usd, net_claim_value_usd, verdict
+          FROM rewards.claim_profitability_assessments
+          WHERE chain_key = 'polygon' AND source = 'merkl'
+            AND assessed_at > now() - interval '30 days'
+          ORDER BY date_trunc('day', assessed_at), reward_id, token_address,
+            assessed_at DESC, claim_assessment_id DESC
+        )
+        SELECT day, count(*)::int AS reward_rows,
           count(*) FILTER (WHERE verdict = 'positive_estimate_after_gas_not_authorization')::int AS positive,
           COALESCE(sum(gross_reward_usd), 0)::numeric AS gross_usd,
           COALESCE(sum(gas_cost_usd), 0)::numeric AS gas_usd,
           COALESCE(sum(net_claim_value_usd), 0)::numeric AS net_usd
-        FROM rewards.claim_profitability_assessments
-        WHERE chain_key = 'polygon' AND source = 'merkl'
-          AND assessed_at > now() - interval '30 days'
-        GROUP BY 1 ORDER BY 1 DESC LIMIT 30
+        FROM daily GROUP BY day ORDER BY day DESC LIMIT 30
       `)
     ]);
     const totals = summary[0] || {};
@@ -70,10 +88,10 @@ export async function GET() {
       history,
       empty: Number(totals.assessments || 0) === 0,
       interpretation: {
-        gross: 'Sum of persisted wallet-specific newly claimable reward valuations; not campaign budgets or APR.',
-        gas: 'Gas estimate from claim simulation, denominated in POL and USD.',
-        net: 'Gross reward valuation minus estimated claim gas. Not realized profit.',
-        repeatChecks: 'Each assessment is an observation. Repeated assessments are not additive wallet balances or independent rewards.',
+        gross: 'Latest run snapshot total of wallet-specific newly claimable reward valuations; not campaign budgets or APR.',
+        gas: 'Latest run snapshot gas estimate from claim simulation, denominated in POL and USD.',
+        net: 'Latest run snapshot gross reward valuation minus estimated claim gas. Not realized profit.',
+        repeatChecks: 'Headline value uses only the latest run. Daily history deduplicates each reward/token to its latest assessment that day; repeated checks are never added as new income.',
         execution: 'Read-only simulation. No transaction is signed or broadcast.'
       }
     });
