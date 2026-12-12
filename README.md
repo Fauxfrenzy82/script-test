@@ -14,11 +14,11 @@ KRATOS is a Polygon-first DeFi profit engine. It discovers wallet-specific rewar
 
 ## Runtime architecture
 
-- Render worker: four independent clocks — RPC sampling (2m), discovery (adaptive 5–30m), economics (15m), and deep fork verification (20m).
+- Render worker: Polygon WebSocket newHeads stream drives reward scans. Merkl reconciliation defaults to 15 seconds, profitability checks to 30 seconds, Beefy caller-reward reassessment to 45 seconds, and wallet diagnostics to 5 minutes. WebSocket reconnects automatically; HTTP eth_blockNumber polling every 2 seconds is the fallback.
 - Neon PostgreSQL: append-only evidence store, including persistent system settings.
 - Foundry: isolated fork simulations only. No live transaction submission or wallet private keys.
 - KRATOS Research Atlas: Vercel dashboard with live active-network status and an authenticated Polygon/Ethereum switch.
-- GitHub Actions: repository workflows validate code and provide best-effort Render keepalive pings; keepalive is not a research clock.
+- GitHub Actions: repository workflows validate code and provide best-effort Render keepalive pings; keepalive is not a research clock. Continuous scan health and latest Polygon block are exposed through /status.
 
 ## Required Render variables
 
@@ -85,3 +85,8 @@ Storage controls now defer full catalog snapshots near the Neon project limit an
 - The executor verifies RPC chain ID, signer/wallet equality, distributor and token bytecode, Merkle proof shape, exact claim simulation, gas affordability, and profitability. Claimed tokens remain in the execution wallet. Missing price, stale price, missing proof, unknown token, insufficient gas or non-positive net value fails closed.
 - Reward execution has its own 5-minute scheduler and shares a lock with reward discovery. It writes transaction receipts and received token deltas as run artifacts.
 - Merkl is the first execution adapter, not universal execution coverage. Other reward protocols, airdrop claim contracts, staking distributions, harvesters, liquidations and cross-chain delivery need source-specific adapters and transaction simulations before they can execute.
+
+
+## Continuous Polygon rewards stream
+
+The worker subscribes to Polygon eth_subscribe(newHeads) over POLYGON_WSS_RPC_URL (default public WebSocket endpoint). Every new block updates the stream heartbeat and drives independently debounced reward lanes: Merkl wallet/opportunity reconciliation every 15 seconds, claim profitability re-assessment every 30 seconds, Beefy permissionless-harvest re-assessment every 45 seconds, and wallet diagnostics every 5 minutes. If WebSocket connectivity is unavailable, the watcher falls back to POLYGON_RPC_URL eth_blockNumber checks every 2 seconds and reconnects with exponential backoff. This is continuous block-triggered processing, not a minute-based cron. Merkl itself publishes indexed reward roots on its own cadence, so KRATOS cannot force upstream Merkl data to change faster; it detects newly published data on the next reconciliation. The stream is read-only and does not sign or broadcast transactions.
