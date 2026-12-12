@@ -150,11 +150,11 @@ def _prices_usd(claimable: list[dict]) -> tuple[dict[str, Decimal], Decimal]:
     return prices, native
 
 
-def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
-    """Inspect, simulate, and optionally submit the Polygon Merkl claim for the signer wallet."""
+def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broadcast: bool = False) -> dict:
+    """Inspect and simulate a Polygon Merkl claim; broadcasting requires an explicit caller opt-in."""
     configured_wallet = (os.getenv("REWARD_WALLET_ADDRESS") or "").strip()
     private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
-    execution_enabled = os.getenv("KRATOS_EXECUTION_ENABLED", "false").lower() == "true"
+    execution_enabled = bool(allow_broadcast) and os.getenv("KRATOS_EXECUTION_ENABLED", "false").lower() == "true"
     wallet = configured_wallet.lower() if ADDRESS_RE.fullmatch(configured_wallet) else ""
     try:
         # Derive the public address inside the worker; never log or return the key.
