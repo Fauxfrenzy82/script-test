@@ -21,6 +21,11 @@ export async function GET() {
             WHERE chain_key = 'polygon' AND source = 'merkl'
             ORDER BY assessed_at DESC, claim_assessment_id DESC LIMIT 1
           )), 0)::numeric AS gross_reward_usd,
+          COALESCE(sum(gas_cost_native) FILTER (WHERE run_id = (
+            SELECT run_id FROM rewards.claim_profitability_assessments
+            WHERE chain_key = 'polygon' AND source = 'merkl'
+            ORDER BY assessed_at DESC, claim_assessment_id DESC LIMIT 1
+          )), 0)::numeric AS gas_cost_native,
           COALESCE(sum(gas_cost_usd) FILTER (WHERE run_id = (
             SELECT run_id FROM rewards.claim_profitability_assessments
             WHERE chain_key = 'polygon' AND source = 'merkl'
