@@ -42,13 +42,18 @@ class PermissionlessHarvestTests(unittest.TestCase):
             {"productKey": "polygon-old", "chain": "polygon",
              "productData": {"type": "beefy:vault", "dashboardEol": True,
                              "vault": {"id": "polygon-old", "eol": True}}},
+            {"productKey": "polygon-gov", "chain": "polygon",
+             "productData": {"type": "beefy:gov-vault", "dashboardEol": False,
+                             "vault": {"id": "polygon-gov", "eol": False}}},
         ]
         candidates, report = _databarn_polygon_inventory(products, live)
         self.assertEqual(len(candidates), 1)
         self.assertEqual(candidates[0]["_databarn_harvest_on_deposit"], True)
         self.assertEqual(report["boost_products"], 1)
         self.assertEqual(report["standard_vault_products"], 2)
-        self.assertEqual(report["eol_counts"], {"not_eol": 2, "eol": 1})
+        self.assertEqual(report["governance_products"], 1)
+        self.assertEqual(report["eol_counts"], {"not_eol": 3, "eol": 1})
+        self.assertEqual(report["dashboard_eol_counts"], {"listed": 3, "dashboard_eol": 1})
         self.assertEqual(report["harvest_on_deposit_counts"], {"true": 1})
 
     def test_harvest_on_deposit_unknown_is_not_false(self):
