@@ -8,7 +8,7 @@ on:
       - "atlas/**"
       - ".github/workflows/kratos-ci.yml"
   push:
-    branches: [main]
+    branches: ['**']
     paths:
       - "fork-tests/**"
       - "atlas/**"
