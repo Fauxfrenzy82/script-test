@@ -474,12 +474,6 @@ def _continuous_block_received(block_number, block_hash, mode):
             result = _scheduled_run(layer, fn)
             with LOCK:
                 scan = STATE.setdefault("continuous_scan", {})
-                if layer == "rewards":
-                    scan["last_merkl_scan_at"] = utc()
-                elif layer == "harvest":
-                    scan["last_beefy_scan_at"] = utc()
-                elif layer == "profitability":
-                    scan["last_profitability_at"] = utc()
                 if isinstance(result, dict):
                     if layer == "rewards":
                         scan["last_merkl_scan_at"] = utc()
