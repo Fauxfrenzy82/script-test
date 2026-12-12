@@ -285,6 +285,19 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
             raise ValueError("Beefy Databarn product endpoint returned an unsupported response shape")
         catalogue_diagnostics = _catalogue_diagnostics(vaults)
         candidates, product_inventory = _databarn_polygon_inventory(products, vaults)
+        # Persist the full product catalogue on every successful scan, including zero-candidate runs.
+        # This preserves evidence of active/EOL products and type counts for historical comparison.
+        inventory_artifact = store.artifact(
+            run_id, "beefy_databarn_inventory", "polygon-products.json",
+            json.dumps({
+                "source": "beefy_databarn_polygon_products",
+                "chain": "polygon",
+                "observed_at_block": block_number,
+                "inventory": product_inventory,
+                "catalogue_diagnostics": catalogue_diagnostics,
+                "products": products,
+            }, sort_keys=True, separators=(",", ":"), default=str),
+        )
         limit = max(1, min(150, int(os.getenv("POLYGON_BEEFY_SCAN_LIMIT", "80"))))
         candidates = candidates[:limit]
         min_net = _decimal(os.getenv("KRATOS_MIN_HARVEST_NET_USD", "0.05")) or Decimal("0.05")
@@ -376,6 +389,8 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
             "active_polygon_vaults": len([v for v in vaults if _active_polygon_vault(v)]),
             "catalogue_diagnostics": catalogue_diagnostics, "product_inventory": product_inventory,
             "inventory_source": "beefy_databarn_polygon_products_plus_live_vault_metadata",
+            "inventory_artifact_id": inventory_artifact,
+            "inventory_products_persisted": len(products),
             "vaults_scanned": len(assessments), "simulations_passed": sum(1 for r in assessments if r["simulation_status"] == "simulated"),
             "candidate_count": len(candidates_out),
             "independent_public_harvest_candidate_count": sum(1 for item in candidates_out if item.get("opportunity_class") == "independent_public_harvest"),
