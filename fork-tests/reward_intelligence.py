@@ -284,14 +284,18 @@ def _merkl_supported_chains():
             if not isinstance(item, dict):
                 continue
             raw_id = item.get("id", item.get("chainId", item.get("chain_id")))
-            raw_name = item.get("name") or item.get("slug") or item.get("key") or item.get("network")
+            raw_name = item.get("name") or item.get("slug") or item.get("key") or item.get("network") or item.get("chain")
             try:
                 chain_id = int(raw_id)
             except (TypeError, ValueError):
                 continue
-            if not isinstance(raw_name, str) or not raw_name.strip():
+            canonical_names = {1: "ethereum", 10: "optimism", 137: "polygon", 8453: "base", 42161: "arbitrum"}
+            if chain_id in canonical_names:
+                chain = canonical_names[chain_id]
+            elif isinstance(raw_name, str) and raw_name.strip():
+                chain = raw_name.strip().lower().replace(" ", "-")
+            else:
                 continue
-            chain = raw_name.strip().lower().replace(" ", "-")
             if chain_id > 0 and len(chain) <= 48:
                 discovered[chain] = chain_id
         if discovered:
