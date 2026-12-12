@@ -435,7 +435,7 @@ def scheduler():
         "wallet_diagnostic": _wallet_diagnostic_layer,
         "harvest": _permissionless_harvest_layer,
     }
-    due = {name: time.monotonic() + (0 if name == "wallet_diagnostic" else SCHEDULE[name]) for name in operations}
+    due = {name: time.monotonic() + (0 if name in ("wallet_diagnostic", "harvest") else SCHEDULE[name]) for name in operations}
 
     def execute_and_reschedule(name, operation):
         result = _scheduled_run(name, operation)
