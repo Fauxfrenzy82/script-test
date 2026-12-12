@@ -70,7 +70,7 @@ contract KratosFlashLoanExecutorTest is Test {
     }
 
     function testAaveFlashLoanSimpleCallbackRepaysPremiumAndReturnsProfit() public {
-        executor.executeAaveFlashLoanSimple(address(token), 100, address(token), 10, _profitCall(111));
+        executor.executeAaveFlashLoanSimple(address(token), 100, address(token), 10, _profitCall(11));
         assertEq(token.balanceOf(address(aave)), 1_001);
         assertEq(token.balanceOf(address(this)), 10);
     }
