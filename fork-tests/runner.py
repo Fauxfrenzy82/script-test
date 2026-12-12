@@ -17,6 +17,7 @@ from reward_intelligence import collect_reward_intelligence
 from reward_execution import run_polygon_merkl_claim
 from wallet_diagnostic import run_polygon_wallet_diagnostic
 from opportunity_simulation import collect_opportunity_simulations
+from permissionless_harvest import scan_polygon_beefy_harvests
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -26,6 +27,7 @@ STATE={"status":"starting","started_at":None,"finished_at":None,"last_run_id":No
 LOCK=threading.Lock()
 RUN_LOCK=threading.Lock()
 REWARD_LOCK=threading.Lock()
+HARVEST_LOCK=threading.Lock()
 NETWORK_SWITCH_LOCK=threading.Lock()
 STORE=None
 
@@ -248,6 +250,7 @@ SCHEDULE = {
     "rewards": _interval("REWARD_INTELLIGENCE_INTERVAL_SECONDS", 120),
     "profitability": _interval("REWARD_PROFITABILITY_INTERVAL_SECONDS", 300),
     "wallet_diagnostic": _interval("WALLET_DIAGNOSTIC_INTERVAL_SECONDS", 600),
+    "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["next_interval_seconds"] = min(SCHEDULE.values())
@@ -327,6 +330,17 @@ def _reward_execution_layer(run_id, network=None):
         return run_polygon_merkl_claim(store=STORE, run_id=run_id)
     finally:
         REWARD_LOCK.release()
+
+
+def _permissionless_harvest_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "permissionless harvest is Polygon-only", "broadcast": False}
+    if not HARVEST_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "reason": "permissionless harvest scan already active", "broadcast": False}
+    try:
+        return scan_polygon_beefy_harvests(STORE, run_id)
+    finally:
+        HARVEST_LOCK.release()
 
 def _rpc_layer(run_id, network=None):
     rows = collect_rpc(STORE, run_id)
@@ -419,6 +433,7 @@ def scheduler():
         "rewards": _collect_rewards,
         "profitability": _reward_profitability_layer,
         "wallet_diagnostic": _wallet_diagnostic_layer,
+        "harvest": _permissionless_harvest_layer,
     }
     due = {name: time.monotonic() + (0 if name == "wallet_diagnostic" else SCHEDULE[name]) for name in operations}
 
