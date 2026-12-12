@@ -34,7 +34,7 @@ def scan_flashloan_providers(store: Any, run_id: str, network: str = "polygon") 
         return {"ok": True, "status": "network_not_enabled", "chain": network, "providers": []}
     rpc_url = (os.getenv("POLYGON_RPC_URL") or "").strip()
     if not rpc_url:
-        return {"ok": False, "status": "rpc_not_configured", "chain_id": POLYGON_CHAIN_ID, "providers": []}
+        return {"ok": False, "status": "rpc_not_configured", "chain_id": POLYGON_CHAIN_ID, "providers": [], "broadcast": False}
     try:
         w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 15}))
         if not w3.is_connected():
