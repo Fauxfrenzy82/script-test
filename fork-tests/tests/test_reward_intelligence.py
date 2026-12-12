@@ -180,7 +180,7 @@ class RewardIntelligenceTests(unittest.TestCase):
             if "opportunities?" in url:
                 return {"data": []}
             if "coins.llama.fi" in url:
-                return {"coins": {"base:" + token: {"price": 1.0, "timestamp": 1800000000, "symbol": "USDC"}}}
+                return {"coins": {"polygon:" + token: {"price": 1.0, "timestamp": 1800000000, "symbol": "USDC"}}}
             raise AssertionError(url)
 
         store = FakeStore()
