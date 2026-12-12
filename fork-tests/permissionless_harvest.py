@@ -45,16 +45,34 @@ def _http_json(url: str, timeout: int = 20) -> Any:
         return json.loads(response.read().decode("utf-8"))
 
 
+def _vault_chain(vault: dict) -> str:
+    return str(vault.get("chain") or vault.get("network") or "").strip().lower()
+
+def _strategy_address(vault: dict) -> str | None:
+    value = vault.get("strategy") or vault.get("strategyAddress")
+    return value if isinstance(value, str) and ADDRESS_RE.fullmatch(value) else None
+
 def _active_polygon_vault(vault: dict) -> bool:
-    return (
-        isinstance(vault, dict)
-        and str(vault.get("chain", "")).lower() == "polygon"
-        and str(vault.get("status", "")).lower() == "active"
-        and isinstance(vault.get("id"), str)
-        and bool(vault.get("id"))
-        and isinstance(vault.get("strategy"), str)
-        and ADDRESS_RE.fullmatch(vault["strategy"]) is not None
-    )
+    if not isinstance(vault, dict):
+        return False
+    vault_id = vault.get("id") or vault.get("vaultId")
+    status = str(vault.get("status") or vault.get("vaultStatus") or "").strip().lower()
+    return (_vault_chain(vault) == "polygon" and status == "active"
+            and isinstance(vault_id, str) and bool(vault_id)
+            and _strategy_address(vault) is not None)
+
+def _catalogue_diagnostics(vaults: list) -> dict:
+    from collections import Counter
+    chains = Counter(_vault_chain(v) or "<missing>" for v in vaults if isinstance(v, dict))
+    statuses = Counter(str(v.get("status") or v.get("vaultStatus") or "<missing>").lower()
+                        for v in vaults if isinstance(v, dict))
+    strategy_fields = sum(1 for v in vaults if isinstance(v, dict) and _strategy_address(v))
+    polygon_samples = [{"id": v.get("id") or v.get("vaultId"), "chain": v.get("chain"),
+                        "network": v.get("network"), "status": v.get("status"),
+                        "strategy": v.get("strategy"), "strategyAddress": v.get("strategyAddress")}
+                       for v in vaults if isinstance(v, dict) and _vault_chain(v) == "polygon"][:5]
+    return {"chain_counts": dict(chains.most_common(20)), "status_counts": dict(statuses.most_common(20)),
+            "strategy_address_count": strategy_fields, "polygon_samples": polygon_samples}
 
 
 def evaluate_economics(
@@ -152,6 +170,7 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
         vaults = _http_json(BEEFY_API + "/vaults")
         if not isinstance(vaults, list):
             raise ValueError("Beefy vault endpoint returned an unsupported response shape")
+        catalogue_diagnostics = _catalogue_diagnostics(vaults)
         candidates = [vault for vault in vaults if _active_polygon_vault(vault)]
         limit = max(1, min(150, int(os.getenv("POLYGON_BEEFY_SCAN_LIMIT", "80"))))
         candidates = candidates[:limit]
@@ -160,8 +179,8 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
         assessments = []
         errors = []
         for vault in candidates:
-            vault_id = vault["id"]
-            strategy_address = Web3.to_checksum_address(vault["strategy"])
+            vault_id = vault.get("id") or vault.get("vaultId")
+            strategy_address = Web3.to_checksum_address(_strategy_address(vault))
             vault_address = vault.get("earnContractAddress") or vault.get("vaultAddress")
             if not isinstance(vault_address, str) or not ADDRESS_RE.fullmatch(vault_address):
                 continue
@@ -234,6 +253,7 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
             "ok": True, "status": "scan_complete", "chain": "polygon", "chain_id": POLYGON_CHAIN_ID,
             "wallet": wallet, "block_number": block_number, "vaults_returned": len(vaults),
             "active_polygon_vaults": len([v for v in vaults if _active_polygon_vault(v)]),
+            "catalogue_diagnostics": catalogue_diagnostics,
             "vaults_scanned": len(assessments), "simulations_passed": sum(1 for r in assessments if r["simulation_status"] == "simulated"),
             "candidate_count": len(candidates_out), "priced_count": sum(1 for r in assessments if r["expected_net_usd"] is not None),
             "persisted": persisted, "native_price_usd": str(native_price) if native_price is not None else None,
