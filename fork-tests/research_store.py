@@ -344,6 +344,18 @@ class ResearchStore:
             for row in rows:
                 payload = _json_safe(row.get("payload", row))
                 digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                source = str(row.get("source") or "unknown")
+                chain_key = str(row.get("chain_key") or "unknown")
+                reward_kind = str(row.get("reward_kind") or "unknown")
+                reward_id = str(row.get("reward_id") or digest[:24])
+                # Keep append-only history when evidence changes; do not write an identical
+                # payload again on every block-triggered scan.
+                cur.execute("""SELECT 1 FROM rewards.reward_observations
+                    WHERE source=%s AND chain_key=%s AND reward_kind=%s
+                      AND reward_id=%s AND payload_sha256=%s LIMIT 1""",
+                    (source, chain_key, reward_kind, reward_id, digest))
+                if cur.fetchone():
+                    continue
                 cur.execute("""INSERT INTO rewards.reward_observations
                     (run_id,source,chain_key,reward_kind,reward_id,protocol,status,
                      reward_token_address,reward_token_symbol,reward_token_decimals,
@@ -351,8 +363,7 @@ class ResearchStore:
                      contract_address,claim_url,wallet_address,eligibility_status,payload,payload_sha256)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (run_id,source,chain_key,reward_kind,reward_id) DO NOTHING""",
-                    (run_id, str(row.get("source") or "unknown"), str(row.get("chain_key") or "unknown"),
-                     str(row.get("reward_kind") or "unknown"), str(row.get("reward_id") or digest[:24]),
+                    (run_id, source, chain_key, reward_kind, reward_id,
                      row.get("protocol"), row.get("status"), row.get("reward_token_address"),
                      row.get("reward_token_symbol"), row.get("reward_token_decimals"),
                      dec(row.get("amount_raw")), dec(row.get("amount_units")), dec(row.get("amount_usd")),
@@ -365,13 +376,33 @@ class ResearchStore:
 
     def reward_claim_check(self, run_id: str, row: dict):
         with self.connect() as conn, conn.cursor() as cur:
+            source = row.get("source") or "unknown"
+            chain_key = row.get("chain_key") or "unknown"
+            wallet = row.get("wallet_address")
+            status = row.get("status") or "unknown"
+            reward_count = int(row.get("reward_record_count") or 0)
+            claimable_count = int(row.get("claimable_count") or 0)
+            total_usd = row.get("total_usd_estimate")
+            payload = _json_safe(row.get("payload") or {})
+            # Identical empty-wallet results are not new discoveries. Retain a heartbeat
+            # at most every five minutes, or immediately when any evidence changes.
+            cur.execute("""SELECT 1 FROM rewards.claim_checks
+                WHERE source=%s AND chain_key=%s AND wallet_address IS NOT DISTINCT FROM %s
+                  AND status=%s AND reward_record_count=%s AND claimable_count=%s
+                  AND total_usd_estimate IS NOT DISTINCT FROM %s
+                  AND payload=%s::jsonb
+                  AND checked_at > now() - interval '5 minutes'
+                LIMIT 1""",
+                (source, chain_key, wallet, status, reward_count, claimable_count,
+                 total_usd, json.dumps(payload, sort_keys=True)))
+            if cur.fetchone():
+                conn.commit()
+                return 0
             cur.execute("""INSERT INTO rewards.claim_checks
                 (run_id,source,chain_key,wallet_address,status,reward_record_count,claimable_count,total_usd_estimate,payload)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING claim_check_id""",
-                (run_id, row.get("source") or "unknown", row.get("chain_key") or "unknown",
-                 row.get("wallet_address"), row.get("status") or "unknown",
-                 int(row.get("reward_record_count") or 0), int(row.get("claimable_count") or 0),
-                 row.get("total_usd_estimate"), Jsonb(_json_safe(row.get("payload") or {}))))
+                (run_id, source, chain_key, wallet, status, reward_count, claimable_count,
+                 total_usd, Jsonb(payload)))
             result = cur.fetchone()[0]
             conn.commit()
             return result
@@ -392,6 +423,18 @@ class ResearchStore:
             for row in rows:
                 if row.get("chain_key") != "polygon" or int(row.get("chain_id") or 0) != 137:
                     raise ValueError("permissionless harvest assessments are Polygon-only")
+                # Repeated block scans should only append changed per-vault evidence.
+                cur.execute("""SELECT caller_reward_wei,gas_price_wei,gas_units,expected_net_usd,
+                    verdict,simulation_status,reason,strategy_code_hash
+                    FROM rewards.permissionless_harvest_assessments
+                    WHERE vault_id=%s ORDER BY assessed_at DESC LIMIT 1""",
+                    (row["vault_id"],))
+                previous = cur.fetchone()
+                current = (dec(row.get("caller_reward_wei")), dec(row.get("gas_price_wei")),
+                    row.get("gas_units"), dec(row.get("expected_net_usd")), row.get("verdict"),
+                    row.get("simulation_status"), row.get("reason"), row.get("strategy_code_hash"))
+                if previous and tuple(previous) == current:
+                    continue
                 cur.execute("""INSERT INTO rewards.permissionless_harvest_assessments
                     (run_id,chain_key,chain_id,vault_id,vault_address,strategy_address,recipient_address,
                      block_number,caller_reward_wei,gas_price_wei,gas_units,gas_cost_native,native_price_usd,
