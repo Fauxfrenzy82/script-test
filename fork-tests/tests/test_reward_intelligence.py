@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from reward_intelligence import _address, _campaign_row, _epoch, _num, collect_beefy_rewards, collect_merkl_rewards, value_reward_tokens
+from reward_intelligence import _address, _campaign_row, _epoch, _num, collect_beefy_rewards, collect_merkl_rewards, value_reward_tokens, _merkl_supported_chains
 from research_store import DDL
 
 
@@ -29,6 +29,26 @@ class FakeStore:
 
 
 class RewardIntelligenceTests(unittest.TestCase):
+    def test_merkl_chain_universe_is_discovered_from_public_endpoint(self):
+        response = {"data": [
+            {"id": 137, "name": "Polygon"},
+            {"id": 8453, "name": "Base"},
+            {"chainId": 59144, "name": "Linea"},
+        ]}
+        with patch("reward_intelligence._http_json", return_value=response):
+            chains = _merkl_supported_chains()
+        self.assertEqual(chains["polygon"], 137)
+        self.assertEqual(chains["base"], 8453)
+        self.assertEqual(chains["linea"], 59144)
+
+    def test_merkl_chain_discovery_falls_back_without_api_access(self):
+        with patch("reward_intelligence._http_json", side_effect=TimeoutError("offline")):
+            chains = _merkl_supported_chains()
+        self.assertEqual(chains, {
+            "ethereum": 1, "arbitrum": 42161, "base": 8453,
+            "optimism": 10, "polygon": 137,
+        })
+
     def test_reward_schema_is_isolated_and_append_only(self):
         sql = " ".join(DDL)
         self.assertIn("CREATE SCHEMA IF NOT EXISTS rewards", sql)
