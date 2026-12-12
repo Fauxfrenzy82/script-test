@@ -19,6 +19,7 @@ from wallet_diagnostic import run_polygon_wallet_diagnostic
 from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
+from flashloan_intelligence import scan_flashloan_providers
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -42,6 +43,7 @@ CONTINUOUS_INTERVALS = {
     "profitability": _continuous_interval("CONTINUOUS_PROFITABILITY_REFRESH_SECONDS", 30, 10),
     "wallet_diagnostic": _continuous_interval("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", 300, 60),
     "harvest": _continuous_interval("CONTINUOUS_BEEFY_REFRESH_SECONDS", 45, 15),
+    "flashloan": _continuous_interval("CONTINUOUS_FLASHLOAN_REFRESH_SECONDS", 30, 10),
 }
 _continuous_start = time.monotonic()
 CONTINUOUS_LAST_RUN = {
@@ -49,6 +51,7 @@ CONTINUOUS_LAST_RUN = {
     "harvest": _continuous_start - CONTINUOUS_INTERVALS["harvest"],
     "profitability": _continuous_start - max(0, CONTINUOUS_INTERVALS["profitability"] - 15),
     "wallet_diagnostic": _continuous_start - max(0, CONTINUOUS_INTERVALS["wallet_diagnostic"] - 30),
+    "flashloan": _continuous_start - CONTINUOUS_INTERVALS["flashloan"],
 }
 CONTINUOUS_TRIGGER_LOCK = threading.Lock()
 
@@ -272,6 +275,7 @@ SCHEDULE = {
     "profitability": _interval("REWARD_PROFITABILITY_INTERVAL_SECONDS", 300),
     "wallet_diagnostic": _interval("WALLET_DIAGNOSTIC_INTERVAL_SECONDS", 600),
     "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
+    "flashloan": _interval("FLASHLOAN_READINESS_INTERVAL_SECONDS", 120),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
@@ -281,13 +285,13 @@ STATE["continuous_scan"] = {
     "mode": "starting", "chain_id": 137, "latest_block": None,
     "latest_block_hash": None, "last_block_at": None,
     "last_merkl_scan_at": None, "last_beefy_scan_at": None,
-    "last_profitability_at": None, "last_error": None,
+    "last_profitability_at": None, "last_flashloan_scan_at": None, "last_error": None,
 }
-LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
+LAYER_LOCKS = {name: threading.Lock() for name in set(SCHEDULE) | {"flashloan"}}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "flashloan")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -470,6 +474,7 @@ def _continuous_block_received(block_number, block_hash, mode):
         "profitability": _reward_profitability_layer,
         "wallet_diagnostic": _wallet_diagnostic_layer,
         "harvest": _permissionless_harvest_layer,
+        "flashloan": lambda run_id, network: scan_flashloan_providers(STORE, run_id, network),
     }
     for name, operation in operations.items():
         with CONTINUOUS_TRIGGER_LOCK:
@@ -487,6 +492,8 @@ def _continuous_block_received(block_number, block_hash, mode):
                         scan["last_beefy_scan_at"] = utc()
                     elif layer == "profitability":
                         scan["last_profitability_at"] = utc()
+                    elif layer == "flashloan":
+                        scan["last_flashloan_scan_at"] = utc()
                     if result.get("ok") is False:
                         scan["last_error"] = str(result.get("error") or result.get("status") or "scan_failed")[:300]
         threading.Thread(target=launch, daemon=True, name="continuous-" + name).start()
