@@ -293,7 +293,7 @@ def _merkl_supported_chains():
 def collect_merkl_rewards(store, run_id):
     merkl_chains = _merkl_supported_chains()
     summary = {"ok": True, "chains": {}, "opportunities": 0, "campaigns": 0, "airdrop_candidates": 0, "errors": [],
-               "supported_chains_source": "Merkl public /v4/chains" if merkl_chains != CHAINS else "static_fallback"}
+               "supported_chains_source": "fixed_polygon_production_scope"}
     rows = []
     max_pages = max(1, min(20, int(os.getenv("MERKL_REWARD_MAX_PAGES", "1"))))
     for chain, chain_id in merkl_chains.items():
@@ -441,9 +441,9 @@ def collect_merkl_rewards(store, run_id):
         summary["errors"].append("persist:" + type(exc).__name__ + ":" + str(exc)[:180])
     summary["ok"] = summary["ok"] and (summary["opportunities"] > 0 or not summary["errors"]) and not any(x.startswith("persist:") for x in summary["errors"])
     summary["interpretation"] = (
-        "Live Merkl opportunities and campaign terms are discovery evidence. Wallet rewards are queried only "
-        "when REWARD_WALLET_ADDRESS or MERKL_WALLET_ADDRESS is configured. A returned reward record is not "
-        "treated as successfully claimed; no transaction is signed or submitted."
+        "Polygon-only Merkl opportunities and campaign terms are discovery evidence. Wallet rewards use "
+        "the Polygon execution wallet derived from POLYGON_EXECUTION_PRIVATE_KEY when configured. A returned "
+        "reward record is not treated as successfully claimed; this collector never signs or submits transactions."
     )
     return summary
 
