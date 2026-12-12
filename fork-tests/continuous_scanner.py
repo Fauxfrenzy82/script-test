@@ -138,7 +138,11 @@ class PolygonBlockWatcher:
             except Exception as exc:
                 self.mode = "http_fallback"
                 self.log("[continuous] Polygon WebSocket reconnect: " + type(exc).__name__)
-                self._http_fallback()
-                self.stop_event.wait(delay)
+                retry_at = time.monotonic() + delay
+                # Keep detecting new blocks at the configured short cadence while WS retries back off.
+                while not self.stop_event.is_set() and time.monotonic() < retry_at:
+                    self._http_fallback()
+                    remaining = max(0.0, retry_at - time.monotonic())
+                    self.stop_event.wait(min(self.poll_seconds, remaining))
                 delay = min(self.reconnect_max, delay * 2)
         self.mode = "stopped"
