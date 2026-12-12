@@ -66,13 +66,16 @@ def _catalogue_diagnostics(vaults: list) -> dict:
     chains = Counter(_vault_chain(v) or "<missing>" for v in vaults if isinstance(v, dict))
     statuses = Counter(str(v.get("status") or v.get("vaultStatus") or "<missing>").lower()
                         for v in vaults if isinstance(v, dict))
+    polygon_statuses = Counter(str(v.get("status") or v.get("vaultStatus") or "<missing>").lower()
+                               for v in vaults if isinstance(v, dict) and _vault_chain(v) == "polygon")
     strategy_fields = sum(1 for v in vaults if isinstance(v, dict) and _strategy_address(v))
     polygon_samples = [{"id": v.get("id") or v.get("vaultId"), "chain": v.get("chain"),
                         "network": v.get("network"), "status": v.get("status"),
                         "strategy": v.get("strategy"), "strategyAddress": v.get("strategyAddress")}
                        for v in vaults if isinstance(v, dict) and _vault_chain(v) == "polygon"][:5]
     return {"chain_counts": dict(chains.most_common(20)), "status_counts": dict(statuses.most_common(20)),
-            "strategy_address_count": strategy_fields, "polygon_samples": polygon_samples}
+            "polygon_status_counts": dict(polygon_statuses), "strategy_address_count": strategy_fields,
+            "polygon_samples": polygon_samples}
 
 
 def evaluate_economics(
