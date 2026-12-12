@@ -16,13 +16,26 @@ from decimal import Decimal, InvalidOperation
 BEEFY_API = "https://api.beefy.finance"
 MERKL_API = "https://api.merkl.xyz/v4"
 PRICE_API = "https://coins.llama.fi/prices/current"
-CHAINS = {
-    "ethereum": 1,
-    "arbitrum": 42161,
-    "base": 8453,
-    "optimism": 10,
-    "polygon": 137,
-}
+# KRATOS production reward scope: Polygon (chain ID 137) + Merkl only.
+CHAINS = {"polygon": 137}
+
+
+def _polygon_wallet_address():
+    configured = (os.getenv("REWARD_WALLET_ADDRESS") or os.getenv("MERKL_WALLET_ADDRESS") or "").strip()
+    private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
+    if private_key:
+        try:
+            from eth_account import Account
+            derived = Account.from_key(private_key).address.lower()
+        except Exception:
+            return "", "execution_private_key_invalid"
+        if configured and configured.lower() != derived:
+            return "", "configured_wallet_does_not_match_execution_key"
+        return derived, None
+    if configured:
+        address = _address(configured)
+        return (address, None) if address else ("", "invalid_wallet_address")
+    return "", None
 
 
 def _now():
@@ -273,42 +286,14 @@ def collect_beefy_rewards(store, run_id):
 
 
 def _merkl_supported_chains():
-    """Discover Merkl's supported networks from its public, keyless API; retain a safe fallback."""
-    try:
-        response = _http_json(MERKL_API + "/chains", timeout=20)
-        entries = _items(response)
-        if isinstance(response, dict) and not entries:
-            entries = response.get("chains") if isinstance(response.get("chains"), list) else []
-        discovered = {}
-        for item in entries:
-            if not isinstance(item, dict):
-                continue
-            raw_id = item.get("id", item.get("chainId", item.get("chain_id")))
-            raw_name = item.get("name") or item.get("slug") or item.get("key") or item.get("network") or item.get("chain")
-            try:
-                chain_id = int(raw_id)
-            except (TypeError, ValueError):
-                continue
-            canonical_names = {1: "ethereum", 10: "optimism", 137: "polygon", 8453: "base", 42161: "arbitrum"}
-            if chain_id in canonical_names:
-                chain = canonical_names[chain_id]
-            elif isinstance(raw_name, str) and raw_name.strip():
-                chain = raw_name.strip().lower().replace(" ", "-")
-            else:
-                continue
-            if chain_id > 0 and len(chain) <= 48:
-                discovered[chain] = chain_id
-        if discovered:
-            return dict(sorted(discovered.items()))
-    except Exception:
-        pass
-    return dict(CHAINS)
+    """Production scope is deliberately fixed to Polygon; never discover other chains."""
+    return {"polygon": 137}
 
 
 def collect_merkl_rewards(store, run_id):
     merkl_chains = _merkl_supported_chains()
     summary = {"ok": True, "chains": {}, "opportunities": 0, "campaigns": 0, "airdrop_candidates": 0, "errors": [],
-               "supported_chains_source": "Merkl public /v4/chains" if merkl_chains != CHAINS else "static_fallback"}
+               "supported_chains_source": "fixed_polygon_production_scope"}
     rows = []
     max_pages = max(1, min(20, int(os.getenv("MERKL_REWARD_MAX_PAGES", "1"))))
     for chain, chain_id in merkl_chains.items():
@@ -375,79 +360,77 @@ def collect_merkl_rewards(store, run_id):
         summary["opportunities"] += opportunity_count
         summary["campaigns"] += campaign_count
 
-    wallet = (os.getenv("REWARD_WALLET_ADDRESS") or os.getenv("MERKL_WALLET_ADDRESS") or "").strip().lower()
+    wallet, wallet_error = _polygon_wallet_address()
     summary["claimability"] = {
         "wallet_configured": bool(wallet), "wallet_checks_completed": 0,
         "wallet_reward_records": 0 if wallet else None, "claimable_rewards_confirmed": 0 if wallet else None,
         "gross_claimable_usd": None, "net_claim_value_usd": None,
         "net_profitability_evaluated": False,
-        "status": "wallet_address_required" if not wallet else "checking_wallet",
+        "status": wallet_error or ("wallet_address_required" if not wallet else "checking_wallet"),
     }
-    if wallet:
-        if not _address(wallet):
-            summary["claimability"]["status"] = "invalid_wallet_address"
-            summary["errors"].append("wallet:configured reward wallet address is invalid")
-        else:
-            for chain, chain_id in merkl_chains.items():
-                try:
-                    url = MERKL_API + "/users/" + wallet + "/rewards?" + urllib.parse.urlencode({"chainId": chain_id})
-                    response = _http_json(url, timeout=25)
-                    items = _merkl_wallet_rewards(response, chain_id)
-                    reward_records = []
-                    claimable_count = 0
-                    for index, item in enumerate(items):
-                        reward_records.append(item)
-                        token = item.get("token") or item.get("rewardToken") or {}
-                        if not isinstance(token, dict):
-                            token = {}
-                        unclaimed_raw, is_claimable, claimability_reason = _merkl_claimability(item)
-                        if is_claimable:
-                            claimable_count += 1
-                        decimals = token.get("decimals") if isinstance(token.get("decimals"), int) else None
-                        unclaimed_units = (
-                            unclaimed_raw / (Decimal(10) ** decimals)
-                            if unclaimed_raw is not None and isinstance(decimals, int) and 0 <= decimals <= 36
-                            else None
-                        )
-                        rid = item.get("campaignId") or item.get("opportunityId") or item.get("id")
-                        if not rid:
-                            rid = hashlib.sha256((str(chain_id) + "|" + str(token.get("address")) + "|" + str(index)).encode()).hexdigest()[:24]
-                        evidence = dict(item)
-                        evidence["_kratos_claimability"] = {
-                            "reason": claimability_reason,
-                            "claimable_raw": str(unclaimed_raw) if unclaimed_raw is not None else None,
-                            "claim_amount_argument_raw": str(item.get("amount")) if item.get("amount") is not None else None,
-                            "claimed_cumulative_raw": str(item.get("claimed")) if item.get("claimed") is not None else None,
-                            "proof_count": len(item.get("proofs") or []) if isinstance(item.get("proofs"), list) else 0,
-                        }
-                        rows.append(_base_row(
-                            "merkl", chain, "wallet_reward", rid, "Merkl",
-                            "claimable_confirmed" if is_claimable else "not_claimable_or_unverified",
-                            evidence, reward_token_address=_address(token.get("address") or item.get("tokenAddress")),
-                            reward_token_symbol=token.get("symbol") or item.get("symbol"),
-                            reward_token_decimals=decimals,
-                            amount_raw=str(unclaimed_raw) if unclaimed_raw is not None else None,
-                            amount_units=str(unclaimed_units) if unclaimed_units is not None else None,
-                            wallet_address=wallet,
-                            eligibility_status="claimable_confirmed_by_api" if is_claimable else claimability_reason,
-                            claim_url="https://app.merkl.xyz/",
-                        ))
-                    store.reward_claim_check(run_id, {
-                        "source": "merkl", "chain_key": chain, "wallet_address": wallet,
-                        "status": "claimable_confirmed_by_api" if claimable_count else ("records_returned_claimability_unconfirmed" if reward_records else "no_records_returned"),
-                        "reward_record_count": len(reward_records), "claimable_count": claimable_count, "payload": response,
-                    })
-                    summary["chains"][chain]["wallet_reward_records"] = len(reward_records)
-                    summary["chains"][chain]["wallet_claimable_records_confirmed"] = claimable_count
-                    summary["claimability"]["wallet_checks_completed"] += 1
-                    summary["claimability"]["wallet_reward_records"] += len(reward_records)
-                    summary["claimability"]["claimable_rewards_confirmed"] += claimable_count
-                except Exception as exc:
-                    summary["errors"].append("wallet:" + chain + ":" + type(exc).__name__ + ":" + str(exc)[:140])
+    if wallet_error:
+        summary["errors"].append("wallet:" + wallet_error)
+    if wallet and not wallet_error:
+        for chain, chain_id in merkl_chains.items():
+            try:
+                url = MERKL_API + "/users/" + wallet + "/rewards?" + urllib.parse.urlencode({"chainId": chain_id})
+                response = _http_json(url, timeout=25)
+                items = _merkl_wallet_rewards(response, chain_id)
+                reward_records = []
+                claimable_count = 0
+                for index, item in enumerate(items):
+                    reward_records.append(item)
+                    token = item.get("token") or item.get("rewardToken") or {}
+                    if not isinstance(token, dict):
+                        token = {}
+                    unclaimed_raw, is_claimable, claimability_reason = _merkl_claimability(item)
+                    if is_claimable:
+                        claimable_count += 1
+                    decimals = token.get("decimals") if isinstance(token.get("decimals"), int) else None
+                    unclaimed_units = (
+                        unclaimed_raw / (Decimal(10) ** decimals)
+                        if unclaimed_raw is not None and isinstance(decimals, int) and 0 <= decimals <= 36
+                        else None
+                    )
+                    rid = item.get("campaignId") or item.get("opportunityId") or item.get("id")
+                    if not rid:
+                        rid = hashlib.sha256((str(chain_id) + "|" + str(token.get("address")) + "|" + str(index)).encode()).hexdigest()[:24]
+                    evidence = dict(item)
+                    evidence["_kratos_claimability"] = {
+                        "reason": claimability_reason,
+                        "claimable_raw": str(unclaimed_raw) if unclaimed_raw is not None else None,
+                        "claim_amount_argument_raw": str(item.get("amount")) if item.get("amount") is not None else None,
+                        "claimed_cumulative_raw": str(item.get("claimed")) if item.get("claimed") is not None else None,
+                        "proof_count": len(item.get("proofs") or []) if isinstance(item.get("proofs"), list) else 0,
+                    }
+                    rows.append(_base_row(
+                        "merkl", chain, "wallet_reward", rid, "Merkl",
+                        "claimable_confirmed" if is_claimable else "not_claimable_or_unverified",
+                        evidence, reward_token_address=_address(token.get("address") or item.get("tokenAddress")),
+                        reward_token_symbol=token.get("symbol") or item.get("symbol"),
+                        reward_token_decimals=decimals,
+                        amount_raw=str(unclaimed_raw) if unclaimed_raw is not None else None,
+                        amount_units=str(unclaimed_units) if unclaimed_units is not None else None,
+                        wallet_address=wallet,
+                        eligibility_status="claimable_confirmed_by_api" if is_claimable else claimability_reason,
+                        claim_url="https://app.merkl.xyz/",
+                    ))
+                store.reward_claim_check(run_id, {
+                    "source": "merkl", "chain_key": chain, "wallet_address": wallet,
+                    "status": "claimable_confirmed_by_api" if claimable_count else ("records_returned_claimability_unconfirmed" if reward_records else "no_records_returned"),
+                    "reward_record_count": len(reward_records), "claimable_count": claimable_count, "payload": response,
+                })
+                summary["chains"][chain]["wallet_reward_records"] = len(reward_records)
+                summary["chains"][chain]["wallet_claimable_records_confirmed"] = claimable_count
+                summary["claimability"]["wallet_checks_completed"] += 1
+                summary["claimability"]["wallet_reward_records"] += len(reward_records)
+                summary["claimability"]["claimable_rewards_confirmed"] += claimable_count
+            except Exception as exc:
+                summary["errors"].append("wallet:" + chain + ":" + type(exc).__name__ + ":" + str(exc)[:140])
 
-    if wallet and _address(wallet):
+    if wallet and not wallet_error:
         summary["claimability"]["status"] = (
-            "scan_complete" if summary["claimability"]["wallet_checks_completed"] == len(merkl_chains)
+            "scan_complete" if summary["claimability"]["wallet_checks_completed"] == 1
             else "partial_scan"
         )
     summary["valuation"] = value_reward_tokens(store, run_id, rows)
@@ -458,9 +441,9 @@ def collect_merkl_rewards(store, run_id):
         summary["errors"].append("persist:" + type(exc).__name__ + ":" + str(exc)[:180])
     summary["ok"] = summary["ok"] and (summary["opportunities"] > 0 or not summary["errors"]) and not any(x.startswith("persist:") for x in summary["errors"])
     summary["interpretation"] = (
-        "Live Merkl opportunities and campaign terms are discovery evidence. Wallet rewards are queried only "
-        "when REWARD_WALLET_ADDRESS or MERKL_WALLET_ADDRESS is configured. A returned reward record is not "
-        "treated as successfully claimed; no transaction is signed or submitted."
+        "Polygon-only Merkl opportunities and campaign terms are discovery evidence. Wallet rewards use "
+        "the Polygon execution wallet derived from POLYGON_EXECUTION_PRIVATE_KEY when configured. A returned "
+        "reward record is not treated as successfully claimed; this collector never signs or submits transactions."
     )
     return summary
 
@@ -527,7 +510,6 @@ def value_reward_tokens(store, run_id, rows):
 
 
 def collect_reward_intelligence(store, run_id):
-    beefy = collect_beefy_rewards(store, run_id)
     merkl = collect_merkl_rewards(store, run_id)
     # Valuations are persisted by each source collector when token amount and decimals are present.
     valuation = {"ok": bool(merkl.get("valuation", {}).get("ok", True)),
@@ -535,11 +517,12 @@ def collect_reward_intelligence(store, run_id):
                  "unpriced": merkl.get("valuation", {}).get("unpriced", 0),
                  "interpretation": "Current indicative prices only; gas and claim costs remain unknown."}
     result = {
-        "ok": bool(beefy.get("ok")) and bool(merkl.get("ok")),
-        "beefy": beefy, "merkl": merkl, "valuation": valuation,
+        "ok": bool(merkl.get("ok")),
+        "scope": {"chain": "polygon", "chain_id": 137, "reward_source": "merkl", "cross_chain": False, "beefy": False},
+        "merkl": merkl, "valuation": valuation,
         "claimability": {
             **(merkl.get("claimability") or {}),
-            "wallet_configured": bool((os.getenv("REWARD_WALLET_ADDRESS") or os.getenv("MERKL_WALLET_ADDRESS") or "").strip()),
+            "wallet_configured": bool(_polygon_wallet_address()[0]),
             "transactions_submitted": False,
             "note": "Only source-confirmed wallet claimables count. No signing, approvals, deposits, staking, or claims are performed.",
         },

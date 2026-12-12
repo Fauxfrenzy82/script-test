@@ -33,10 +33,7 @@ def _collect_rewards(run_id, network=None):
     if not REWARD_LOCK.acquire(blocking=False):
         return {"ok": True, "skipped": True, "reason": "reward scan already active"}
     try:
-        rewards = collect_reward_intelligence(STORE, run_id)
-        simulations = collect_opportunity_simulations(STORE, run_id)
-        return {"ok": rewards.get("ok", False) and simulations.get("ok", False),
-                "reward_intelligence": rewards, "opportunity_simulations": simulations}
+        return collect_reward_intelligence(STORE, run_id)
     finally:
         REWARD_LOCK.release()
 
@@ -193,92 +190,54 @@ def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_p
         return {"suite":suite,"outcome":"error","error":err}
 
 def research_cycle():
-    network=STATE.get("active_chain","polygon")
+    """Production research cycle: Polygon RPC + Merkl reward evidence only."""
     if not RUN_LOCK.acquire(blocking=False):
-        return {"started":False,"reason":"cycle already running"}
-    run_id=str(uuid.uuid4())
+        return {"started": False, "reason": "cycle already running"}
+    run_id = str(uuid.uuid4())
     with LOCK:
-        STATE.update({"status":"running","started_at":utc(),"last_run_id":run_id,"last_error":None})
-    errors=[]; warnings=[]; results=[]
+        STATE.update({"status": "running", "active_chain": "polygon", "started_at": utc(),
+                      "last_run_id": run_id, "last_error": None})
+    errors = []
     try:
         STORE.migrate()
-        run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network; run_config["RESEARCH_LAYER"]="full_cycle"
-        STORE.start_run(run_id,run_config,os.getenv("RENDER_GIT_COMMIT"))
-        log(f"[run:{run_id}] started active_chain={network}")
-        advanced=collect_advanced_research(STORE,run_id)
-        log(f"[run:{run_id}] Advanced research={json.dumps(advanced,sort_keys=True,default=str)[:5000]}")
-        if not advanced.get("ok"): warnings.append("advanced_research:one or more sources unavailable or awaiting configuration")
-        gas_intelligence=collect_gas_intelligence(STORE,run_id)
-        log(f"[run:{run_id}] Gas intelligence={json.dumps(gas_intelligence,sort_keys=True,default=str)[:3500]}")
-        if not gas_intelligence.get("ok"): warnings.append("gas_intelligence:one or more EVM RPCs or native prices unavailable")
-        capital_universe=collect_capital_universe(STORE,run_id)
-        log(f"[run:{run_id}] Capital universe={json.dumps(capital_universe,sort_keys=True,default=str)[:3500]}")
-        if not capital_universe.get("ok"): warnings.append("capital_universe:protocol directory unavailable")
-        capital_allocation=collect_capital_allocation(STORE,run_id)
-        log(f"[run:{run_id}] Capital allocation={json.dumps(capital_allocation,sort_keys=True,default=str)[:2500]}")
-        if not capital_allocation.get("ok"): warnings.append("capital_allocation:economic evidence query unavailable")
-        rpc_rows=collect_rpc(STORE,run_id)
-        log(f"[run:{run_id}] rpc endpoints checked={len(rpc_rows)} successful={sum(1 for r in rpc_rows if r.get('success'))}")
-        for r in rpc_rows:
-            if not r.get("success"): errors.append(f"rpc:{r.get('chain_key')}:{r.get('error_message','failed')}")
-        storage_guard=_storage_guard()
-        if not storage_guard["catalog_writes_allowed"]:
-            reason="database storage soft limit reached; full catalog snapshots deferred"
-            beefy={"ok":True,"skipped":True,"reason":reason}
-            defi={"ok":True,"skipped":True,"reason":reason}
-            warnings.append("catalogs_skipped_storage_guard")
-            log(f"[run:{run_id}] storage guard={json.dumps(storage_guard)}; skipping full Beefy/DefiLlama catalogs")
-        else:
-            beefy=collect_beefy_catalog(STORE,run_id)
-            log(f"[run:{run_id}] Beefy catalog={json.dumps(beefy,sort_keys=True)}")
-            if not beefy.get("ok"): errors.append("beefy_catalog:"+beefy.get("error","failed"))
-            defi=collect_defillama_protocols(STORE,run_id)
-            log(f"[run:{run_id}] DefiLlama catalog={json.dumps(defi,sort_keys=True)}")
-            if not defi.get("ok"): errors.append("defillama_catalog:"+defi.get("error","failed"))
-        markets=collect_market_discovery(STORE,run_id,network)
-        log(f"[run:{run_id}] Market discovery={json.dumps(markets,sort_keys=True)}")
-        if not markets.get("ok"): warnings.append("market_discovery:"+str(markets.get("errors") or markets.get("reason") or "unavailable"))
-        opportunities=collect_opportunities(STORE,run_id,network)
-        log(f"[run:{run_id}] Opportunity engine={json.dumps(opportunities,sort_keys=True)}")
-        if not opportunities.get("ok"): warnings.append("opportunities:"+str(opportunities.get("error") or opportunities.get("reason") or "unavailable"))
-        market_quotes=collect_market_quotes(STORE,run_id,network)
-        log(f"[run:{run_id}] Market quotes={json.dumps(market_quotes,sort_keys=True)}")
-        if not market_quotes.get("ok"): warnings.append("market_quotes:"+str(market_quotes.get("reason") or "unavailable"))
-        gas_row=next((r for r in rpc_rows if r.get("chain_key")==network and r.get("gas_price_wei")),None)
-        measured_gas=gas_row.get("gas_price_wei") if gas_row else None
-        beefy_result=run_forge(run_id,"beefy","test/BeefyHarvest.t.sol","BEEFY_RPC_URL","BEEFY_STRATEGY",measured_gas,network)
-        results.append(beefy_result)
-        if beefy_result.get("outcome")=="passed":
-            economics=collect_beefy_economics(STORE,run_id,beefy_config(network).get("rpc_url"),
-                beefy_result.get("fork_block"),beefy_result.get("native_reward_delta_wei"),
-                beefy_result.get("estimated_gas_cost_wei"),beefy_result.get("simulated_gas_price_wei"),
-                beefy_result.get("gas_used"),network,beefy_result.get("reward_token_address"),beefy_result.get("reward_token_decimals"))
-            log(f"[run:{run_id}] Beefy economics={json.dumps(economics,sort_keys=True)}")
-            if not economics.get("ok"): warnings.append("beefy_economics:"+economics.get("error","unavailable"))
-        results.append(run_forge(run_id,"liquity","test/LiquityLiquidate.t.sol","MAINNET_RPC_URL") if network=="ethereum" else {"suite":"liquity","outcome":"skipped","reason":"Liquity V2 suite is Ethereum-specific","chain_key":"ethereum"})
-        rewards=_collect_rewards(run_id,network)
-        log(f"[run:{run_id}] Reward intelligence={json.dumps(rewards,sort_keys=True,default=str)[:5000]}")
-        if not rewards.get("ok"): warnings.append("reward_intelligence:one or more reward sources unavailable or persistence failed")
-        failed=[r for r in results if r["outcome"] in ("failed","error")]
-        skipped=[r for r in results if r["outcome"]=="skipped"]
-        status="completed_with_errors" if errors or failed else ("completed_partial" if skipped else "completed")
-        summary={"run_id":run_id,"status":status,"rpc":len(rpc_rows),"catalog":beefy,"defillama":defi,"market_discovery":markets,"opportunities":opportunities,"market_quotes":market_quotes,"advanced_research":advanced,"reward_intelligence":rewards,"gas_intelligence":gas_intelligence,"capital_universe":capital_universe,"capital_allocation":capital_allocation,"suites":results,"errors":errors,"warnings":warnings}
-        STORE.artifact(run_id,"run_summary","run-summary.json",json.dumps(summary,sort_keys=True,default=str))
-        STORE.finish_run(run_id,status,"; ".join(errors+[r.get("error","") for r in failed if r.get("error")]))
-        with LOCK: STATE.update({"status":status,"finished_at":utc(),"db":"connected","last_error":None if not errors else "; ".join(errors)[:1200]})
-        log(f"[run:{run_id}] finished {json.dumps(summary,sort_keys=True,default=str)}")
+        config = dict(os.environ)
+        config.update({"ACTIVE_CHAIN": "polygon", "RESEARCH_LAYER": "polygon_merkl_rewards"})
+        STORE.start_run(run_id, config, os.getenv("RENDER_GIT_COMMIT"))
+        rpc_rows = collect_rpc(STORE, run_id)
+        if not rpc_rows or not any(row.get("success") for row in rpc_rows):
+            errors.append("polygon_rpc_unavailable")
+        rewards = _collect_rewards(run_id, "polygon")
+        if not rewards.get("ok"):
+            errors.append("merkl_reward_collection_failed")
+        summary = {
+            "run_id": run_id, "status": "completed_with_errors" if errors else "completed",
+            "scope": {"chain": "polygon", "chain_id": 137, "reward_source": "merkl",
+                      "cross_chain": False, "cross_dex": False},
+            "rpc": rpc_rows, "reward_intelligence": rewards, "errors": errors,
+            "transactions_submitted": False,
+        }
+        STORE.artifact(run_id, "run_summary", "run-summary.json", json.dumps(summary, sort_keys=True, default=str))
+        STORE.finish_run(run_id, summary["status"], "; ".join(errors) if errors else None)
+        with LOCK:
+            STATE.update({"status": summary["status"], "finished_at": utc(), "active_chain": "polygon",
+                          "db": "connected", "last_error": "; ".join(errors) if errors else None})
+        log(f"[run:{run_id}] {json.dumps(summary, sort_keys=True, default=str)[:4000]}")
         return summary
     except Exception as exc:
-        err=safe_error(exc)
+        err = safe_error(exc)
         log(f"[run:{run_id}] FATAL {err}")
         try:
-            if STORE: STORE.artifact(run_id,"orchestrator_error","orchestrator-error.txt",err)
-            STORE.finish_run(run_id,"failed",err)
-        except Exception: pass
-        with LOCK: STATE.update({"status":"failed","finished_at":utc(),"last_error":err})
-        return {"run_id":run_id,"status":"failed","error":err}
+            STORE.artifact(run_id, "orchestrator_error", "orchestrator-error.txt", err)
+            STORE.finish_run(run_id, "failed", err)
+        except Exception:
+            pass
+        with LOCK:
+            STATE.update({"status": "failed", "finished_at": utc(), "last_error": err,
+                          "active_chain": "polygon"})
+        return {"run_id": run_id, "status": "failed", "error": err}
     finally:
         RUN_LOCK.release()
+
 
 def _interval(name, default):
     try: return max(30, int(os.getenv(name, str(default))))
@@ -286,20 +245,9 @@ def _interval(name, default):
 
 SCHEDULE = {
     "rpc": _interval("RPC_INTERVAL_SECONDS", 120),
-    "discovery": _interval("DISCOVERY_INTERVAL_SECONDS", 21600),
-    "market_discovery": _interval("MARKET_DISCOVERY_INTERVAL_SECONDS", 1800),
-    "base_market": _interval("BASE_MARKET_DISCOVERY_INTERVAL_SECONDS", 3600),
-    "economics": _interval("ECONOMICS_INTERVAL_SECONDS", 900),
-    "deep_verification": _interval("DEEP_VERIFICATION_INTERVAL_SECONDS", 1200),
-    "market_quotes": _interval("MARKET_QUOTE_INTERVAL_SECONDS", 21600),
-    "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 120),
-    "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 900),
     "rewards": _interval("REWARD_INTELLIGENCE_INTERVAL_SECONDS", 120),
-    "reward_execution": _interval("REWARD_EXECUTION_INTERVAL_SECONDS", 300),
+    "profitability": _interval("REWARD_PROFITABILITY_INTERVAL_SECONDS", 300),
     "wallet_diagnostic": _interval("WALLET_DIAGNOSTIC_INTERVAL_SECONDS", 600),
-    "gas_intelligence": _interval("GAS_INTELLIGENCE_INTERVAL_SECONDS", 900),
-    "capital_universe": _interval("CAPITAL_UNIVERSE_INTERVAL_SECONDS", 21600),
-    "capital_allocation": _interval("CAPITAL_ALLOCATION_INTERVAL_SECONDS", 1800),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["next_interval_seconds"] = min(SCHEDULE.values())
@@ -307,7 +255,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "reward_execution", "wallet_diagnostic")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -357,6 +305,16 @@ def _wallet_diagnostic_layer(run_id, network=None):
         return {"ok": True, "skipped": True, "reason": "reward scan or execution already active", "broadcast": False}
     try:
         return run_polygon_wallet_diagnostic(store=STORE, run_id=run_id)
+    finally:
+        REWARD_LOCK.release()
+
+def _reward_profitability_layer(run_id, network=None):
+    if not REWARD_LOCK.acquire(blocking=False):
+        return {"ok": True, "skipped": True, "reason": "another wallet reward operation is active", "broadcast": False}
+    try:
+        if network != "polygon":
+            return {"ok": True, "skipped": True, "reason": "Polygon-only scope", "broadcast": False}
+        return run_polygon_merkl_claim(store=STORE, run_id=run_id, allow_broadcast=False)
     finally:
         REWARD_LOCK.release()
 
@@ -458,20 +416,9 @@ def scheduler():
     # Separate clocks and worker threads: a long fork test must not stall 2-minute RPC sampling.
     operations = {
         "rpc": _rpc_layer,
-        "discovery": _discovery_layer,
-        "market_discovery": _market_discovery_layer,
-        "base_market": _base_market_layer,
-        "economics": _economics_layer,
-        "deep_verification": _deep_verification_layer,
-        "market_quotes": _market_quote_layer,
-        "opportunities": _opportunity_layer,
-        "advanced_research": _advanced_research_layer,
         "rewards": _collect_rewards,
-        "reward_execution": _reward_execution_layer,
+        "profitability": _reward_profitability_layer,
         "wallet_diagnostic": _wallet_diagnostic_layer,
-        "gas_intelligence": lambda run_id, network=None: collect_gas_intelligence(STORE, run_id),
-        "capital_universe": lambda run_id, network=None: collect_capital_universe(STORE, run_id),
-        "capital_allocation": lambda run_id, network=None: collect_capital_allocation(STORE, run_id),
     }
     due = {name: time.monotonic() + (0 if name == "wallet_diagnostic" else SCHEDULE[name]) for name in operations}
 
@@ -527,12 +474,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path=="/network":
             network=STATE.get("active_chain","polygon")
             cfg=beefy_config(network)
-            self.respond(200,json.dumps({"ok":True,"active_chain":network,"supported_chains":{k:v["id"] for k,v in __import__("chain_registry").EVM_CHAINS.items()},
-                "chain_id":cfg["chain_id"],"rpc_configured":bool(cfg.get("rpc_url")),
-                "strategy_configured":bool(cfg.get("strategy")) or network=="polygon",
-                "fork_target_mode":"explicit_strategy" if cfg.get("strategy") else "automatic_active_vault_discovery" if network=="polygon" else "explicit_ethereum_strategy_required",
-                "vault_id_configured":bool(os.getenv("BEEFY_VAULT_ID_POLYGON")),
-                "strategy_required_for_fork_test":True}))
+            self.respond(200,json.dumps({"ok":True,"active_chain":"polygon","chain_id":137,
+                "supported_chains":{"polygon":137},"network_lock":"polygon_only",
+                "rpc_configured":bool(os.getenv("POLYGON_RPC_URL")),
+                "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":False}))
         elif self.path=="/logs":
             content=OUTPUT_LOG.read_text(errors="replace")[-100000:] if OUTPUT_LOG.exists() else "No logs yet."
             self.respond(200,content,"text/plain; charset=utf-8")
@@ -546,15 +491,14 @@ class Handler(BaseHTTPRequestHandler):
                 length=int(self.headers.get("Content-Length","0"))
                 body=json.loads(self.rfile.read(length).decode("utf-8"))
                 network=str(body.get("chain","")).lower()
-                if network not in ("polygon","ethereum"):
-                    self.respond(400,json.dumps({"error":"unsupported_chain","supported":["polygon","ethereum"]})); return
+                if network != "polygon":
+                    self.respond(400,json.dumps({"error":"network_locked","supported":["polygon"],"chain_id":137})); return
                 with NETWORK_SWITCH_LOCK:
-                    STORE.set_setting("active_chain",network)
+                    STORE.set_setting("active_chain","polygon")
                     with LOCK:
-                        STATE["active_chain"]=network
+                        STATE["active_chain"]="polygon"
                         STATE["network_changed_at"]=utc()
-                log(f"[network] active chain switched to {network}; in-flight runs retain their captured network")
-                self.respond(200,json.dumps({"ok":True,"active_chain":network,"chain_id":137 if network=="polygon" else 1}))
+                self.respond(200,json.dumps({"ok":True,"active_chain":"polygon","chain_id":137,"network_lock":"polygon_only"}))
             except Exception as exc:
                 self.respond(400,json.dumps({"error":safe_error(exc)}))
             return
@@ -582,8 +526,9 @@ if __name__=="__main__":
             log("[archive] legacy evidence archive: "+json.dumps(archive_result,default=str)[:2500])
         STORE.migrate()
         persisted_chain=STORE.get_setting("active_chain")
-        selected_chain=persisted_chain or os.getenv("ACTIVE_CHAIN","polygon").lower()
-        if selected_chain not in ("polygon","ethereum"): selected_chain="polygon"
+        selected_chain="polygon"
+        if persisted_chain != "polygon":
+            STORE.set_setting("active_chain","polygon")
         with LOCK:
             STATE["db"]="connected"
             STATE["active_chain"]=selected_chain

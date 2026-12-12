@@ -1,3 +1,26 @@
+# KRATOS production scope — Polygon / Merkl only
+
+> This section supersedes older multi-chain, Beefy, market-discovery, DEX-arbitrage and capital-universe descriptions below. Those modules and their historical records remain in the repository/database for traceability, but they are not part of the active production pipeline.
+
+The active worker is deliberately narrow:
+
+1. Probe Polygon RPC only (chain ID 137), with configured and public keyless RPC fallbacks.
+2. Discover live Merkl opportunities and campaign terms on Polygon only.
+3. Derive the reward-check wallet from `POLYGON_EXECUTION_PRIVATE_KEY`; if `REWARD_WALLET_ADDRESS` is supplied, require it to match the derived signer address.
+4. Query the wallet-specific Merkl Polygon rewards endpoint; validate cumulative amount, claimed amount and Merkle proofs.
+5. Price only wallet-specific, proof-confirmed claimable reward deltas. Campaign budgets, APR, protocol TVL and points never count as wallet income.
+6. Persist source observations, wallet claim checks, token valuations, raw payloads and run summaries in Neon.
+
+**Disabled from the active schedule:** cross-chain discovery, Beefy, 0x, Base/Morpho research, global protocol/capital scans, gas-universe scans, Polygon pool discovery, cross-DEX/triangular arbitrage, LI.FI route quotes and opportunity simulations.
+
+**Profitability simulation:** every 300 seconds, KRATOS re-reads the wallet's Polygon Merkl claimables, validates the distributor and token contracts, executes an `eth_call` from the reward wallet, estimates gas with a 20% margin, prices reward tokens and POL, calculates net claim value, and persists one row per reward in `rewards.claim_profitability_assessments`. Shared claim gas is allocated proportionally by gross reward value. This is an estimate, not realized profit.
+
+**Safety:** the scheduler invokes the simulator with broadcasting explicitly disabled. `KRATOS_EXECUTION_ENABLED` remains false. No transaction is signed or broadcast. The separate executor's default is also non-broadcasting; an explicit caller opt-in is required before its live branch can run. No historical rows are deleted.
+
+**Default cadence:** Polygon RPC every 120 seconds; Merkl reward discovery every 120 seconds; wallet diagnostic every 600 seconds (first run at worker startup); claim profitability simulation every 300 seconds. The dashboard/health service remains independent from the reward scan clock.
+
+---
+
 # KRATOS research worker
 
 The Render service runs four independent research clocks and writes append-only, UUID-linked evidence to Neon. It performs read-only RPC/catalogue collection and isolated Foundry fork simulations. It does not broadcast transactions.
