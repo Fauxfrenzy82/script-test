@@ -61,6 +61,10 @@ def _active_polygon_vault(vault: dict) -> bool:
             and isinstance(vault_id, str) and bool(vault_id)
             and _strategy_address(vault) is not None)
 
+def _live_polygon_vault_candidates(vaults: list) -> list:
+    """Fallback candidate universe when the historical Databarn catalogue is unavailable."""
+    return [dict(vault) for vault in vaults if _active_polygon_vault(vault)]
+
 def _catalogue_diagnostics(vaults: list) -> dict:
     from collections import Counter
     chains = Counter(_vault_chain(v) or "<missing>" for v in vaults if isinstance(v, dict))
@@ -279,12 +283,33 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
         vaults = _http_json(BEEFY_API + "/vaults")
         if not isinstance(vaults, list):
             raise ValueError("Beefy /vaults endpoint returned an unsupported response shape")
-        databarn_base = (os.getenv("BEEFY_DATABARN_API_BASE") or BEEFY_API).rstrip("/")
-        products = _http_json(databarn_base + "/api/v1/beefy/product/polygon?include_eol=true")
-        if not isinstance(products, list):
-            raise ValueError("Beefy Databarn product endpoint returned an unsupported response shape")
         catalogue_diagnostics = _catalogue_diagnostics(vaults)
-        candidates, product_inventory = _databarn_polygon_inventory(products, vaults)
+        databarn_base = (os.getenv("BEEFY_DATABARN_API_BASE") or BEEFY_API).rstrip("/")
+        databarn_error = None
+        inventory_source = "beefy_databarn_polygon_products_plus_live_vault_metadata"
+        try:
+            products = _http_json(databarn_base + "/api/v1/beefy/product/polygon?include_eol=true")
+            if not isinstance(products, list):
+                raise ValueError("Beefy Databarn product endpoint returned an unsupported response shape")
+            candidates, product_inventory = _databarn_polygon_inventory(products, vaults)
+        except Exception as exc:
+            # Databarn is historical enrichment, not the live source of vault status.
+            # A Databarn outage must not discard the independently fetched /vaults universe.
+            products = []
+            databarn_error = type(exc).__name__ + ": " + str(exc)[:300]
+            candidates = _live_polygon_vault_candidates(vaults)
+            inventory_source = "beefy_live_vaults_fallback_databarn_unavailable"
+            product_inventory = {
+                "inventory_status": "unavailable",
+                "source": "live_vaults_fallback",
+                "active_polygon_vaults": len(candidates),
+                "standard_vault_products": None,
+                "boost_products": None,
+                "governance_products": None,
+                "eol_counts": None,
+                "dashboard_eol_counts": None,
+                "harvest_on_deposit_counts": None,
+            }
         # Persist the full product catalogue on every successful scan, including zero-candidate runs.
         # This preserves evidence of active/EOL products and type counts for historical comparison.
         inventory_artifact = store.artifact(
@@ -304,6 +329,8 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
         min_multiple = _decimal(os.getenv("KRATOS_MIN_HARVEST_NET_GAS_MULTIPLE", "1.5")) or Decimal("1.5")
         assessments = []
         errors = []
+        if databarn_error:
+            errors.append({"source": "beefy_databarn", "error": databarn_error})
         for vault in candidates:
             vault_id = vault.get("id") or vault.get("vaultId")
             strategy_address = Web3.to_checksum_address(_strategy_address(vault))
@@ -384,11 +411,11 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
         ]
         candidates_out.sort(key=lambda item: Decimal(item["expected_net_usd"]), reverse=True)
         return {
-            "ok": True, "status": "scan_complete", "chain": "polygon", "chain_id": POLYGON_CHAIN_ID,
+            "ok": True, "status": "scan_complete_partial" if databarn_error else "scan_complete", "chain": "polygon", "chain_id": POLYGON_CHAIN_ID,
             "wallet": wallet, "block_number": block_number, "vaults_returned": len(vaults),
             "active_polygon_vaults": len([v for v in vaults if _active_polygon_vault(v)]),
             "catalogue_diagnostics": catalogue_diagnostics, "product_inventory": product_inventory,
-            "inventory_source": "beefy_databarn_polygon_products_plus_live_vault_metadata",
+            "inventory_source": inventory_source, "databarn_error": databarn_error,
             "inventory_artifact_id": inventory_artifact,
             "inventory_products_persisted": len(products),
             "vaults_scanned": len(assessments), "simulations_passed": sum(1 for r in assessments if r["simulation_status"] == "simulated"),
