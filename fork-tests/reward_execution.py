@@ -221,7 +221,7 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
             max_fee_per_gas = gas_price
         # Reserve a conservative 70k gas per distinct ERC-20 sweep. Actual transfer
         # gas is estimated again after claim, against the newly received balance delta.
-        sweep_reserve_gas = 70000 * len({row["token"].lower() for row in claimable}) if execution_enabled else 0
+        sweep_reserve_gas = 150000 * len({row["token"].lower() for row in claimable}) if execution_enabled else 0
         total_reserved_gas = gas_limit + sweep_reserve_gas
         gas_cost_pol = Decimal(total_reserved_gas * max_fee_per_gas) / Decimal(10**18)
         gas_cost_usd = gas_cost_pol * pol_price
@@ -290,7 +290,7 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
                         after_balance = int(token_contract.functions.balanceOf(account.address).call())
                         delta = max(0, after_balance - before_balances[token_address])
                         if delta <= 0:
-                            continue
+                            raise RuntimeError("Claim confirmed but no new token balance delta appeared for " + token_address)
                         transfer = token_contract.functions.transfer(
                             Web3.to_checksum_address(treasury), delta
                         )
@@ -321,7 +321,11 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None) -> dict:
                     result["actual_gas_cost_pol"] = str(
                         Decimal(total_actual_gas * max_fee_per_gas) / Decimal(10**18)
                     )
-                    result["status"] = "claim_and_sweep_confirmed" if swept_count else "claim_confirmed_no_sweep_delta"
+                    if swept_count:
+                        result["status"] = "claim_and_sweep_confirmed"
+                    else:
+                        result["ok"] = False
+                        result["status"] = "claim_confirmed_no_sweep_delta"
                 except Exception as sweep_exc:
                     result["ok"] = False
                     result["status"] = "claim_confirmed_sweep_pending"
