@@ -78,6 +78,107 @@ def _catalogue_diagnostics(vaults: list) -> dict:
             "polygon_samples": polygon_samples}
 
 
+def _product_data(product: dict) -> dict:
+    value = product.get("productData") or product.get("product_data") or {}
+    return value if isinstance(value, dict) else {}
+
+
+def _product_type(product: dict) -> str:
+    data = _product_data(product)
+    return str(data.get("type") or product.get("type") or "unknown").strip().lower()
+
+
+def _product_vault_config(product: dict) -> dict:
+    value = _product_data(product).get("vault")
+    return value if isinstance(value, dict) else {}
+
+
+def _product_is_eol(product: dict) -> bool:
+    data = _product_data(product)
+    vault = _product_vault_config(product)
+    return bool(data.get("dashboardEol") or data.get("dashboard_eol")
+                or vault.get("eol") or vault.get("isEol") or vault.get("is_eol"))
+
+
+def _nested_boolean_flag(value: Any, names: set[str]) -> bool | None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if str(key).replace("_", "").lower() in names and isinstance(item, bool):
+                return item
+        for item in value.values():
+            found = _nested_boolean_flag(item, names)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = _nested_boolean_flag(item, names)
+            if found is not None:
+                return found
+    return None
+
+
+def _harvest_on_deposit(product: dict, live_vault: dict | None = None) -> bool | None:
+    return _nested_boolean_flag({"product": product, "live_vault": live_vault or {}}, {
+        "harvestondeposit", "harvestondepositenabled", "harvestondepositonly"
+    })
+
+
+def _databarn_polygon_inventory(products: list, live_vaults: list) -> tuple[list[dict], dict]:
+    """Join Databarn's typed product inventory to live vault execution metadata."""
+    from collections import Counter
+    live_by_id, live_by_contract = {}, {}
+    for vault in live_vaults:
+        if not isinstance(vault, dict) or _vault_chain(vault) != "polygon":
+            continue
+        key = str(vault.get("id") or vault.get("vaultId") or "").lower()
+        contract = str(vault.get("earnContractAddress") or vault.get("vaultAddress") or "").lower()
+        if key:
+            live_by_id[key] = vault
+        if contract:
+            live_by_contract[contract] = vault
+
+    type_counts, eol_counts, hod_counts = Counter(), Counter(), Counter()
+    selected, unmatched_standard = [], 0
+    for product in products:
+        if not isinstance(product, dict) or str(product.get("chain") or "").lower() != "polygon":
+            continue
+        ptype = _product_type(product)
+        type_counts[ptype] += 1
+        eol = _product_is_eol(product)
+        eol_counts["eol" if eol else "not_eol"] += 1
+        if "vault" not in ptype or eol:
+            continue
+        config = _product_vault_config(product)
+        product_key = str(product.get("productKey") or product.get("product_key") or config.get("id") or "").lower()
+        contract = str(config.get("contract_address") or config.get("contractAddress") or "").lower()
+        live = live_by_id.get(product_key) or live_by_contract.get(contract)
+        if not live or not _active_polygon_vault(live):
+            unmatched_standard += 1
+            continue
+        merged = dict(live)
+        merged["_databarn_product_key"] = product.get("productKey") or product_key
+        merged["_databarn_product_type"] = ptype
+        merged["_databarn_product_eol"] = eol
+        merged["_databarn_harvest_on_deposit"] = _harvest_on_deposit(product, live)
+        merged["_databarn_product"] = product
+        hod = merged["_databarn_harvest_on_deposit"]
+        hod_counts["true" if hod is True else "false" if hod is False else "unknown"] += 1
+        selected.append(merged)
+
+    inventory = {
+        "databarn_products_returned": len(products),
+        "product_type_counts": dict(type_counts),
+        "eol_counts": dict(eol_counts),
+        "standard_active_products_joined_to_live_vaults": len(selected),
+        "standard_active_products_without_live_vault_match": unmatched_standard,
+        "harvest_on_deposit_counts": dict(hod_counts),
+        "boost_products": sum(n for kind, n in type_counts.items() if "boost" in kind),
+        "governance_products": sum(n for kind, n in type_counts.items() if "gov" in kind),
+        "standard_vault_products": sum(n for kind, n in type_counts.items() if "vault" in kind),
+    }
+    return selected, inventory
+
+
 def evaluate_economics(
     caller_reward_wei: int,
     gas_units: int,
@@ -172,9 +273,13 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
         block_number = int(block["number"])
         vaults = _http_json(BEEFY_API + "/vaults")
         if not isinstance(vaults, list):
-            raise ValueError("Beefy vault endpoint returned an unsupported response shape")
+            raise ValueError("Beefy /vaults endpoint returned an unsupported response shape")
+        databarn_base = (os.getenv("BEEFY_DATABARN_API_BASE") or BEEFY_API).rstrip("/")
+        products = _http_json(databarn_base + "/api/v1/beefy/product/polygon?include_eol=true")
+        if not isinstance(products, list):
+            raise ValueError("Beefy Databarn product endpoint returned an unsupported response shape")
         catalogue_diagnostics = _catalogue_diagnostics(vaults)
-        candidates = [vault for vault in vaults if _active_polygon_vault(vault)]
+        candidates, product_inventory = _databarn_polygon_inventory(products, vaults)
         limit = max(1, min(150, int(os.getenv("POLYGON_BEEFY_SCAN_LIMIT", "80"))))
         candidates = candidates[:limit]
         min_net = _decimal(os.getenv("KRATOS_MIN_HARVEST_NET_USD", "0.05")) or Decimal("0.05")
@@ -191,6 +296,10 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
                 "vault_id": vault_id, "vault_status": vault.get("status"),
                 "vault_name": vault.get("name"), "strategy_address": strategy_address,
                 "last_harvest": vault.get("lastHarvest"), "chain_id": POLYGON_CHAIN_ID,
+                "databarn_product_key": vault.get("_databarn_product_key"),
+                "databarn_product_type": vault.get("_databarn_product_type"),
+                "product_eol": vault.get("_databarn_product_eol"),
+                "harvest_on_deposit": vault.get("_databarn_harvest_on_deposit"),
             }
             row = {
                 "chain_key": "polygon", "chain_id": POLYGON_CHAIN_ID, "vault_id": vault_id,
@@ -246,9 +355,13 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
             assessments.append(row)
         persisted = store.permissionless_harvest_assessments(run_id, assessments)
         candidates_out = [
-            {k: row.get(k) for k in ("vault_id", "vault_address", "strategy_address", "caller_reward_wei",
-                                     "gas_units", "gross_reward_usd", "gas_cost_usd", "expected_net_usd",
-                                     "verdict", "reason", "call_method")}
+            {**{k: row.get(k) for k in ("vault_id", "vault_address", "strategy_address", "caller_reward_wei",
+                                        "gas_units", "gross_reward_usd", "gas_cost_usd", "expected_net_usd",
+                                        "verdict", "reason", "call_method")},
+             "harvest_on_deposit": (row.get("evidence") or {}).get("harvest_on_deposit"),
+             "opportunity_class": "harvest_on_deposit" if (row.get("evidence") or {}).get("harvest_on_deposit") is True
+                                  else "independent_public_harvest" if (row.get("evidence") or {}).get("harvest_on_deposit") is False
+                                  else "caller_reward_verified_hod_unknown"}
             for row in assessments if row.get("verdict") == "candidate"
         ]
         candidates_out.sort(key=lambda item: Decimal(item["expected_net_usd"]), reverse=True)
@@ -256,9 +369,14 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
             "ok": True, "status": "scan_complete", "chain": "polygon", "chain_id": POLYGON_CHAIN_ID,
             "wallet": wallet, "block_number": block_number, "vaults_returned": len(vaults),
             "active_polygon_vaults": len([v for v in vaults if _active_polygon_vault(v)]),
-            "catalogue_diagnostics": catalogue_diagnostics,
+            "catalogue_diagnostics": catalogue_diagnostics, "product_inventory": product_inventory,
+            "inventory_source": "beefy_databarn_polygon_products_plus_live_vault_metadata",
             "vaults_scanned": len(assessments), "simulations_passed": sum(1 for r in assessments if r["simulation_status"] == "simulated"),
-            "candidate_count": len(candidates_out), "priced_count": sum(1 for r in assessments if r["expected_net_usd"] is not None),
+            "candidate_count": len(candidates_out),
+            "independent_public_harvest_candidate_count": sum(1 for item in candidates_out if item.get("opportunity_class") == "independent_public_harvest"),
+            "harvest_on_deposit_candidate_count": sum(1 for item in candidates_out if item.get("opportunity_class") == "harvest_on_deposit"),
+            "hod_unknown_candidate_count": sum(1 for item in candidates_out if item.get("opportunity_class") == "caller_reward_verified_hod_unknown"),
+            "priced_count": sum(1 for r in assessments if r["expected_net_usd"] is not None),
             "persisted": persisted, "native_price_usd": str(native_price) if native_price is not None else None,
             "gas_price_wei": str(gas_price), "top_candidates": candidates_out[:10], "errors": errors[:20],
             "broadcast": False, "transactions_submitted": False,
