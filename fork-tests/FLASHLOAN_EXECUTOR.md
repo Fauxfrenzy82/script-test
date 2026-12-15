@@ -6,7 +6,7 @@
 - It supports Morpho Blue `flashLoan(address,uint256,bytes)` and Aave V3 `flashLoanSimple(address,address,uint256,bytes,uint16)`.
 - It enforces owner-only initiation, token and target allowlists, authenticated provider callbacks, atomic repayment, minimum-profit checks, and owner-only token recovery.
 - It does not discover or construct profitable routes. KRATOS must supply a pre-simulated list of allowlisted calls.
-- The Python readiness scanner checks Polygon chain identity and provider bytecode only. It does not claim liquidity, profitability, or executor deployment.
+- The Python readiness scanner checks Polygon chain identity and provider bytecode only. It does not claim liquidity, profitability, or executor deployment. A separate live fork test now checks real Aave and Morpho callback/repayment behavior.
 
 ## Polygon provider policy
 
@@ -23,7 +23,7 @@ forge test --match-path test/KratosFlashLoanExecutor.t.sol -vvv
 python3 -m unittest discover -s tests -v
 ```
 
-The Solidity tests use mocked Morpho and Aave providers. They verify callback authentication, repayment, premiums, allowlists, owner gating, and atomic failure on insufficient profit. They are not a live Polygon fork test.
+The mocked Solidity tests verify callback authentication, repayment, premiums, allowlists, owner gating, and atomic failure on insufficient profit. `test/PolygonFlashLoanFork.t.sol` separately forks Polygon mainnet through PublicNode and verifies an Aave V3 USDC flash loan plus Morpho Blue when sufficient idle USDC exists. The test is local to the fork and never broadcasts a transaction. Aave's current Polygon flash-loan premium is read from `FLASHLOAN_PREMIUM_TOTAL()` and checked against the executor's balance deduction; the fee is routed to Aave's treasury rather than retained by the Pool.
 
 ## Deploy (manual authorization required)
 
