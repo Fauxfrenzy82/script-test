@@ -11,7 +11,7 @@ interface IPolygonTokenBalance {
 /// @notice Live, read-only-fork validation of real Polygon provider callbacks.
 /// @dev No transaction is broadcast. Aave premium is funded only inside the fork.
 contract PolygonFlashLoanForkTest is Test {
-    address constant AAVE_POOL = 0x794a61358D6845594F94c1DB02A252b5b4814aD;
+    address constant AAVE_POOL = 0x794a61358D6845594F94dc1DB02A252b5b4814aD;
     address constant MORPHO_BLUE = 0x1bF0c2541F820E775182832f06c0B7Fc27A25f67;
     address constant USDC = 0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359;
     uint256 constant LOAN_AMOUNT = 10_000_000; // 10 native USDC (6 decimals)
