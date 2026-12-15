@@ -10,7 +10,7 @@
 
 ## Polygon provider policy
 
-The Aave V3 Polygon Pool is configured as `0x794a61358D6845594F94c1DB02A252b5b4814aD`.
+The Aave V3 Polygon Pool is configured as `0x794a61358D6845594F94dc1DB02A252b5b4814aD`.
 Morpho Blue Polygon is configured to the official deployment `0x1bF0c2541F820E775182832f06c0B7Fc27A25f67`, and can be overridden with `MORPHO_BLUE_ADDRESS_POLYGON`. The scanner still checks live bytecode before marking the provider contract as present.
 
 ## Build and test
