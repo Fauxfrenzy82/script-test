@@ -45,7 +45,6 @@ contract KratosFlashLoanExecutor is IMorphoFlashLoanCallback, IAaveFlashLoanSimp
     uint256 private startingProfitBalance;
     uint256 private minimumProfit;
     uint256 private expectedAmount;
-    Call[] private activeCalls;
 
     event TargetPermission(address indexed target, bool allowed);
     event TokenPermission(address indexed token, bool allowed);
@@ -138,10 +137,8 @@ contract KratosFlashLoanExecutor is IMorphoFlashLoanCallback, IAaveFlashLoanSimp
         expectedAmount = amount;
         minimumProfit = minProfit;
         startingProfitBalance = IERC20Minimal(profitToken).balanceOf(address(this));
-        delete activeCalls;
         for (uint256 i; i < calls.length; ++i) {
             if (!allowedTarget[calls[i].target]) revert DisallowedTarget(calls[i].target);
-            activeCalls.push(calls[i]);
         }
     }
 
@@ -173,10 +170,10 @@ contract KratosFlashLoanExecutor is IMorphoFlashLoanCallback, IAaveFlashLoanSimp
         startingProfitBalance = 0;
         minimumProfit = 0;
         expectedAmount = 0;
-        delete activeCalls;
     }
 
     function rescueToken(address token, uint256 amount) external onlyOwner {
+        if (token == address(0)) revert InvalidConfiguration();
         if (activeProvider != 0) revert LoanAlreadyActive();
         if (!IERC20Minimal(token).transfer(owner, amount)) revert TokenOperationFailed();
     }
