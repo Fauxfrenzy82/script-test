@@ -628,7 +628,10 @@ def scheduler():
         "opportunities": _opportunity_layer,
         "aave_liquidations": _aave_liquidation_layer,
     }
-    due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
+    # Stagger the RPC-heavy Polygon research lanes to avoid bursty public RPC load.
+    offsets = {"morpho_liquidations": 0, "opportunities": 40, "aave_liquidations": 80}
+    now = time.monotonic()
+    due = {name: now + SCHEDULE[name] + offsets.get(name, 0) for name in operations}
 
     def execute_and_reschedule(name, operation):
         result = _scheduled_run(name, operation)
