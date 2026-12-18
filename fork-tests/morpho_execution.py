@@ -1,0 +1,242 @@
+"""Guarded Polygon Morpho Blue liquidation execution.
+
+The scanner is never an execution authority: each candidate is re-read on-chain,
+re-sized, quoted, gas-budgeted, eth_call simulated and only then signed/broadcast.
+All live submission is fail-closed behind KRATOS_MORPHO_EXECUTION_ENABLED.
+"""
+from __future__ import annotations
+import json, os, threading, time
+from decimal import Decimal, InvalidOperation
+from typing import Any
+import requests
+from web3 import Web3
+
+CHAIN_ID = 137
+MORPHO = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
+QUOTER_V2 = Web3.to_checksum_address("0x61fFE014bA17989E743c5F6cB21bF9697530B21e")
+WMATIC = Web3.to_checksum_address("0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270")
+ERC20_ABI = [
+ {"type":"function","name":"decimals","stateMutability":"view","inputs":[],"outputs":[{"type":"uint8"}]},
+ {"type":"function","name":"balanceOf","stateMutability":"view","inputs":[{"name":"account","type":"address"}],"outputs":[{"type":"uint256"}]},
+]
+QUOTER_ABI = [{"type":"function","name":"quoteExactInputSingle","stateMutability":"nonpayable",
+ "inputs":[{"name":"params","type":"tuple","components":[
+  {"name":"tokenIn","type":"address"},{"name":"tokenOut","type":"address"},
+  {"name":"amountIn","type":"uint256"},{"name":"fee","type":"uint24"},
+  {"name":"sqrtPriceLimitX96","type":"uint160"}]}],
+ "outputs":[{"name":"amountOut","type":"uint256"},{"name":"sqrtPriceX96After","type":"uint160"},
+  {"name":"initializedTicksCrossed","type":"uint32"},{"name":"gasEstimate","type":"uint256"}]}]
+MARKET_COMPONENTS = [
+ {"name":"loanToken","type":"address"},{"name":"collateralToken","type":"address"},
+ {"name":"oracle","type":"address"},{"name":"irm","type":"address"},{"name":"lltv","type":"uint256"}]
+PLAN_COMPONENTS = [
+ {"name":"market","type":"tuple","components":MARKET_COMPONENTS},
+ {"name":"borrower","type":"address"},{"name":"repaidShares","type":"uint256"},
+ {"name":"flashLoanAmount","type":"uint256"},{"name":"amountOutMinimum","type":"uint256"},
+ {"name":"minProfit","type":"uint256"},{"name":"uniswapFee","type":"uint24"},
+ {"name":"deadline","type":"uint256"}]
+EXECUTOR_ABI = [
+ {"type":"function","name":"executeLiquidation","stateMutability":"nonpayable",
+  "inputs":[{"name":"plan","type":"tuple","components":PLAN_COMPONENTS}],"outputs":[]},
+ {"type":"event","name":"LiquidationExecuted","anonymous":False,"inputs":[
+  {"indexed":True,"name":"marketId","type":"bytes32"},{"indexed":True,"name":"borrower","type":"address"},
+  {"indexed":True,"name":"loanToken","type":"address"},{"indexed":False,"name":"collateralToken","type":"address"},
+  {"indexed":False,"name":"flashLoanAmount","type":"uint256"},{"indexed":False,"name":"assetsRepaid","type":"uint256"},
+  {"indexed":False,"name":"collateralSeized","type":"uint256"},{"indexed":False,"name":"swapOutput","type":"uint256"},
+  {"indexed":False,"name":"netProfit","type":"uint256"}]}]
+ORACLE_ABI = [{"type":"function","name":"price","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint256"}]}]
+MORPHO_ABI = [
+ {"type":"function","name":"market","stateMutability":"view","inputs":[{"name":"id","type":"bytes32"}],
+  "outputs":[{"name":"totalSupplyAssets","type":"uint128"},{"name":"totalSupplyShares","type":"uint128"},
+   {"name":"totalBorrowAssets","type":"uint128"},{"name":"totalBorrowShares","type":"uint128"},
+   {"name":"lastUpdate","type":"uint128"},{"name":"fee","type":"uint128"}]},
+ {"type":"function","name":"idToMarketParams","stateMutability":"view","inputs":[{"name":"id","type":"bytes32"}],
+  "outputs":[{"name":"loanToken","type":"address"},{"name":"collateralToken","type":"address"},
+   {"name":"oracle","type":"address"},{"name":"irm","type":"address"},{"name":"lltv","type":"uint256"}]},
+ {"type":"function","name":"position","stateMutability":"view","inputs":[{"name":"id","type":"bytes32"},{"name":"user","type":"address"}],
+  "outputs":[{"name":"supplyShares","type":"uint256"},{"name":"borrowShares","type":"uint128"},{"name":"collateral","type":"uint128"}]},
+]
+# Reuse the same interest-rate ABI as the discovery worker.
+IRM_ABI = [{"type":"function","name":"borrowRateView","stateMutability":"view","inputs":[
+ {"name":"marketParams","type":"tuple","components":MARKET_COMPONENTS},
+ {"name":"market","type":"tuple","components":[
+  {"name":"totalSupplyAssets","type":"uint128"},{"name":"totalSupplyShares","type":"uint128"},
+  {"name":"totalBorrowAssets","type":"uint128"},{"name":"totalBorrowShares","type":"uint128"},
+  {"name":"lastUpdate","type":"uint128"},{"name":"fee","type":"uint128"}]}],
+ "outputs":[{"name":"","type":"uint256"}]}]
+_NONCE_LOCK = threading.Lock()
+
+def _truth(name: str) -> bool:
+ return os.getenv(name,"false").strip().lower() in ("1","true","yes","on")
+
+def _price_usd(address: str) -> Decimal:
+ url = "https://coins.llama.fi/prices/current/polygon:" + address
+ r = requests.get(url, timeout=(4,10), headers={"User-Agent":"KRATOS/1.0"})
+ r.raise_for_status()
+ p = r.json().get("coins",{}).get("polygon:"+address,{}).get("price")
+ if p is None: raise RuntimeError("USD price unavailable for token "+address)
+ return Decimal(str(p))
+
+def _best_quote(quoter, token_in: str, token_out: str, amount: int):
+ best = None
+ for fee in (100,500,3000,10000):
+  try:
+   result = quoter.functions.quoteExactInputSingle(
+    (token_in,token_out,int(amount),fee,0)).call()
+   candidate=(int(result[0]),fee,int(result[3]))
+   if candidate[0] > 0 and (best is None or candidate[0] > best[0]): best=candidate
+  except Exception:
+   continue
+ if best is None: raise RuntimeError("No executable one-hop Uniswap V3 quote")
+ return best
+
+def _accrued_market(w3,morpho,market_id,params):
+ state=morpho.functions.market(market_id).call()
+ elapsed=max(0,int(w3.eth.get_block("latest").timestamp)-int(state[4]))
+ rate=0
+ if elapsed and params[3].lower()!="0x0000000000000000000000000000000000000000":
+  irm=w3.eth.contract(address=Web3.to_checksum_address(params[3]),abi=IRM_ABI)
+  rate=int(irm.functions.borrowRateView(params,state).call())
+ x=rate*elapsed
+ compounded=x+(x*x)//(2*10**18)+(x*x*x)//(6*10**36)
+ # Morpho's wTaylorCompounded third term is x^3/6 (not x^2*x/(3)).
+ accrued=int(state[2]) + int(state[2])*compounded//10**18
+ return state,accrued
+
+def _token_decimals(w3,address):
+ return int(w3.eth.contract(address=address,abi=ERC20_ABI).functions.decimals().call())
+
+def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,position):
+ market_bytes=bytes.fromhex(market_id[2:])
+ params=tuple(morpho.functions.idToMarketParams(market_bytes).call())
+ state,borrow_assets=_accrued_market(w3,morpho,market_bytes,params)
+ borrow_shares=int(position[1]); collateral=int(position[2])
+ if borrow_shares<=0 or collateral<=0 or int(state[3])<=0: return {"status":"skip","reason":"empty position"}
+ # Start with a bounded 20% share liquidation; do not round to zero.
+ bps=max(100,min(5000,int(os.getenv("MORPHO_REPAY_BPS","2000"))))
+ repay_shares=max(1,borrow_shares*bps//10000)
+ repay_shares=min(repay_shares,borrow_shares)
+ repay_assets=(repay_shares*borrow_assets+int(state[3])-1)//int(state[3])
+ if repay_assets<=0: return {"status":"skip","reason":"zero repay"}
+ oracle=w3.eth.contract(address=Web3.to_checksum_address(params[2]),abi=ORACLE_ABI)
+ oracle_price=int(oracle.functions.price().call())
+ lltv=int(params[4])
+ # Morpho Blue liquidation incentive: min(1.15, 1/(0.3*LLTV+0.7)).
+ lif=min(115*10**16,10**36//(3*lltv//10+7*10**17))
+ seized=repay_assets*lif*10**36//(10**18*oracle_price)
+ if seized<=0 or seized>collateral: return {"status":"skip","reason":"computed seizure outside borrower collateral"}
+ debt=Web3.to_checksum_address(params[0]); coll=Web3.to_checksum_address(params[1])
+ debt_decimals=_token_decimals(w3,debt)
+ coll_decimals=_token_decimals(w3,coll)
+ min_profit_usd=Decimal(os.getenv("MORPHO_MIN_NET_PROFIT_USD","5"))
+ debt_usd=_price_usd(debt)
+ native_usd=_price_usd(WMATIC)
+ min_profit_token=int((min_profit_usd/debt_usd)*(Decimal(10)**debt_decimals))
+ collateral_quote,swap_fee,_=_best_quote(quoter,coll,debt,seized)
+ slippage_bps=max(10,min(500,int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","100"))))
+ amount_out_min=collateral_quote*(10000-slippage_bps)//10000
+ # Flash principal must cover Morpho's rounded-up repayment amount.
+ flash_amount=repay_assets
+ deadline=int(w3.eth.get_block("latest").timestamp)+90
+ # Gas conversion: native POL is 1:1 with WMATIC units; quote to debt token.
+ provisional={
+  "market":params,"borrower":Web3.to_checksum_address(borrower),"repaidShares":repay_shares,
+  "flashLoanAmount":flash_amount,"amountOutMinimum":amount_out_min,"minProfit":max(1,min_profit_token),
+  "uniswapFee":swap_fee,"deadline":deadline}
+ gas_price=int(w3.eth.gas_price)
+ max_gas_price=int(os.getenv("MORPHO_MAX_GAS_PRICE_WEI","0"))
+ if max_gas_price<=0 or gas_price>max_gas_price: return {"status":"skip","reason":"Polygon gas price exceeds configured cap"}
+ tx={"from":account.address,"nonce":w3.eth.get_transaction_count(account.address,"pending"),
+     "chainId":CHAIN_ID,"gasPrice":gas_price}
+ call=executor.functions.executeLiquidation(provisional)
+ try:
+  estimated=int(call.estimate_gas(tx))
+ except Exception as exc:
+  return {"status":"skip","reason":"gas estimation failed: "+type(exc).__name__}
+ gas_limit=estimated+estimated//5
+ max_gas_units=int(os.getenv("MORPHO_MAX_GAS_UNITS","900000"))
+ if gas_limit>max_gas_units: return {"status":"skip","reason":"gas estimate exceeds configured cap"}
+ gas_cost_native=gas_limit*gas_price
+ if debt.lower()==WMATIC.lower():
+  gas_cost_debt=gas_cost_native
+ else:
+  gas_cost_debt,_,_=_best_quote(quoter,WMATIC,debt,gas_cost_native)
+ gas_cost_usd=(Decimal(gas_cost_native)/Decimal(10**18))*native_usd
+ if gas_cost_usd > Decimal(os.getenv("MORPHO_MAX_GAS_USD","2")):
+  return {"status":"skip","reason":"estimated gas cost exceeds USD cap","gas_cost_usd":str(gas_cost_usd)}
+ gas_reserve_debt=gas_cost_debt*125//100
+ required_profit=gas_reserve_debt+min_profit_token
+ provisional["minProfit"]=required_profit
+ call=executor.functions.executeLiquidation(provisional)
+ tx.update({"gas":gas_limit})
+ try:
+  # Exact eth_call simulation with final calldata, sender, nonce and gas budget.
+  call.call(tx)
+ except Exception as exc:
+  return {"status":"skip","reason":"final eth_call simulation reverted: "+type(exc).__name__}
+ # Do not submit unless the dedicated Morpho flag is explicitly enabled.
+ if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"):
+  return {"status":"simulated","estimated_net_profit_floor_usd":str(min_profit_usd),
+          "gas_limit":gas_limit,"gas_price_wei":gas_price,"repay_shares":repay_shares,
+          "repay_assets":repay_assets,"quoted_output":collateral_quote,"fee":swap_fee}
+ raw=bytes.fromhex(os.getenv("POLYGON_EXECUTION_PRIVATE_KEY").removeprefix("0x"))
+ with _NONCE_LOCK:
+  tx["nonce"]=w3.eth.get_transaction_count(account.address,"pending")
+  signed=w3.eth.account.sign_transaction(call.build_transaction(tx),private_key=raw)
+  tx_hash=w3.eth.send_raw_transaction(signed.raw_transaction)
+ tx_hex=tx_hash.hex()
+ receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
+ if int(receipt.status)!=1:
+  store.connect().execute("INSERT INTO morpho_liquidation_attempts(market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,evidence) VALUES(%s,%s,'reverted',%s,%s,%s,%s,%s::jsonb)",
+   (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(int(receipt.gasUsed)*int(receipt.effectiveGasPrice)),json.dumps({"gas_price":gas_price})))
+  return {"status":"reverted","tx_hash":tx_hex}
+ events=executor.events.LiquidationExecuted().process_receipt(receipt)
+ if not events: raise RuntimeError("Successful receipt missing LiquidationExecuted event")
+ gross=int(events[0]["args"]["netProfit"])
+ gas_wei=int(receipt.gasUsed)*int(receipt.effectiveGasPrice)
+ gas_usd=Decimal(gas_wei)/Decimal(10**18)*native_usd
+ gross_usd=Decimal(gross)/Decimal(10**debt_decimals)*debt_usd
+ net_usd=gross_usd-gas_usd
+ with store.connect() as conn:
+  conn.execute("""INSERT INTO morpho_liquidation_attempts
+   (market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,gross_profit_token,net_profit_usd,evidence)
+   VALUES(%s,%s,'confirmed',%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT(tx_hash) DO NOTHING""",
+   (market_id,borrower,"0x"+tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),str(gross),str(net_usd),
+    json.dumps({"gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"debt_token":debt,
+     "debt_token_decimals":debt_decimals,"native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd)})))
+ return {"status":"confirmed","tx_hash":"0x"+tx_hex,"block_number":int(receipt.blockNumber),
+  "gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"realized_net_profit_usd":str(net_usd),
+  "counts_toward_ten":net_usd>0}
+
+def execute_morpho_candidates(store, limit=5):
+ if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"):
+  return {"ok":True,"enabled":False,"broadcast":False,"reason":"dedicated Morpho execution flag is off"}
+ rpc=os.getenv("POLYGON_RPC_URL"); key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+ address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
+ if not rpc or not key or not address: raise RuntimeError("Missing Polygon RPC, signer, or deployed Morpho executor")
+ w3=Web3(Web3.HTTPProvider(rpc,request_kwargs={"timeout":15}))
+ if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID: raise RuntimeError("Polygon RPC/chain check failed")
+ account=w3.eth.account.from_key(key)
+ executor_address=Web3.to_checksum_address(address)
+ if not w3.eth.get_code(executor_address): raise RuntimeError("Morpho executor has no runtime bytecode")
+ executor=w3.eth.contract(address=executor_address,abi=EXECUTOR_ABI)
+ morpho=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
+ quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
+ with store.connect() as conn:
+  with conn.cursor() as cur:
+   cur.execute("""SELECT market_id,borrower_address FROM morpho_liquidation_candidates
+    WHERE status='unhealthy_candidate' ORDER BY observed_at DESC LIMIT %s""",(int(limit),))
+   rows=cur.fetchall()
+ results=[]
+ for market_id,borrower in rows:
+  try:
+   mid=bytes.fromhex(str(market_id)[2:])
+   position=morpho.functions.position(mid,Web3.to_checksum_address(borrower)).call()
+   if int(position[1])<=0: continue
+   results.append(_execute_one(store,w3,account,executor,quoter,morpho,str(market_id),
+                               borrower,position))
+  except Exception as exc:
+   results.append({"status":"error","market_id":str(market_id),"borrower":str(borrower),
+                   "error":type(exc).__name__,"message":str(exc)[:300]})
+ return {"ok":True,"enabled":True,"broadcast":any(x.get("status") in ("confirmed","reverted") for x in results),
+         "processed":len(results),"results":results}
