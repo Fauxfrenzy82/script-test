@@ -230,10 +230,22 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
    conn.execute("INSERT INTO morpho_liquidation_attempts(market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,evidence) VALUES(%s,%s,'reverted',%s,%s,%s,%s,%s::jsonb)",
     (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(int(receipt.gasUsed)*int(receipt.effectiveGasPrice)),json.dumps({"gas_price":gas_price})))
   return {"status":"reverted","tx_hash":tx_hex}
+ confirmations=max(1,min(12,int(os.getenv("MORPHO_RECEIPT_CONFIRMATIONS","3"))))
+ confirm_deadline=time.time()+180
+ while w3.eth.block_number < int(receipt.blockNumber)+confirmations-1:
+  if time.time()>confirm_deadline: raise TimeoutError("Transaction receipt did not reach confirmation threshold")
+  time.sleep(2)
+ canonical=w3.eth.get_transaction_receipt(tx_hash)
+ if canonical is None or canonical.blockHash!=receipt.blockHash:
+  raise RuntimeError("Liquidation receipt was reorganized before confirmation")
+ receipt=canonical
  events=executor.events.LiquidationExecuted().process_receipt(receipt)
  if not events: raise RuntimeError("Successful receipt missing LiquidationExecuted event")
  gross=int(events[0]["args"]["netProfit"])
  gas_wei=int(receipt.gasUsed)*int(receipt.effectiveGasPrice)
+ # Refresh spot prices after confirmation; if unavailable, never count an unpriced result as profitable.
+ debt_usd=_price_usd(debt)
+ native_usd=_price_usd(WMATIC)
  gas_usd=Decimal(gas_wei)/Decimal(10**18)*native_usd
  gross_usd=Decimal(gross)/Decimal(10**debt_decimals)*debt_usd
  net_usd=gross_usd-gas_usd
