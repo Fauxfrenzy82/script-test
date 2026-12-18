@@ -21,7 +21,7 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
 
     def test_aave_liquidation_discovery_has_independent_two_minute_schedule(self):
         self.assertIn("aave_liquidations", runner.SCHEDULE)
-        self.assertEqual(runner.SCHEDULE["aave_liquidations"], 120)
+        self.assertEqual(runner.SCHEDULE["aave_liquidations"], 300)
         self.assertIn("aave_liquidations", runner.LAYER_LOCKS)
 
     def test_scheduler_wires_aave_discovery(self):

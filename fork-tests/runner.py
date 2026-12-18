@@ -373,7 +373,7 @@ SCHEDULE = {
     "morpho_deployment": _interval("MORPHO_DEPLOY_RETRY_INTERVAL_SECONDS", 600),
     # Independent Polygon cross-DEX / triangular-cycle discovery. Read-only; no signer.
     "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 120),
-    "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 120),
+    "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 300),
     # Public pool discovery refreshes evidence consumed by the faster cycle scanner.
     "market_discovery": _interval("MARKET_DISCOVERY_INTERVAL_SECONDS", 300),
 }
@@ -633,7 +633,7 @@ def scheduler():
     }
     # Refresh the pool universe first, then stagger the RPC-heavy quote/index lanes.
     offsets = {"market_discovery": 0, "morpho_liquidations": 30,
-               "opportunities": 60, "aave_liquidations": 90}
+               "opportunities": 60, "aave_liquidations": 180}
     now = time.monotonic()
     due = {name: now + offsets.get(name, SCHEDULE[name]) for name in operations}
 

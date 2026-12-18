@@ -213,3 +213,10 @@ The executor fails closed on wrong chain ID, absent contract/token bytecode, mal
 - Morpho liquidation, Aave liquidation and Morpho flash-loan arbitrage require `POLYGON_PRIVATE_TX_RPC_URL` for live broadcast. Read/quote calls continue using `POLYGON_RPC_URL`; only signed transaction submission is sent to the private endpoint.
 - The private endpoint is configured as Polygon through `POLYGON_PRIVATE_TX_CHAIN_ID=137`; because Polygon's service is submission-only, reads and chain verification remain on `POLYGON_RPC_URL`. If the endpoint is absent or a different chain is declared, live execution fails closed. The signed submission itself must succeed; there is no public-mempool fallback. Simulations remain available.
 - Polygon Labs announced a Polygon Private Mempool submission path intended to bypass the public mempool, with a free baseline tier; the public announcement does not publish the actual RPC URL. Access/setup through Polygon is required. KRATOS does not guess an endpoint or fall back to public broadcast.
+
+
+## Aave scanner RPC load controls
+
+- Aave borrower indexing now retries its bounded Borrow-event scan across configured Polygon RPC, PublicNode, dRPC, LlamaRPC and Ankr when an endpoint rejects log queries. Subsequent account reads use the provider that completed the log scan.
+- The default Aave interval is five minutes, offset after the heavier quote scan. Each pass indexes up to 25,000 blocks in 5,000-block chunks and checks at most 10 borrowers. All limits are configurable through `AAVE_SCAN_INTERVAL_SECONDS`, `AAVE_LOG_SCAN_MAX_BLOCKS`, `AAVE_LOG_SCAN_CHUNK` and `AAVE_MAX_ACCOUNTS_PER_SCAN`.
+- This reduces the 429/rate-limit pressure seen when Aave log indexing overlapped with the 180-cycle quote scan. Initial historical indexing is incremental; the returned cursor shows progress and the borrower queue is revisited for fresh health factors.
