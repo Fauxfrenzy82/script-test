@@ -53,7 +53,8 @@ def readiness(kind):
     result={"ok":False,"contract":config["contract"],"chain_id":w3.eth.chain_id,
         "network":"polygon","rpc_connected":True,"deployer_key_configured":bool(key),
         "deployment_enabled":_enabled(),
-        "execution_enabled":os.getenv("KRATOS_EXECUTION_ENABLED","false").lower() in ("1","true","yes")}
+        "execution_enabled":os.getenv("KRATOS_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
+        "morpho_execution_enabled":os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED","false").lower() in ("1","true","yes")}
     try:
         account=_deployer_account(w3)
         result["deployer_address"]=account.address
