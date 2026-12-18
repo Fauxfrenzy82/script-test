@@ -385,6 +385,15 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
    router=executor.functions.swapRouter().call()
    paused=executor.functions.paused().call()
    if registry and registry[0].lower()!=owner.lower(): missing.append("deployment registry owner mismatch")
+   if registry and registry[3]:
+    try:
+     deploy_receipt=w3.eth.get_transaction_receipt(registry[3])
+     if int(deploy_receipt.status)!=1 or (deploy_receipt.contractAddress and deploy_receipt.contractAddress.lower()!=address.lower()):
+      missing.append("deployment transaction receipt verification failed")
+    except Exception:
+     missing.append("deployment transaction receipt unavailable")
+   else:
+    missing.append("deployment transaction hash missing from registry")
    result.update({"executor":Web3.to_checksum_address(address),"signer":account.address,
     "owner":owner,"owner_matches_signer":owner.lower()==account.address.lower(),
     "deployment_registry_verified":bool(registry and registry[2]=="verified" and registry[1].lower().removeprefix("0x")==code_hash.lower().removeprefix("0x")),
