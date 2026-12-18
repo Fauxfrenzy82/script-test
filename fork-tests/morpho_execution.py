@@ -6,7 +6,7 @@ All live submission is fail-closed behind KRATOS_MORPHO_EXECUTION_ENABLED.
 """
 from __future__ import annotations
 import json, os, threading, time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from typing import Any
 import requests
 from web3 import Web3
@@ -165,9 +165,10 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  debt_decimals=_token_decimals(w3,debt)
  coll_decimals=_token_decimals(w3,coll)
  min_profit_usd=Decimal(os.getenv("MORPHO_MIN_NET_PROFIT_USD","5"))
+ if min_profit_usd<=0: return {"status":"skip","reason":"minimum net profit must be positive"}
  debt_usd=_price_usd(debt)
  native_usd=_price_usd(WMATIC)
- min_profit_token=int((min_profit_usd/debt_usd)*(Decimal(10)**debt_decimals))
+ min_profit_token=int(((min_profit_usd/debt_usd)*(Decimal(10)**debt_decimals)).to_integral_value(rounding=ROUND_CEILING))
  collateral_quote,swap_fee,_=_best_quote(quoter,coll,debt,seized)
  slippage_bps=max(10,min(500,int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","100"))))
  amount_out_min=collateral_quote*(10000-slippage_bps)//10000
