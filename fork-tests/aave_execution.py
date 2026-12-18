@@ -143,7 +143,7 @@ def execute_aave_candidates(store,limit=2):
             # First pass obtains an execution-specific gas estimate; minProfit is then raised
             # to cover the $5 required net return plus the actual gas estimate.
             provisional=int((min_net_usd*Decimal(10**debt_decimals)*Decimal(10**8)/Decimal(debt_price)).to_integral_value(rounding=ROUND_CEILING))
-            deadline=int(time.time())+90
+            deadline=int(w3.eth.get_block(block)["timestamp"])+90
             plan=(collateral,debt,borrower,debt_amount,fee,quoted*9900//10000,provisional,deadline)
             fn=executor.functions.executeLiquidation(plan)
             gas_estimate=int(fn.estimate_gas({"from":account.address}))
