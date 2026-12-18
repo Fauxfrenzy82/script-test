@@ -15,6 +15,7 @@ CHAIN_ID = 137
 MORPHO = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
 QUOTER_V2 = Web3.to_checksum_address("0x61fFE014bA17989E743c5F6cB21bF9697530B21e")
 WMATIC = Web3.to_checksum_address("0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270")
+SWAP_ROUTER = Web3.to_checksum_address("0xE592427A0AEce92De3Edee1F18E0157C05861564")
 ERC20_ABI = [
  {"type":"function","name":"decimals","stateMutability":"view","inputs":[],"outputs":[{"type":"uint8"}]},
  {"type":"function","name":"balanceOf","stateMutability":"view","inputs":[{"name":"account","type":"address"}],"outputs":[{"type":"uint256"}]},
@@ -128,7 +129,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  lltv=int(params[4])
  # Morpho Blue liquidation incentive: min(1.15, 1/(0.3*LLTV+0.7)).
  lif=min(115*10**16,10**36//(3*lltv//10+7*10**17))
- seized=repay_assets*lif*10**36//(10**18*oracle_price)
+ seized=(repay_assets*lif//10**18)*10**36//oracle_price
  if seized<=0 or seized>collateral: return {"status":"skip","reason":"computed seizure outside borrower collateral"}
  debt=Web3.to_checksum_address(params[0]); coll=Web3.to_checksum_address(params[1])
  debt_decimals=_token_decimals(w3,debt)
@@ -258,6 +259,51 @@ def execute_morpho_candidates(store, limit=5):
                    "error":type(exc).__name__,"message":str(exc)[:300]})
  return {"ok":True,"enabled":True,"broadcast":any(x.get("status") in ("confirmed","reverted") for x in results),
          "processed":len(results),"results":results}
+
+
+def morpho_execution_readiness(store) -> dict[str, Any]:
+ missing=[]
+ rpc=os.getenv("POLYGON_RPC_URL")
+ key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+ address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
+ if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"): missing.append("dedicated Morpho execution flag is disabled")
+ if not rpc: missing.append("Polygon RPC URL")
+ if not key: missing.append("Polygon signer key")
+ if not address: missing.append("deployed Morpho executor address")
+ if not os.getenv("MORPHO_MAX_GAS_PRICE_WEI"): missing.append("explicit maximum gas price")
+ if not os.getenv("MORPHO_MAX_GAS_UNITS"): missing.append("explicit maximum gas units")
+ if not os.getenv("MORPHO_MAX_GAS_USD"): missing.append("explicit maximum gas USD")
+ if not os.getenv("MORPHO_MIN_NET_PROFIT_USD"): missing.append("explicit minimum net profit USD")
+ result={"ok":False,"chain_id":CHAIN_ID,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
+         "broadcast_enabled":False,"missing":missing}
+ if rpc and key and address:
+  try:
+   w3=Web3(Web3.HTTPProvider(rpc,request_kwargs={"timeout":10}))
+   if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID: raise RuntimeError("Polygon RPC/chain mismatch")
+   account=w3.eth.account.from_key(key)
+   code=w3.eth.get_code(Web3.to_checksum_address(address))
+   if not code: raise RuntimeError("Executor has no runtime bytecode")
+   executor=w3.eth.contract(address=Web3.to_checksum_address(address),abi=EXECUTOR_ABI)
+   owner=executor.functions.owner().call()
+   morpho=executor.functions.morpho().call()
+   router=executor.functions.swapRouter().call()
+   paused=executor.functions.paused().call()
+   result.update({"executor":Web3.to_checksum_address(address),"signer":account.address,
+    "owner":owner,"owner_matches_signer":owner.lower()==account.address.lower(),
+    "morpho_matches":morpho.lower()==MORPHO.lower(),"router_matches":router.lower()==SWAP_ROUTER.lower(),
+    "paused":bool(paused),"bytecode_bytes":len(code),"polygon_balance_wei":str(w3.eth.get_balance(account.address))})
+   for label,ok in (("executor owner mismatch",owner.lower()==account.address.lower()),
+                    ("executor Morpho address mismatch",morpho.lower()==MORPHO.lower()),
+                    ("executor Uniswap router mismatch",router.lower()==SWAP_ROUTER.lower()),
+                    ("executor paused",not paused),
+                    ("signer has no POL",w3.eth.get_balance(account.address)>0)):
+    if not ok: missing.append(label)
+  except Exception as exc:
+   missing.append("on-chain readiness check failed: "+type(exc).__name__)
+ result["missing"]=missing
+ result["ok"]=not missing
+ result["broadcast_enabled"]=bool(result["ok"] and _truth("KRATOS_MORPHO_EXECUTION_ENABLED"))
+ return result
 
 
 def morpho_profit_milestone(store) -> dict[str, Any]:
