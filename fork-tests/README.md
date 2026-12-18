@@ -231,3 +231,5 @@ The executor fails closed on wrong chain ID, absent contract/token bytecode, mal
 
 
 Aave's historical borrower index uses bounded `eth_getLogs` requests and includes keyless archive-capable Polygon fallbacks (`rpc-polygon.blockmachine.io` and `rpcfree.com/polygon-rpc`) before the shared PublicNode/dRPC endpoints. The chunk defaults to 1,000 blocks to stay inside stricter public-provider limits; the selected provider and exact cursor are recorded. If every provider rejects historical logs, the cursor does not advance and no borrower is silently skipped.
+
+- The same explicit allowlist sync also enables only Morpho markets that produced a fresh (`<=5 minutes`) `unhealthy_candidate` observation after on-chain verification and whose loan and collateral tokens are both in the curated reserve asset set. It does not approve all discovered markets or markets with unknown collateral tokens; the execution planner still performs fresh health, quote, gas and exact-call simulation checks.
