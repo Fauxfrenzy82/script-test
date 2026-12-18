@@ -76,6 +76,7 @@ def _truth(name: str) -> bool:
  return os.getenv(name,"false").strip().lower() in ("1","true","yes","on")
 
 def _price_usd(address: str) -> Decimal:
+ address = address.lower()
  url = "https://coins.llama.fi/prices/current/polygon:" + address
  r = requests.get(url, timeout=(4,10), headers={"User-Agent":"KRATOS/1.0"})
  r.raise_for_status()
@@ -147,7 +148,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  # Gas conversion: native POL is 1:1 with WMATIC units; quote to debt token.
  provisional={
   "market":params,"borrower":Web3.to_checksum_address(borrower),"repaidShares":repay_shares,
-  "flashLoanAmount":flash_amount,"amountOutMinimum":amount_out_min,"minProfit":max(1,min_profit_token),
+  "flashLoanAmount":flash_amount,"amountOutMinimum":amount_out_min,"minProfit":1,
   "uniswapFee":swap_fee,"deadline":deadline}
  gas_price=int(w3.eth.gas_price)
  max_gas_price=int(os.getenv("MORPHO_MAX_GAS_PRICE_WEI","0"))
@@ -217,9 +218,11 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  net_usd=gross_usd-gas_usd
  with store.connect() as conn:
   conn.execute("""INSERT INTO morpho_liquidation_attempts
-   (market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,gross_profit_token,net_profit_usd,evidence)
-   VALUES(%s,%s,'confirmed',%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT(tx_hash) DO NOTHING""",
-   (market_id,borrower,"0x"+tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),str(gross),str(net_usd),
+   (market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,gross_profit_token,net_profit_usd,
+    contract_address,repay_shares,repay_assets,flash_loan_amount,evidence)
+   VALUES(%s,%s,'confirmed',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT(tx_hash) DO NOTHING""",
+   (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),str(gross),str(net_usd),
+    executor.address,str(repay_shares),str(repay_assets),str(flash_amount),
     json.dumps({"gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"debt_token":debt,
      "debt_token_decimals":debt_decimals,"native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd)})))
  return {"status":"confirmed","tx_hash":tx_hex,"block_number":int(receipt.blockNumber),
@@ -229,6 +232,9 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
 def execute_morpho_candidates(store, limit=5):
  if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"):
   return {"ok":True,"enabled":False,"broadcast":False,"reason":"dedicated Morpho execution flag is off"}
+ readiness=morpho_execution_readiness(store)
+ if not readiness.get("ok"):
+  return {"ok":False,"enabled":True,"broadcast":False,"reason":"execution readiness failed","missing":readiness.get("missing",[])}
  rpc=os.getenv("POLYGON_RPC_URL"); key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not rpc or not key or not address: raise RuntimeError("Missing Polygon RPC, signer, or deployed Morpho executor")
