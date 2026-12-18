@@ -100,9 +100,11 @@ def configure_polygon_strategy_allowlists(store:ResearchStore,confirmation:str):
         if owner.lower()!=account.address.lower():
             blocked.append({"strategy":strategy,"reason":"deployed owner differs from signer"});continue
         contract=w3.eth.contract(address=address,abi=abi)
-        missing=[asset for asset in assets if not contract.functions[read_fn](asset).call()]
+        read_method=getattr(contract.functions,read_fn)
+        set_method=getattr(contract.functions,set_fn)
+        missing=[asset for asset in assets if not read_method(asset).call()]
         if not missing:continue
-        result=_send_admin(w3,account,key,strategy,"allow_assets",contract.functions[set_fn](missing,True),store)
+        result=_send_admin(w3,account,key,strategy,"allow_assets",set_method(missing,True),store)
         result["assets"]=missing;results.append(result)
     arb_address,arb_owner=_deployment(store,"morpho_arbitrage")
     if not arb_address:
