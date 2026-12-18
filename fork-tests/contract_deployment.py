@@ -1,0 +1,124 @@
+"""Controlled on-demand deployment of reviewed KRATOS contracts to Polygon PoS."""
+from __future__ import annotations
+import json, os, re, subprocess, time
+from pathlib import Path
+from web3 import Web3
+
+ROOT=Path(__file__).resolve().parent
+CHAIN_ID=137
+MORPHO="morpho"
+AAVE="aave"
+TARGETS={
+    AAVE:{"script":"script/DeployKratosAaveLiquidator.s.sol:DeployKratosAaveLiquidator",
+          "test":"test/KratosAaveLiquidator.t.sol","contract":"KratosAaveLiquidator"},
+    MORPHO:{"script":"script/DeployKratosMorphoLiquidator.s.sol:DeployKratosMorphoLiquidator",
+            "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator"},
+}
+ADDRESS_RE=re.compile(r"Deployed to:\\s*(0x[a-fA-F0-9]{40})")
+
+class DeploymentError(RuntimeError): pass
+
+def _enabled():
+    return os.getenv("KRATOS_CONTRACT_DEPLOYMENTS_ENABLED","false").lower() in ("1","true","yes")
+
+def _rpc():
+    value=os.getenv("POLYGON_RPC_URL")
+    if not value: raise DeploymentError("POLYGON_RPC_URL is not configured")
+    return value
+
+def _web3():
+    w3=Web3(Web3.HTTPProvider(_rpc(),request_kwargs={"timeout":20}))
+    if not w3.is_connected(): raise DeploymentError("Polygon RPC is unreachable")
+    actual=w3.eth.chain_id
+    if actual!=CHAIN_ID: raise DeploymentError(f"RPC chain mismatch: expected 137, got {actual}")
+    return w3
+
+def readiness(kind):
+    if kind not in TARGETS: raise DeploymentError("Unsupported contract target")
+    config=TARGETS[kind]
+    w3=_web3()
+    key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+    owner=os.getenv("EXECUTOR_OWNER")
+    result={"ok":False,"contract":config["contract"],"chain_id":w3.eth.chain_id,
+        "network":"polygon","rpc_connected":True,"deployer_key_configured":bool(key),
+        "executor_owner_configured":bool(owner),"deployment_enabled":_enabled(),
+        "execution_enabled":os.getenv("KRATOS_EXECUTION_ENABLED","false").lower() in ("1","true","yes")}
+    if key:
+        try:
+            account=w3.eth.account.from_key(key)
+            result["deployer_address"]=account.address
+            result["deployer_native_balance_wei"]=str(w3.eth.get_balance(account.address))
+        except Exception:
+            result["deployer_key_valid"]=False
+        else: result["deployer_key_valid"]=True
+    else: result["deployer_key_valid"]=False
+    if owner:
+        result["executor_owner_valid"]=bool(Web3.is_address(owner) and int(owner,16)!=0)
+    else: result["executor_owner_valid"]=False
+    result["missing"]=[k for k,ok in {
+        "deployment feature flag":_enabled(),"Polygon private key":bool(key),
+        "valid EXECUTOR_OWNER":result["executor_owner_valid"],
+        "deployer wallet funded":int(result.get("deployer_native_balance_wei","0"))>0
+    }.items() if not ok]
+    result["ok"]=not result["missing"]
+    return result
+
+def _run(cmd,env,timeout):
+    proc=subprocess.run(cmd,cwd=ROOT,env=env,text=True,stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,timeout=timeout)
+    output=proc.stdout or ""
+    if proc.returncode:
+        raise DeploymentError("Command failed ("+str(proc.returncode)+"): "+output[-5000:])
+    return output
+
+def deploy(store,kind,confirmation):
+    if kind not in TARGETS: raise DeploymentError("Unsupported contract target")
+    if confirmation!="DEPLOY_POLYGON_MAINNET": raise DeploymentError("Explicit deployment confirmation phrase missing")
+    status=readiness(kind)
+    if not status["ok"]: raise DeploymentError("Deployment blocked: "+", ".join(status["missing"]))
+    config=TARGETS[kind]
+    env=os.environ.copy()
+    env["DEPLOYER_PRIVATE_KEY"]=env["POLYGON_EXECUTION_PRIVATE_KEY"]
+    env["EXECUTOR_OWNER"]=env["EXECUTOR_OWNER"]
+    env["FOUNDRY_PROFILE"]="ci"
+    started=time.time()
+    # Recompile and rerun the relevant unit suite immediately before any broadcast.
+    build=_run(["forge","build","--force"],env,900)
+    tests=_run(["forge","test","--match-path",config["test"],"-vvv"],env,900)
+    w3=_web3()
+    key=env["DEPLOYER_PRIVATE_KEY"]
+    account=w3.eth.account.from_key(key)
+    balance=w3.eth.get_balance(account.address)
+    if balance<=0: raise DeploymentError("Deployer wallet has no POL for gas")
+    command=["forge","script",config["script"],"--rpc-url",_rpc(),"--broadcast","-vvvv"]
+    output=_run(command,env,1200)
+    match=ADDRESS_RE.search(output)
+    if not match:
+        raise DeploymentError("Broadcast returned without a parseable deployment address; inspect deployment logs")
+    address=Web3.to_checksum_address(match.group(1))
+    code=w3.eth.get_code(address)
+    if not code:
+        raise DeploymentError("Deployment address has no runtime bytecode; not registering as deployed")
+    code_hash=Web3.keccak(code).hex()
+    with store.connect() as conn:
+        conn.execute("""INSERT INTO contract_deployments
+          (contract_key,contract_name,chain_key,chain_id,contract_address,deployer_address,owner_address,
+           transaction_hash,block_number,bytecode_hash,bytecode_size,status,metadata)
+          VALUES (%s,%s,'polygon',137,%s,%s,%s,%s,%s,%s,%s,'verified',%s)
+          ON CONFLICT (chain_id,contract_address) DO NOTHING""",
+          (kind,config["contract"],address,account.address,Web3.to_checksum_address(env["EXECUTOR_OWNER"]),
+           None,w3.eth.block_number,code_hash,len(code),
+           json.dumps({"unit_test":"passed","build":"passed","deployment_seconds":round(time.time()-started,2)})))
+    return {"ok":True,"status":"verified","contract":config["contract"],"chain_id":137,
+        "address":address,"deployer":account.address,"owner":Web3.to_checksum_address(env["EXECUTOR_OWNER"]),
+        "block_number":w3.eth.block_number,"runtime_bytecode_bytes":len(code),
+        "runtime_bytecode_hash":code_hash,"build":"passed","unit_tests":"passed",
+        "broadcast_output":output[-5000:]}
+
+def list_deployments(store):
+    with store.connect() as conn:
+        rows=conn.execute("""SELECT deployment_id,contract_key,contract_name,chain_key,chain_id,
+          contract_address,deployer_address,owner_address,transaction_hash,block_number,
+          bytecode_hash,bytecode_size,status,deployed_at,metadata
+          FROM contract_deployments ORDER BY deployed_at DESC LIMIT 100""").fetchall()
+        return [dict(row) for row in rows]
