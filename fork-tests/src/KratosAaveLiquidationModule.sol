@@ -38,6 +38,7 @@ interface IUniswapV3LiquidationRouter {
 
 interface IKratosExecutorOwner {
     function owner() external view returns (address);
+    function aavePool() external view returns (address);
 }
 
 /// @title KRATOS Aave V3 liquidation strategy module
@@ -141,6 +142,7 @@ contract KratosAaveLiquidationModule {
         if (aavePool_.code.length == 0) revert InvalidConfiguration();
         if (router_.code.length == 0) revert InvalidConfiguration();
         if (IKratosExecutorOwner(executor_).owner() != owner_) revert InvalidConfiguration();
+        if (IKratosExecutorOwner(executor_).aavePool() != aavePool_) revert InvalidConfiguration();
 
         executor = executor_;
         aavePool = aavePool_;
