@@ -62,7 +62,7 @@ The constructor takes the provider and router as explicit arguments. It checks P
 
 The deterministic Foundry suite uses mock ERC-20, Aave Pool, PoolAddressesProvider, and Uniswap router contracts. It checks profit after the flash-loan premium, preservation of pre-existing balances, approvals, owner restrictions, allowlists, pause state, fee tiers, deadline bounds, chain ID, callback authentication, and swap slippage.
 
-`test/AavePolygonDeploymentFork.t.sol` checks the official Polygon addresses, deploys the executor on a local fork, and attempts a one-wei Aave flash-loan callback/repayment round trip against each listed reserve until one succeeds. It is skipped when `POLYGON_RPC_URL` is absent. These are simulated fork calls only; nothing is broadcast to Polygon. CI supplies the free, shared PublicNode HTTPS RPC endpoint, which is rate-limited and used only for latest-state reads.
+`test/AavePolygonDeploymentFork.t.sol` checks the official Polygon addresses, deploys the executor on a local fork, and attempts a one-USDC Aave flash-loan callback/repayment round trip against each listed reserve until one succeeds. It is skipped when `POLYGON_RPC_URL` is absent. These are simulated fork calls only; nothing is broadcast to Polygon. CI supplies the free, shared PublicNode HTTPS RPC endpoint, which is rate-limited and used only for latest-state reads.
 
 Run from `fork-tests/`:
 
