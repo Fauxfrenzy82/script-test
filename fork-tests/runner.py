@@ -20,6 +20,7 @@ from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
 from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
+from aave_liquidation import scan_aave_liquidations
 from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist
 
 ROOT=Path(__file__).resolve().parent
@@ -309,6 +310,14 @@ def _startup_morpho_setup():
         log("[morpho-setup] blocked/failed safely: "+safe_error(exc))
 
 
+def _aave_liquidation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Aave V3 adapter is Polygon-only", "broadcast": False}
+    # Discovery only. Execution stays locked until exact-plan fork simulation,
+    # verified executor deployment, token allowlists and wallet gas policy pass.
+    return scan_aave_liquidations(STORE, run_id)
+
+
 def _morpho_deployment_layer(run_id, network=None):
     """Retry the guarded Morpho executor deployment when gas and wallet gates permit."""
     if (network or "polygon").lower() != "polygon":
@@ -359,6 +368,7 @@ SCHEDULE = {
     "morpho_deployment": _interval("MORPHO_DEPLOY_RETRY_INTERVAL_SECONDS", 600),
     # Independent Polygon cross-DEX / triangular-cycle discovery. Read-only; no signer.
     "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 120),
+    "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 120),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
@@ -374,7 +384,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "aave_liquidations")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -606,6 +616,7 @@ def scheduler():
         "morpho_liquidations": _morpho_liquidation_layer,
         "morpho_deployment": _morpho_deployment_layer,
         "opportunities": _opportunity_layer,
+        "aave_liquidations": _aave_liquidation_layer,
     }
     due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
 
@@ -666,7 +677,8 @@ class Handler(BaseHTTPRequestHandler):
                 "rpc_configured":bool(os.getenv("POLYGON_RPC_URL")),
                 "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":True,
                 "opportunity_scanner":"polygon_cycle_arbitrage","opportunity_interval_seconds":SCHEDULE["opportunities"],
-                "opportunity_execution_enabled":False}))
+                "opportunity_execution_enabled":False,"aave_liquidation_discovery_enabled":True,
+                "aave_liquidation_execution_enabled":False,"aave_scan_interval_seconds":SCHEDULE["aave_liquidations"]}))
 
         elif self.path=="/morpho/execution-readiness":
             token=os.getenv("CONTROL_TOKEN")
