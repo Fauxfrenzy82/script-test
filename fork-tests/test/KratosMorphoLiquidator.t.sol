@@ -30,7 +30,6 @@ contract MockMorphoToken {
 }
 
 contract MockMorphoBlue {
-    usingTokenPlaceholder private _unused;
     struct MarketParams { address loanToken; address collateralToken; address oracle; address irm; uint256 lltv; }
     MarketParams private _params;
     uint128 private _borrowAssets = 1_000_000;
