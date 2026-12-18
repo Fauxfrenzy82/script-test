@@ -10,6 +10,7 @@ import urllib.request
 from decimal import Decimal, InvalidOperation
 
 from web3 import Web3
+from wallet_keys import resolve_polygon_execution_key
 
 MERKL_API = "https://api.merkl.xyz/v4"
 PRICE_API = "https://coins.llama.fi/prices/current"
@@ -141,7 +142,7 @@ def run_polygon_wallet_diagnostic(*, store=None, run_id=None):
     """Read-only report; never signs, sends, or claims."""
     wallet = None
     try:
-        private_key = (os.getenv("POLYGON_EXECUTION_PRIVATE_KEY") or "").strip()
+        private_key, key_source = resolve_polygon_execution_key()
         configured = (os.getenv("REWARD_WALLET_ADDRESS") or os.getenv("MERKL_WALLET_ADDRESS") or "").strip()
         wallet = _wallet_from_key(private_key)
         if configured and not Web3.is_address(configured):
@@ -197,7 +198,7 @@ def run_polygon_wallet_diagnostic(*, store=None, run_id=None):
             "broadcast": False,
             "chain_id": POLYGON_CHAIN_ID,
             "wallet": wallet,
-            "wallet_source": "derived_from_POLYGON_EXECUTION_PRIVATE_KEY",
+            "wallet_source": "derived_from_render_secret", "key_source": key_source,
             "configured_reward_wallet_matches": (wallet.lower() == configured.lower()) if configured else None,
             "configured_reward_wallet_address_present": bool(configured),
             "rpc_source": "configured" if rpc_source == (os.getenv("POLYGON_RPC_URL") or "").strip() else "public_fallback",

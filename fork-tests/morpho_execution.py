@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from typing import Any
 import requests
 from web3 import Web3
+from wallet_keys import resolve_polygon_execution_key
 from web3.middleware import ExtraDataToPOAMiddleware
 
 CHAIN_ID = 137
@@ -233,7 +234,9 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   return {"status":"simulated","estimated_net_profit_floor_usd":str(min_profit_usd),
           "gas_limit":gas_limit,"gas_price_wei":gas_price,"repay_shares":repay_shares,
           "repay_assets":repay_assets,"quoted_output":collateral_quote,"fee":swap_fee}
- raw=bytes.fromhex(os.getenv("POLYGON_EXECUTION_PRIVATE_KEY").removeprefix("0x"))
+ signing_key,_key_source=resolve_polygon_execution_key()
+ if not signing_key: raise RuntimeError("No valid Polygon key found in supported secret variables")
+ raw=bytes.fromhex(signing_key.removeprefix("0x"))
  with _NONCE_LOCK:
   tx["nonce"]=w3.eth.get_transaction_count(account.address,"pending")
   signed=w3.eth.account.sign_transaction(call.build_transaction(tx),private_key=raw)
@@ -314,7 +317,7 @@ def execute_morpho_candidates(store, limit=5):
  readiness=morpho_execution_readiness(store)
  if not readiness.get("ok"):
   return {"ok":False,"enabled":True,"broadcast":False,"reason":"execution readiness failed","missing":readiness.get("missing",[])}
- rpc=os.getenv("POLYGON_RPC_URL"); key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+ rpc=os.getenv("POLYGON_RPC_URL"); key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not rpc or not key or not address: raise RuntimeError("Missing Polygon RPC, signer, or deployed Morpho executor")
  w3=Web3(Web3.HTTPProvider(rpc,request_kwargs={"timeout":15}))
@@ -355,7 +358,7 @@ def execute_morpho_candidates(store, limit=5):
 def morpho_execution_readiness(store) -> dict[str, Any]:
  missing=[]
  rpc=os.getenv("POLYGON_RPC_URL")
- key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+ key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"): missing.append("dedicated Morpho execution flag is disabled")
  if not rpc: missing.append("Polygon RPC URL")
@@ -462,7 +465,7 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
 
 def configure_morpho_allowlist(store, assets: list[str], allowed: bool = True) -> dict[str, Any]:
  if not assets or len(assets)>50: raise ValueError("Provide 1 to 50 explicit token addresses")
- rpc=os.getenv("POLYGON_RPC_URL"); key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+ rpc=os.getenv("POLYGON_RPC_URL"); key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not rpc or not key or not address: raise RuntimeError("Missing Polygon RPC, signer or executor")
  w3=Web3(Web3.HTTPProvider(rpc,request_kwargs={"timeout":15}))

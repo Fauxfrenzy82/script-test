@@ -3,6 +3,7 @@ from __future__ import annotations
 import json, os, re, subprocess, time, threading
 from pathlib import Path
 from web3 import Web3
+from wallet_keys import resolve_polygon_execution_key
 
 ROOT=Path(__file__).resolve().parent
 CHAIN_ID=137
@@ -43,15 +44,16 @@ def _account_from_key(w3,key):
         raise DeploymentError("POLYGON_EXECUTION_PRIVATE_KEY is invalid") from exc
 
 def _deployer_account(w3):
-    return _account_from_key(w3,os.getenv("POLYGON_EXECUTION_PRIVATE_KEY"))
+    key, _source = resolve_polygon_execution_key()
+    return _account_from_key(w3,key)
 
 def readiness(kind):
     if kind not in TARGETS: raise DeploymentError("Unsupported contract target")
     config=TARGETS[kind]
     w3=_web3()
-    key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+    key,key_source=resolve_polygon_execution_key()
     result={"ok":False,"contract":config["contract"],"chain_id":w3.eth.chain_id,
-        "network":"polygon","rpc_connected":True,"deployer_key_configured":bool(key),
+        "network":"polygon","rpc_connected":True,"deployer_key_configured":bool(key),"deployer_key_source":key_source,
         "deployment_enabled":_enabled(),
         "execution_enabled":os.getenv("KRATOS_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
         "morpho_execution_enabled":os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED","false").lower() in ("1","true","yes")}
@@ -98,7 +100,9 @@ def _deploy_locked(store,kind,confirmation):
     if not status["ok"]: raise DeploymentError("Deployment blocked: "+", ".join(status["missing"]))
     config=TARGETS[kind]
     env=os.environ.copy()
-    env["DEPLOYER_PRIVATE_KEY"]=env["POLYGON_EXECUTION_PRIVATE_KEY"]
+    signing_key,_key_source=resolve_polygon_execution_key()
+    if not signing_key: raise DeploymentError("No valid Polygon key found in supported Render secret variables")
+    env["DEPLOYER_PRIVATE_KEY"]=signing_key
     w3=_web3()
     account=_deployer_account(w3)
     # The same key that signs deployment is deliberately the contract owner.
