@@ -1,9 +1,10 @@
 """Explicitly-confirmed, batched Polygon strategy allowlist setup."""
 import json, math, os, time
+from decimal import Decimal
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
 from wallet_keys import resolve_polygon_execution_key
-from research_store import Store
+from research_store import ResearchStore
 
 CHAIN_ID=137
 DATA_PROVIDER=Web3.to_checksum_address("0x243Aa95cAC2a25651eda86e80bEe66114413c43b")
@@ -72,7 +73,7 @@ def _send_admin(w3,account,key,strategy,action,fn,store):
     return {"strategy":strategy,"action":action,"status":"confirmed","tx_hash":tx_hash.hex(),
             "block_number":int(receipt.blockNumber),"gas_used":int(receipt.gasUsed),"gas_cost_wei":str(gas_cost)}
 
-def configure_polygon_strategy_allowlists(store:Store,confirmation:str):
+def configure_polygon_strategy_allowlists(store:ResearchStore,confirmation:str):
     if confirmation!="CONFIGURE_POLYGON_STRATEGY_ALLOWLISTS":
         return {"ok":False,"broadcast":False,"error":"Explicit allowlist confirmation phrase missing"}
     key,key_source=resolve_polygon_execution_key()
