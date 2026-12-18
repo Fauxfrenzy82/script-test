@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from typing import Any
 import requests
 from web3 import Web3
+from web3.middleware import ExtraDataToPOAMiddleware
 
 CHAIN_ID = 137
 MORPHO = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
@@ -310,6 +311,7 @@ def execute_morpho_candidates(store, limit=5):
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not rpc or not key or not address: raise RuntimeError("Missing Polygon RPC, signer, or deployed Morpho executor")
  w3=Web3(Web3.HTTPProvider(rpc,request_kwargs={"timeout":15}))
+ w3.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
  if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID: raise RuntimeError("Polygon RPC/chain check failed")
  account=w3.eth.account.from_key(key)
  executor_address=Web3.to_checksum_address(address)
@@ -378,6 +380,7 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
  if rpc and key and address:
   try:
    w3=Web3(Web3.HTTPProvider(rpc,request_kwargs={"timeout":10}))
+   w3.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
    if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID: raise RuntimeError("Polygon RPC/chain mismatch")
    account=w3.eth.account.from_key(key)
    code=w3.eth.get_code(Web3.to_checksum_address(address))
