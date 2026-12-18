@@ -226,7 +226,11 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     checked=[]
     for borrower in due_borrowers:
         try:
-            all_results.extend(_candidate_pairs(w3,data,oracle,pool,borrower,reserves,block,quoter,gas_price,pol_usd))
+            borrower_results=_candidate_pairs(w3,data,oracle,pool,borrower,reserves,block,quoter,gas_price,pol_usd)
+            all_results.extend(borrower_results)
+            if not borrower_results:
+                with store.connect() as conn:
+                    conn.execute("UPDATE aave_liquidation_candidates SET status='not_currently_actionable',observed_at=now(),verified_block=%s WHERE borrower_address=%s",(block,borrower))
             checked.append(borrower)
         except Exception:
             continue
