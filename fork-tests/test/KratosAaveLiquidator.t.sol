@@ -287,8 +287,8 @@ contract KratosAaveLiquidatorTest is Test {
     }
 
     function testAaveReceiverInterfaceGetters() public {
-        assertEq(executor.ADDRESSES_PROVIDER(), address(provider));
-        assertEq(executor.POOL(), address(pool));
+        assertEq(address(executor.ADDRESSES_PROVIDER()), address(provider));
+        assertEq(address(executor.POOL()), address(pool));
     }
 
     function testOwnerCanRescueStrandedDustWhenIdle() public {
