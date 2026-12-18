@@ -19,6 +19,7 @@ from wallet_diagnostic import run_polygon_wallet_diagnostic
 from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
+from morpho_liquidation import scan_morpho_liquidations, morpho_execution_readiness
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -284,6 +285,7 @@ SCHEDULE = {
     "wallet_diagnostic": _interval("WALLET_DIAGNOSTIC_INTERVAL_SECONDS", 600),
     "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 21600),
+    "morpho_liquidations": _interval("MORPHO_SCAN_INTERVAL_SECONDS", 120),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
@@ -299,7 +301,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -382,6 +384,11 @@ def _permissionless_harvest_layer(run_id, network=None):
         return scan_polygon_beefy_harvests(STORE, run_id)
     finally:
         HARVEST_LOCK.release()
+
+def _morpho_liquidation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho liquidation worker", "broadcast": False}
+    return scan_morpho_liquidations(STORE, run_id)
 
 def _rpc_layer(run_id, network=None):
     rows = collect_rpc(STORE, run_id)
@@ -514,7 +521,7 @@ def continuous_block_stream():
 def scheduler():
     # The low-latency rewards and harvest lanes are driven by Polygon newHeads.
     # This fallback scheduler retains only slower RPC health sampling.
-    operations = {"rpc": _rpc_layer, "advanced_research": _advanced_research_layer}
+    operations = {"rpc": _rpc_layer, "advanced_research": _advanced_research_layer, "morpho_liquidations": _morpho_liquidation_layer}
     due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
 
     def execute_and_reschedule(name, operation):
@@ -574,6 +581,23 @@ class Handler(BaseHTTPRequestHandler):
                 "rpc_configured":bool(os.getenv("POLYGON_RPC_URL")),
                 "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":False}))
 
+        elif self.path=="/morpho/execution-readiness":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                self.respond(200,json.dumps(morpho_execution_readiness(STORE),default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
+        elif self.path=="/morpho/candidates":
+            try:
+                with STORE.connect() as conn:
+                    rows=conn.execute("""SELECT market_id, borrower_address, borrow_shares::text, collateral_assets::text,
+                      verified_block, observed_at, status FROM morpho_liquidation_candidates
+                      WHERE status='unhealthy_candidate' ORDER BY observed_at DESC LIMIT 100""").fetchall()
+                self.respond(200,json.dumps({"ok":True,"chain_id":137,"candidates":[dict(r) for r in rows]},default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/contracts/deployment-readiness":
             token=os.getenv("CONTROL_TOKEN")
             if not token or self.headers.get("Authorization")!="Bearer "+token:
