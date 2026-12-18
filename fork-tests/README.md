@@ -206,3 +206,10 @@ The executor fails closed on wrong chain ID, absent contract/token bytecode, mal
 - Polygon pool discovery now runs as its own scheduled lane every 300 seconds by default (`MARKET_DISCOVERY_INTERVAL_SECONDS`). It refreshes GeckoTerminal and DexPaprika public pool observations, corroborates them with DexScreener, verifies pool bytecode/factory, and persists the resulting evidence.
 - Startup ordering is staggered: market discovery begins first, Morpho scans follow, the cycle-arbitrage scanner follows after the pool refresh, and Aave borrower checks follow after that. The lanes then retain their independent intervals.
 - This closes the previous stale-input gap where the opportunity scanner was running every two minutes while its GeckoTerminal/DexPaprika pool evidence had not been refreshed for several days. A fresh feed still does not imply a profitable route; the scanner must independently verify pools, token prices, token security, executable quotes, gas and net edge.
+
+
+## Private transaction submission gate
+
+- Morpho liquidation, Aave liquidation and Morpho flash-loan arbitrage now require `POLYGON_PRIVATE_TX_RPC_URL` for live broadcast. Read/quote calls continue using `POLYGON_RPC_URL`; only signed transaction submission is sent to the private endpoint.
+- The private endpoint is chain-checked as Polygon before it can be used. If it is absent, unreachable or points to another chain, all three live execution adapters fail closed and report the missing submission path. Simulations remain available.
+- Polygon Labs announced a Polygon Private Mempool submission path intended to bypass the public mempool, with a free baseline tier; the public announcement does not publish the actual RPC URL. The service requires access/setup through Polygon. KRATOS does not guess an endpoint or fall back to public broadcast.
