@@ -171,18 +171,57 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
             })
     return results
 
+POLYGON_RPC_FALLBACKS = (
+    "https://polygon-bor-rpc.publicnode.com",
+    "https://polygon.drpc.org",
+    "https://polygon.llamarpc.com",
+    "https://rpc.ankr.com/polygon",
+)
+
+def _scan_borrower_logs(start: int, end: int, chunk: int):
+    configured=os.getenv("POLYGON_RPC_URL")
+    urls=([configured] if configured else [])+[u for u in POLYGON_RPC_FALLBACKS if u!=configured]
+    errors=[]
+    for url in urls:
+        try:
+            candidate=Web3(Web3.HTTPProvider(url,request_kwargs={"timeout":20}))
+            candidate.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
+            if not candidate.is_connected() or int(candidate.eth.chain_id)!=CHAIN_ID:
+                errors.append(url+": unavailable or wrong chain")
+                continue
+            borrowers=set()
+            for lo in range(start,end+1,chunk):
+                hi=min(end,lo+chunk-1)
+                logs=candidate.eth.get_logs({"address":POOL,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
+                borrowers.update(_borrowers_from_logs(logs))
+            return candidate,borrowers,url
+        except Exception as exc:
+            errors.append(url+": "+type(exc).__name__+": "+str(exc)[:160])
+    raise RuntimeError("Aave Polygon Borrow-event scan failed across RPC failovers: "+" | ".join(errors[-4:]))
+
 def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     if os.getenv("ACTIVE_CHAIN","polygon").lower()!="polygon":
         return {"ok":True,"skipped":True,"reason":"Aave Polygon adapter is Polygon-only"}
     with store.connect() as conn:
         conn.execute(DDL)
-    rpc_url=os.getenv("POLYGON_RPC_URL")
-    if not rpc_url:
-        raise RuntimeError("POLYGON_RPC_URL is required for Aave discovery")
-    w3=Web3(Web3.HTTPProvider(rpc_url,request_kwargs={"timeout":20}))
-    w3.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
-    if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID:
-        raise RuntimeError("Aave discovery RPC is unavailable or not Polygon")
+    block_rpc=os.getenv("POLYGON_RPC_URL")
+    if not block_rpc and not POLYGON_RPC_FALLBACKS:
+        raise RuntimeError("No Polygon RPC configured or available")
+    probe=Web3(Web3.HTTPProvider(block_rpc or POLYGON_RPC_FALLBACKS[0],request_kwargs={"timeout":20}))
+    probe.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
+    if not probe.is_connected() or int(probe.eth.chain_id)!=CHAIN_ID:
+        probe=None
+        for url in POLYGON_RPC_FALLBACKS:
+            try:
+                candidate=Web3(Web3.HTTPProvider(url,request_kwargs={"timeout":20}))
+                candidate.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
+                if candidate.is_connected() and int(candidate.eth.chain_id)==CHAIN_ID:
+                    probe=candidate; break
+            except Exception:
+                continue
+        if probe is None:
+            raise RuntimeError("No responsive Polygon read RPC for Aave discovery")
+    w3=probe
     block=int(w3.eth.block_number)
     pool=w3.eth.contract(address=POOL,abi=POOL_ABI)
     data=w3.eth.contract(address=DATA_PROVIDER,abi=DATA_ABI)
@@ -193,14 +232,10 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
             raise RuntimeError("Aave/Uniswap dependency has no bytecode: "+address)
     cursor=_get_cursor(store)
     start=cursor+1 if cursor is not None else int(os.getenv("AAVE_V3_POOL_START_BLOCK",str(POLYGON_START_BLOCK)))
-    max_blocks=max(1000,min(100000,int(os.getenv("AAVE_LOG_SCAN_MAX_BLOCKS","10000"))))
+    max_blocks=max(1000,min(100000,int(os.getenv("AAVE_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
-    chunk=max(500,min(5000,int(os.getenv("AAVE_LOG_SCAN_CHUNK","2000"))))
-    borrowers=set()
-    for lo in range(start,end+1,chunk):
-        hi=min(end,lo+chunk-1)
-        logs=w3.eth.get_logs({"address":POOL,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
-        borrowers.update(_borrowers_from_logs(logs))
+    chunk=max(500,min(5000,int(os.getenv("AAVE_LOG_SCAN_CHUNK","5000"))))
+    w3,borrowers,rpc_source=_scan_borrower_logs(start,end,chunk)
     with store.connect() as conn:
         for borrower in borrowers:
             conn.execute("INSERT INTO aave_borrowers(borrower_address,first_seen_block,last_seen_block) VALUES(%s,%s,%s) ON CONFLICT(borrower_address) DO UPDATE SET last_seen_block=GREATEST(aave_borrowers.last_seen_block,EXCLUDED.last_seen_block)",(borrower,start,end))
@@ -216,7 +251,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
     if pol_usd<=0:
         raise RuntimeError("Current POL/USD price unavailable; cannot value Aave gas")
-    max_accounts=max(1,min(100,int(os.getenv("AAVE_MAX_ACCOUNTS_PER_SCAN","25"))))
+    max_accounts=max(1,min(50,int(os.getenv("AAVE_MAX_ACCOUNTS_PER_SCAN","10"))))
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT borrower_address FROM aave_borrowers ORDER BY last_checked_at NULLS FIRST,last_seen_block DESC LIMIT %s",(max_accounts,))
         due_borrowers=[Web3.to_checksum_address(row[0]) for row in cur.fetchall()]
@@ -263,5 +298,6 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
       "blocks_scanned":max(0,end-start+1),"next_block":end+1,"indexed_borrowers":len(borrowers)},
       "accounts_checked":len(checked),"indexed_borrower_total":len(due_borrowers),"candidate_pairs":len(all_results),
       "positive_estimates":sum(1 for x in all_results if x["status"]=="indicative_positive" and Decimal(x["net_profit_usd"])>=min_profit),
-      "execution_enabled":False,"broadcast":False,"coverage":"incremental Borrow-event index; initial historical backfill may require repeated scans",
+      "execution_enabled":False,"broadcast":False,"rpc_source":rpc_source,
+      "coverage":"incremental Borrow-event index; initial historical backfill may require repeated scans",
       "min_net_profit_usd":str(min_profit)}
