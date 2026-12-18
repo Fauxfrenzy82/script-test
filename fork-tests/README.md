@@ -191,3 +191,11 @@ The executor fails closed on wrong chain ID, absent contract/token bytecode, mal
 - It deliberately does not support arbitrary calls, bridges, sandwiching, oracle manipulation, or QuickSwap Algebra V3 routes yet. Those require a separately tested adapter; the read-only scanner may discover routes that this executor cannot execute.
 - Deployment target is `morpho_arbitrage` in the controlled contract deployment controller. It is not automatically deployed or enabled by this change. Router/token allowlists are configured only after the user authorizes the associated wallet gas spend.
 - A scanner-positive estimate is not an executable plan. KRATOS must still construct the exact route, encode the call, perform `eth_call` from the executor owner, estimate actual transaction gas, enforce the $5 net-profit floor and $1.50 gas ceiling, and re-quote immediately before any broadcast.
+
+
+## Execution adapters and wallet activation gates
+
+- The Aave discovery lane now feeds `aave_execution.py`. It rechecks account health, re-quotes collateral-to-debt output, estimates the exact Aave executor call, runs an owner-originated `eth_call`, and applies the configured gas-price, gas-cost and net-profit limits. Optional live signing is behind `KRATOS_AAVE_EXECUTION_ENABLED=false` by default.
+- The Polygon cycle scanner now feeds `arbitrage_execution.py`. It reconstructs fresh hop quotes from the stored route, checks Morpho flash-loan token liquidity, token/router allowlists, the executor owner, gas limits and the $5 net-profit floor, then simulates the exact contract call. Optional live signing is behind `KRATOS_ARBITRAGE_EXECUTION_ENABLED=false` by default.
+- The Morpho arbitrage contract currently supports QuickSwap V2, SushiSwap V2 and Uniswap V3. QuickSwap Algebra V3 observations remain research-only until a dedicated, tested router adapter is added. Unknown router families are rejected, not guessed.
+- Neither execution flag is enabled by this PR. The arbitrage contract and Aave/Morpho liquidator contracts must be deployed and their exact token/router allowlists configured before live execution. All deployment and allowlist transactions consume wallet POL and are deliberately deferred until the wallet gas budget is explicitly approved.
