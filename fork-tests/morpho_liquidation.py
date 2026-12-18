@@ -41,6 +41,9 @@ MORPHO_ABI = [
 ]
 
 ORACLE_ABI = [{"type":"function","name":"price","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint256"}]}]
+ERC20_META_ABI = [
+ {"type":"function","name":"symbol","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"string"}]},
+ {"type":"function","name":"decimals","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint8"}]}]
 IRM_ABI = [{"type":"function","name":"borrowRateView","stateMutability":"view","inputs":[
     {"name":"marketParams","type":"tuple","components":[
       {"name":"loanToken","type":"address"},{"name":"collateralToken","type":"address"},
@@ -69,6 +72,14 @@ def _market_health_context(w3, morpho, market_id: bytes, params: tuple, block: i
         raise RuntimeError("Morpho market oracle returned a zero price")
     return {"market": market, "elapsed": elapsed, "rate": rate,
             "accrued_borrow_assets": accrued, "oracle_price": price, "block": block}
+
+def _token_metadata(w3, address: str, block: int) -> dict:
+    token = w3.eth.contract(address=Web3.to_checksum_address(address), abi=ERC20_META_ABI)
+    try: symbol = token.functions.symbol().call(block_identifier=block)
+    except Exception: symbol = None
+    try: decimals = int(token.functions.decimals().call(block_identifier=block))
+    except Exception: decimals = None
+    return {"address":Web3.to_checksum_address(address),"symbol":symbol,"decimals":decimals}
 
 def _health_from_context(context: dict, params: tuple, position: tuple) -> tuple[bool, dict]:
     borrow_shares, collateral = int(position[1]), int(position[2])
@@ -232,6 +243,8 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             market_bytes = bytes.fromhex(market_id[2:])
             params = _market_params(morpho.functions.idToMarketParams(market_bytes).call(block_identifier=block))
             health_context = _market_health_context(w3, morpho, market_bytes, params, block)
+            loan_meta = _token_metadata(w3, params[0], block)
+            collateral_meta = _token_metadata(w3, params[1], block)
             addresses = [Web3.to_checksum_address(row["borrower_address"]) for row in borrowers]
             positions = _multicall_positions(w3, morpho, market_bytes, addresses, block)
             for borrower, address, pos in zip(borrowers, addresses, positions):
@@ -250,7 +263,10 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                     "onchain_borrow_shares": str(int(pos[1])), "onchain_collateral_assets": str(int(pos[2])),
                     "api_indexed_block": indexed_block, "verified_block": block,
                     "health": health_evidence,
-                    "source": "Morpho public Read API + Polygon on-chain position/market/IRM/oracle reads"}
+                    "market_params": {"loan_token":params[0],"collateral_token":params[1],
+                        "oracle":params[2],"irm":params[3],"lltv_wad":str(params[4])},
+                    "loan_token":loan_meta,"collateral_token":collateral_meta,
+                    "source": "Morpho public Read API + Polygon Multicall3/on-chain market, IRM, oracle and ERC20 reads"}
                 with store.connect() as conn:
                     conn.execute("""INSERT INTO morpho_liquidation_candidates
                       (chain_id,market_id,borrower_address,borrow_shares,collateral_assets,
