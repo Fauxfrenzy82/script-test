@@ -19,7 +19,8 @@ from wallet_diagnostic import run_polygon_wallet_diagnostic
 from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
-from morpho_liquidation import scan_morpho_liquidations, morpho_execution_readiness
+from morpho_liquidation import scan_morpho_liquidations
+from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -388,7 +389,13 @@ def _permissionless_harvest_layer(run_id, network=None):
 def _morpho_liquidation_layer(run_id, network=None):
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho liquidation worker", "broadcast": False}
-    return scan_morpho_liquidations(STORE, run_id)
+    discovery = scan_morpho_liquidations(STORE, run_id)
+    if not discovery.get("ok"):
+        return {"ok": False, "discovery": discovery, "execution": {"enabled": False, "broadcast": False},
+                "profit_milestone": morpho_profit_milestone(STORE)}
+    execution = execute_morpho_candidates(STORE, limit=int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "3")))
+    return {"ok": True, "discovery": discovery, "execution": execution,
+            "profit_milestone": morpho_profit_milestone(STORE)}
 
 def _rpc_layer(run_id, network=None):
     rows = collect_rpc(STORE, run_id)
