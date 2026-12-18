@@ -172,10 +172,11 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
     return results
 
 POLYGON_RPC_FALLBACKS = (
+    "https://rpc-polygon.blockmachine.io",
+    "https://rpcfree.com/polygon-rpc",
+    "https://public-matic-mainnet.rpcnode.dev",
     "https://polygon-bor-rpc.publicnode.com",
     "https://polygon.drpc.org",
-    "https://polygon.llamarpc.com",
-    "https://rpc.ankr.com/polygon",
 )
 
 def _scan_borrower_logs(start: int, end: int, chunk: int):
@@ -198,10 +199,11 @@ def _scan_borrower_logs(start: int, end: int, chunk: int):
                 hi=min(scan_end,lo+chunk-1)
                 logs=candidate.eth.get_logs({"address":POOL,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
                 borrowers.update(_borrowers_from_logs(logs))
+                time.sleep(0.05)
             return candidate,borrowers,url,scan_end,provider_block
         except Exception as exc:
             errors.append(url+": "+type(exc).__name__+": "+str(exc)[:160])
-    raise RuntimeError("Aave Polygon Borrow-event scan failed across RPC failovers: "+" | ".join(errors[-4:]))
+    raise RuntimeError("Aave Polygon Borrow-event scan failed across RPC failovers: "+" | ".join(errors[-8:]))
 
 def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     if os.getenv("ACTIVE_CHAIN","polygon").lower()!="polygon":
@@ -238,7 +240,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     start=cursor+1 if cursor is not None else int(os.getenv("AAVE_V3_POOL_START_BLOCK",str(POLYGON_START_BLOCK)))
     max_blocks=max(1000,min(100000,int(os.getenv("AAVE_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
-    chunk=max(500,min(5000,int(os.getenv("AAVE_LOG_SCAN_CHUNK","5000"))))
+    chunk=max(100,min(5000,int(os.getenv("AAVE_LOG_SCAN_CHUNK","1000"))))
     w3,borrowers,rpc_source,end,block=_scan_borrower_logs(start,end,chunk)
     with store.connect() as conn:
         for borrower in borrowers:
