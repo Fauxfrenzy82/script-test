@@ -2,20 +2,20 @@
 
 > This section supersedes older multi-chain, Beefy, market-discovery, DEX-arbitrage and capital-universe descriptions below. Those modules and their historical records remain in the repository/database for traceability, but they are not part of the active production pipeline.
 
-The active worker is deliberately narrow:
+The active worker is deliberately narrow, with an independent Polygon Morpho Blue liquidation-discovery lane:
 
 1. Probe Polygon RPC only (chain ID 137), with configured and public keyless RPC fallbacks.
 2. Discover live Merkl opportunities and campaign terms on Polygon only.
 3. Derive the reward-check wallet from `POLYGON_EXECUTION_PRIVATE_KEY`; if `REWARD_WALLET_ADDRESS` is supplied, require it to match the derived signer address.
 4. Query the wallet-specific Merkl Polygon rewards endpoint; validate cumulative amount, claimed amount and Merkle proofs.
 5. Price only wallet-specific, proof-confirmed claimable reward deltas. Campaign budgets, APR, protocol TVL and points never count as wallet income.
-6. Persist source observations, wallet claim checks, token valuations, raw payloads and run summaries in Neon.
+6. Persist source observations, wallet claim checks, token valuations, raw payloads and run summaries in Neon.\n7. Poll Polygon Morpho Blue markets and borrower positions, then verify accrued debt, collateral, oracle price and LLTV against current on-chain reads. Persist unhealthy candidates as research evidence only; no Morpho liquidation is broadcast by the discovery worker.
 
-**Disabled from the active schedule:** cross-chain discovery, Beefy, 0x, Base/Morpho research, global protocol/capital scans, gas-universe scans, Polygon pool discovery, cross-DEX/triangular arbitrage, LI.FI route quotes and opportunity simulations.
+**Disabled from the active schedule:** cross-chain discovery, Beefy, 0x, Base research, global protocol/capital scans, gas-universe scans, Polygon pool discovery, cross-DEX/triangular arbitrage, LI.FI route quotes and unrelated opportunity simulations. Morpho Blue Polygon borrower discovery is active as a separate read-only lane.
 
 **Profitability simulation:** every 300 seconds, KRATOS re-reads the wallet's Polygon Merkl claimables, validates the distributor and token contracts, executes an `eth_call` from the reward wallet, estimates gas with a 20% margin, prices reward tokens and POL, calculates net claim value, and persists one row per reward in `rewards.claim_profitability_assessments`. Shared claim gas is allocated proportionally by gross reward value. This is an estimate, not realized profit.
 
-**Safety:** the scheduler invokes the simulator with broadcasting explicitly disabled. `KRATOS_EXECUTION_ENABLED` remains false. No transaction is signed or broadcast. The separate executor's default is also non-broadcasting; an explicit caller opt-in is required before its live branch can run. No historical rows are deleted.
+**Safety:** Merkl claim simulation remains explicitly non-broadcasting. Morpho borrower discovery is read-only and verifies health with current on-chain market, position, IRM and oracle reads. No Morpho transaction is signed or broadcast. The dedicated `KRATOS_MORPHO_EXECUTION_ENABLED` flag defaults off; live submission is blocked until seize-exact sizing, compatible executable swap quotes, gas-aware net-profit checks, final simulation, deployment verification and receipt reconciliation are complete. No historical rows are deleted.
 
 **Default cadence:** Polygon RPC every 120 seconds; Merkl reward discovery every 120 seconds; wallet diagnostic every 600 seconds (first run at worker startup); claim profitability simulation every 300 seconds. The dashboard/health service remains independent from the reward scan clock.
 
