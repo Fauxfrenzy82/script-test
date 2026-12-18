@@ -307,14 +307,14 @@ def execute_morpho_candidates(store, limit=5):
  quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
  with store.connect() as conn:
   with conn.cursor() as cur:
-   cur.execute("""SELECT market_id,borrower_address
+   cur.execute("""SELECT c.market_id,c.borrower_address
     FROM morpho_liquidation_candidates c
     JOIN morpho_market_allowlist m ON m.market_id=c.market_id AND m.enabled=true
     WHERE c.status='unhealthy_candidate'
     AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_attempts a
       WHERE a.market_id=c.market_id AND a.borrower_address=c.borrower_address
       AND a.created_at>now()-interval '5 minutes')
-    ORDER BY observed_at DESC LIMIT %s""",(int(limit),))
+    ORDER BY c.observed_at DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
  results=[]
  for market_id,borrower in rows:
