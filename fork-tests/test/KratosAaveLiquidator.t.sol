@@ -269,6 +269,19 @@ contract KratosAaveLiquidatorTest is Test {
         assertEq(executor.POOL(), address(pool));
     }
 
+    function testOwnerCanRescueStrandedDustWhenIdle() public {
+        vm.prank(owner);
+        executor.rescueToken(address(debt), 1_000);
+        assertEq(debt.balanceOf(owner), 1_000);
+        assertEq(debt.balanceOf(address(executor)), 234);
+    }
+
+    function testNonOwnerCannotRescueTokens() public {
+        vm.prank(address(0xBAD));
+        vm.expectRevert(KratosAaveLiquidator.Unauthorized.selector);
+        executor.rescueToken(address(debt), 1);
+    }
+
     function testOwnershipCanBeTransferred() public {
         address nextOwner = address(0xCAFE);
         vm.prank(owner);
