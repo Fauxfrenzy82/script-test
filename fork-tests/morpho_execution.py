@@ -262,7 +262,11 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
      executor.address,str(repay_shares),str(repay_assets),str(flash_amount),
      json.dumps({"reason":"missing LiquidationExecuted event"})))
   return {"status":"confirmed_unverified","tx_hash":tx_hex,"counts_toward_ten":False}
- gross=int(events[0]["args"]["netProfit"])
+ event_args=events[0]["args"]
+ gross=int(event_args["netProfit"])
+ actual_repaid=int(event_args["assetsRepaid"])
+ actual_seized=int(event_args["collateralSeized"])
+ actual_swap_output=int(event_args["swapOutput"])
  try:
   debt_usd=_price_usd(debt)
   native_usd=_price_usd(WMATIC)
@@ -276,13 +280,16 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  with store.connect() as conn:
   conn.execute("""INSERT INTO morpho_liquidation_attempts
    (market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,gross_profit_token,net_profit_usd,
-    contract_address,repay_shares,repay_assets,flash_loan_amount,evidence)
-   VALUES(%s,%s,'confirmed',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT(tx_hash) DO NOTHING""",
+    contract_address,repay_shares,repay_assets,flash_loan_amount,assets_repaid,collateral_seized,swap_output,evidence)
+   VALUES(%s,%s,'confirmed',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT(tx_hash) DO NOTHING""",
    (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),str(gross),str(net_usd),
     executor.address,str(repay_shares),str(repay_assets),str(flash_amount),
+    str(actual_repaid),str(actual_seized),str(actual_swap_output),
     json.dumps({"gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"debt_token":debt,
-     "debt_token_decimals":debt_decimals,"native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd),
-     "price_basis":price_basis})))
+     "collateral_token":coll,"debt_token_decimals":debt_decimals,"collateral_token_decimals":coll_decimals,
+     "native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd),"price_basis":price_basis,
+     "uniswap_fee_tier":swap_fee,"quoted_output":str(collateral_quote),"amount_out_minimum":str(amount_out_min),
+     "gas_price_wei":str(int(receipt.effectiveGasPrice)),"slippage_bps":slippage_bps})))
  _candidate_status(store,market_id,borrower,"executed")
  return {"status":"confirmed","tx_hash":tx_hex,"block_number":int(receipt.blockNumber),
   "gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"realized_net_profit_usd":str(net_usd),
