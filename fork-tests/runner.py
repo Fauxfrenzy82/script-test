@@ -280,13 +280,21 @@ def _startup_morpho_setup():
             os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=str(address)
             STORE.set_setting("morpho_executor_address",str(address))
         if not address and os.getenv("KRATOS_MORPHO_AUTO_DEPLOY","false").lower() in ("1","true","yes"):
-            from contract_deployment import deploy
-            log("[morpho-setup] guarded one-time Polygon executor deployment requested")
-            deployed=deploy(STORE,"morpho","DEPLOY_POLYGON_MAINNET")
-            address=deployed["address"]
-            os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=address
-            STORE.set_setting("morpho_executor_address",address)
-            log("[morpho-setup] verified executor deployed: "+address)
+            from contract_deployment import deploy, readiness
+            preflight=readiness("morpho")
+            safe_preflight={k:preflight.get(k) for k in (
+                "ok","deployment_enabled","deployer_key_configured","deployer_key_valid",
+                "deployer_address","deployer_native_balance_wei","missing")}
+            log("[morpho-setup] deployment preflight: "+json.dumps(safe_preflight,default=str))
+            if not preflight.get("ok"):
+                log("[morpho-setup] deployment remains blocked; no transaction was broadcast")
+            else:
+                log("[morpho-setup] guarded one-time Polygon executor deployment requested")
+                deployed=deploy(STORE,"morpho","DEPLOY_POLYGON_MAINNET")
+                address=deployed["address"]
+                os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=address
+                STORE.set_setting("morpho_executor_address",address)
+                log("[morpho-setup] verified executor deployed: "+address)
         assets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_ASSETS","").split(",") if x.strip()]
         if address and assets:
             configured=configure_morpho_allowlist(STORE,assets,True)
