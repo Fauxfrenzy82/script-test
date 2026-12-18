@@ -141,11 +141,12 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
                 continue
             quoted=None
             quote_gas=None
+            best_fee=None
             for fee in (100,500,3000,10000):
                 try:
                     q=quoter.functions.quoteExactInputSingle((collateral_asset,debt_asset,collateral_estimate,fee,0)).call(block_identifier=block)
                     if quoted is None or int(q[0])>quoted:
-                        quoted=int(q[0]); quote_gas=int(q[3])
+                        quoted=int(q[0]); quote_gas=int(q[3]); best_fee=fee
                 except Exception:
                     continue
             if quoted is None:
@@ -160,7 +161,7 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
             results.append({
               "borrower":borrower,"debt_asset":debt_asset,"collateral_asset":collateral_asset,
               "health_factor":health_factor,"debt_balance":debt["balance"],"collateral_balance":collateral["balance"],
-              "debt_to_cover":debt_to_cover,"collateral_estimate":collateral_estimate,"quoted_output":quoted,
+              "debt_to_cover":debt_to_cover,"collateral_estimate":collateral_estimate,"quoted_output":quoted,"uniswap_fee":best_fee,
               "flash_premium_bps":premium_bps,"liquidation_bonus_bps":liquidation_bonus_bps,
               "gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"net_profit_usd":str(net_usd),
               "gas_units_estimate":gas_units,"status":"indicative_positive" if net_usd>0 else "negative_after_costs",
