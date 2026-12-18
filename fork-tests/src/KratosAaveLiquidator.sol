@@ -125,6 +125,8 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
     error InsufficientProfit(uint256 available, uint256 required);
     error TokenCallFailed(address token, bytes4 selector);
     error ProfitTransferMismatch();
+    error SwapAccountingMismatch(uint256 reported, uint256 actual);
+    error UnexpectedDebtSpend();
 
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event AssetPermissionChanged(address indexed asset, bool allowed);
@@ -323,13 +325,15 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
 
         uint256 debtAfterLiquidation = IERC20Kratos(asset).balanceOf(address(this));
         if (debtAfterLiquidation >= expectedDebtBalance) revert NoDebtRepaid();
+        if (debtAfterLiquidation < baselineDebt) revert UnexpectedDebtSpend();
 
         uint256 collateralAfter = IERC20Kratos(plan.collateralAsset).balanceOf(address(this));
         if (collateralAfter <= collateralBefore) revert NoCollateralReceived();
         uint256 collateralReceived = collateralAfter - collateralBefore;
 
+        uint256 debtBeforeSwap = IERC20Kratos(asset).balanceOf(address(this));
         _forceApprove(plan.collateralAsset, swapRouter, collateralReceived);
-        uint256 swapOutput = IUniswapV3SwapRouterKratos(swapRouter).exactInputSingle(
+        uint256 reportedSwapOutput = IUniswapV3SwapRouterKratos(swapRouter).exactInputSingle(
             IUniswapV3SwapRouterKratos.ExactInputSingleParams({
                 tokenIn: plan.collateralAsset,
                 tokenOut: plan.debtAsset,
@@ -342,6 +346,16 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
             })
         );
         _forceApprove(plan.collateralAsset, swapRouter, 0);
+
+        uint256 debtAfterSwap = IERC20Kratos(asset).balanceOf(address(this));
+        if (debtAfterSwap < debtBeforeSwap) revert SwapAccountingMismatch(reportedSwapOutput, 0);
+        uint256 swapOutput = debtAfterSwap - debtBeforeSwap;
+        if (swapOutput != reportedSwapOutput) {
+            revert SwapAccountingMismatch(reportedSwapOutput, swapOutput);
+        }
+        if (IERC20Kratos(plan.collateralAsset).balanceOf(address(this)) != collateralBefore) {
+            revert NoCollateralReceived();
+        }
 
         if (swapOutput < plan.amountOutMinimum) {
             revert InsufficientSwapOutput(swapOutput, plan.amountOutMinimum);
