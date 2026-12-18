@@ -22,12 +22,12 @@ contract AaveFlashLoanProbe is IFlashLoanSimpleReceiverKratos {
         provider = provider_;
     }
 
-    function ADDRESSES_PROVIDER() external view override returns (address) {
-        return provider;
+    function ADDRESSES_PROVIDER() external view override returns (IPoolAddressesProviderKratos) {
+        return IPoolAddressesProviderKratos(provider);
     }
 
-    function POOL() external view override returns (address) {
-        return pool;
+    function POOL() external view override returns (IAaveV3PoolKratos) {
+        return IAaveV3PoolKratos(pool);
     }
 
     function run(address asset, uint256 amount) external {
@@ -81,8 +81,8 @@ contract AavePolygonDeploymentForkTest is Test {
         KratosAaveLiquidator executor =
             new KratosAaveLiquidator(AAVE_V3_PROVIDER, UNISWAP_V3_SWAP_ROUTER, address(this));
         assertEq(executor.owner(), address(this), "executor owner was not set");
-        assertEq(executor.ADDRESSES_PROVIDER(), AAVE_V3_PROVIDER, "provider getter mismatch");
-        assertEq(executor.POOL(), EXPECTED_AAVE_V3_POOL, "pool getter mismatch");
+        assertEq(address(executor.ADDRESSES_PROVIDER()), AAVE_V3_PROVIDER, "provider getter mismatch");
+        assertEq(address(executor.POOL()), EXPECTED_AAVE_V3_POOL, "pool getter mismatch");
     }
 
     function testRealAaveFlashLoanCallbackAndRepaymentOnFork() public {
