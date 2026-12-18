@@ -92,6 +92,10 @@ CREATE TABLE IF NOT EXISTS morpho_liquidation_attempts (
  gas_cost_wei numeric(78,0), gross_profit_token numeric(78,0),
  net_profit_usd numeric, evidence jsonb NOT NULL DEFAULT '{}'::jsonb
 );
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS contract_address text;
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS repay_shares numeric(78,0);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS repay_assets numeric(78,0);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS flash_loan_amount numeric(78,0);
 """
 
 def _truth(name: str) -> bool:
