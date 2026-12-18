@@ -689,7 +689,9 @@ class Handler(BaseHTTPRequestHandler):
                 body=json.loads(self.rfile.read(length).decode("utf-8"))
                 assets=body.get("assets")
                 if not isinstance(assets,list): raise ValueError("assets must be a JSON array")
-                result=configure_morpho_allowlist(STORE,assets)
+                allowed=body.get("allowed",True)
+                if not isinstance(allowed,bool): raise ValueError("allowed must be a JSON boolean")
+                result=configure_morpho_allowlist(STORE,assets,allowed)
                 self.respond(200,json.dumps(result,default=str))
             except Exception as exc:
                 self.respond(400,json.dumps({"ok":False,"error":safe_error(exc)}))
