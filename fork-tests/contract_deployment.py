@@ -74,6 +74,7 @@ def readiness(kind):
     config=TARGETS[kind]
     w3=_web3()
     key,key_source=resolve_polygon_execution_key()
+    gas_price,gas_cap=_deployment_gas_quote(w3)
     result={"ok":False,"contract":config["contract"],"chain_id":w3.eth.chain_id,
         "network":"polygon","rpc_connected":True,"deployer_key_configured":bool(key),"deployer_key_source":key_source,
         "deployment_gas_price_wei":str(gas_price),"deployment_gas_price_cap_wei":str(gas_cap),
@@ -96,7 +97,9 @@ def readiness(kind):
         balance=0
     result["missing"]=[k for k,ok in {
         "deployment feature flag":_enabled(),"valid Polygon private key":result["deployer_key_valid"],
-        "deployer wallet funded":balance>0
+        "deployer wallet funded":balance>0,
+        "explicit deployment gas-price cap configured":gas_cap>0,
+        "Polygon gas price is within deployment cap":gas_cap>0 and gas_price<=gas_cap
     }.items() if not ok]
     result["ok"]=not result["missing"]
     return result
