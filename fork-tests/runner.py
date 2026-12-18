@@ -284,7 +284,8 @@ def _startup_morpho_setup():
             preflight=readiness("morpho")
             safe_preflight={k:preflight.get(k) for k in (
                 "ok","deployment_enabled","deployer_key_configured","deployer_key_valid","deployer_key_source",
-                "deployer_address","deployer_native_balance_wei","missing")}
+                "deployer_address","deployer_native_balance_wei","deployment_gas_price_wei",
+                "deployment_gas_price_cap_wei","missing")}
             log("[morpho-setup] deployment preflight: "+json.dumps(safe_preflight,default=str))
             if not preflight.get("ok"):
                 log("[morpho-setup] deployment remains blocked; no transaction was broadcast")
@@ -306,6 +307,31 @@ def _startup_morpho_setup():
         log("[morpho-setup] "+json.dumps(morpho_execution_readiness(STORE),default=str)[:2500])
     except Exception as exc:
         log("[morpho-setup] blocked/failed safely: "+safe_error(exc))
+
+
+def _morpho_deployment_layer(run_id, network=None):
+    """Retry the guarded Morpho executor deployment when gas and wallet gates permit."""
+    if (network or "polygon").lower() != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Polygon-only deployment"}
+    if os.getenv("KRATOS_MORPHO_AUTO_DEPLOY", "false").lower() not in ("1", "true", "yes"):
+        return {"ok": True, "skipped": True, "reason": "automatic deployment flag is off"}
+    address = os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS") or STORE.get_setting("morpho_executor_address")
+    if address:
+        return {"ok": True, "skipped": True, "reason": "verified executor address already configured", "address": address}
+    from contract_deployment import deploy, readiness
+    preflight = readiness("morpho")
+    if not preflight.get("ok"):
+        return {"ok": True, "skipped": True, "reason": "deployment preflight blocked",
+                "missing": preflight.get("missing", []),
+                "gas_price_wei": preflight.get("deployment_gas_price_wei"),
+                "gas_price_cap_wei": preflight.get("deployment_gas_price_cap_wei")}
+    deployed = deploy(STORE, "morpho", "DEPLOY_POLYGON_MAINNET")
+    address = deployed["address"]
+    os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"] = address
+    STORE.set_setting("morpho_executor_address", address)
+    return {"ok": True, "status": "verified", "address": address,
+            "transaction_hash": deployed.get("transaction_hash"),
+            "block_number": deployed.get("block_number")}
 
 
 def startup_research():
@@ -330,6 +356,7 @@ SCHEDULE = {
     "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 21600),
     "morpho_liquidations": _interval("MORPHO_SCAN_INTERVAL_SECONDS", 120),
+    "morpho_deployment": _interval("MORPHO_DEPLOY_RETRY_INTERVAL_SECONDS", 600),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
@@ -345,7 +372,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -571,7 +598,7 @@ def continuous_block_stream():
 def scheduler():
     # The low-latency rewards and harvest lanes are driven by Polygon newHeads.
     # This fallback scheduler retains only slower RPC health sampling.
-    operations = {"rpc": _rpc_layer, "advanced_research": _advanced_research_layer, "morpho_liquidations": _morpho_liquidation_layer}
+    operations = {"rpc": _rpc_layer, "advanced_research": _advanced_research_layer, "morpho_liquidations": _morpho_liquidation_layer, "morpho_deployment": _morpho_deployment_layer}
     due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
 
     def execute_and_reschedule(name, operation):
