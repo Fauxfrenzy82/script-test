@@ -199,3 +199,10 @@ The executor fails closed on wrong chain ID, absent contract/token bytecode, mal
 - The Polygon cycle scanner now feeds `arbitrage_execution.py`. It reconstructs fresh hop quotes from the stored route, checks Morpho flash-loan token liquidity, token/router allowlists, the executor owner, gas limits and the $5 net-profit floor, then simulates the exact contract call. Optional live signing is behind `KRATOS_ARBITRAGE_EXECUTION_ENABLED=false` by default.
 - The Morpho arbitrage contract currently supports QuickSwap V2, SushiSwap V2 and Uniswap V3. QuickSwap Algebra V3 observations remain research-only until a dedicated, tested router adapter is added. Unknown router families are rejected, not guessed.
 - Neither execution flag is enabled by this PR. The arbitrage contract and Aave/Morpho liquidator contracts must be deployed and their exact token/router allowlists configured before live execution. All deployment and allowlist transactions consume wallet POL and are deliberately deferred until the wallet gas budget is explicitly approved.
+
+
+## Independent market-data refresh dependency
+
+- Polygon pool discovery now runs as its own scheduled lane every 300 seconds by default (`MARKET_DISCOVERY_INTERVAL_SECONDS`). It refreshes GeckoTerminal and DexPaprika public pool observations, corroborates them with DexScreener, verifies pool bytecode/factory, and persists the resulting evidence.
+- Startup ordering is staggered: market discovery begins first, Morpho scans follow, the cycle-arbitrage scanner follows after the pool refresh, and Aave borrower checks follow after that. The lanes then retain their independent intervals.
+- This closes the previous stale-input gap where the opportunity scanner was running every two minutes while its GeckoTerminal/DexPaprika pool evidence had not been refreshed for several days. A fresh feed still does not imply a profitable route; the scanner must independently verify pools, token prices, token security, executable quotes, gas and net edge.

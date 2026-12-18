@@ -28,6 +28,17 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         import inspect
         self.assertIn('"aave_liquidations": _aave_liquidation_layer', inspect.getsource(runner.scheduler))
 
+    def test_polygon_market_discovery_refresh_has_five_minute_schedule(self):
+        self.assertIn("market_discovery", runner.SCHEDULE)
+        self.assertEqual(runner.SCHEDULE["market_discovery"], 300)
+        self.assertIn("market_discovery", runner.LAYER_LOCKS)
+
+    def test_scheduler_wires_market_discovery_before_opportunity_scanning(self):
+        import inspect
+        source = inspect.getsource(runner.scheduler)
+        self.assertIn('"market_discovery": _market_discovery_layer', source)
+        self.assertIn('"opportunities": _opportunity_layer', source)
+
     def test_startup_runs_advanced_research_after_primary_cycle(self):
         calls = []
         def cycle():

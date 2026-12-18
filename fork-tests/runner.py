@@ -374,6 +374,8 @@ SCHEDULE = {
     # Independent Polygon cross-DEX / triangular-cycle discovery. Read-only; no signer.
     "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 120),
     "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 120),
+    # Public pool discovery refreshes evidence consumed by the faster cycle scanner.
+    "market_discovery": _interval("MARKET_DISCOVERY_INTERVAL_SECONDS", 300),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
@@ -389,7 +391,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "aave_liquidations")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "opportunities", "aave_liquidations", "market_discovery")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -627,11 +629,13 @@ def scheduler():
         "morpho_deployment": _morpho_deployment_layer,
         "opportunities": _opportunity_layer,
         "aave_liquidations": _aave_liquidation_layer,
+        "market_discovery": _market_discovery_layer,
     }
-    # Stagger the RPC-heavy Polygon research lanes to avoid bursty public RPC load.
-    offsets = {"morpho_liquidations": 0, "opportunities": 40, "aave_liquidations": 80}
+    # Refresh the pool universe first, then stagger the RPC-heavy quote/index lanes.
+    offsets = {"market_discovery": 0, "morpho_liquidations": 30,
+               "opportunities": 60, "aave_liquidations": 90}
     now = time.monotonic()
-    due = {name: now + SCHEDULE[name] + offsets.get(name, 0) for name in operations}
+    due = {name: now + offsets.get(name, SCHEDULE[name]) for name in operations}
 
     def execute_and_reschedule(name, operation):
         result = _scheduled_run(name, operation)
