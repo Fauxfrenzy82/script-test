@@ -167,14 +167,23 @@ def execute_aave_candidates(store,limit=2):
               "gas_cost_usd":str(gas_cost_usd),"net_profit_estimate_usd":str(net_estimate),
               "execution_enabled":_enabled(),"broadcast":False}
             if _enabled():
+                required_native=gas_limit*gas_price
+                wallet_native=int(w3.eth.get_balance(account.address))
+                if wallet_native<required_native:
+                    outcomes.append({"borrower":borrower,"status":"blocked_wallet_gas_balance",
+                        "required_gas_wei":str(required_native),"wallet_balance_wei":str(wallet_native)})
+                    continue
                 tx=fn.build_transaction({"from":account.address,"nonce":w3.eth.get_transaction_count(account.address),
                     "chainId":CHAIN_ID,"gas":gas_limit,"gasPrice":gas_price})
                 signed=w3.eth.account.sign_transaction(tx,key)
                 tx_hash=w3.eth.send_raw_transaction(signed.raw_transaction)
                 receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=180)
                 if int(receipt.status)!=1: raise RuntimeError("Aave liquidation receipt reverted")
+                confirmation_deadline=time.monotonic()+180
+                while int(w3.eth.block_number)<int(receipt.blockNumber)+2 and time.monotonic()<confirmation_deadline:
+                    time.sleep(2)
                 if int(w3.eth.block_number)<int(receipt.blockNumber)+2:
-                    raise RuntimeError("Aave liquidation receipt has fewer than three confirmations")
+                    raise RuntimeError("Aave liquidation receipt did not reach three confirmations before timeout")
                 events=executor.events.LiquidationExecuted().process_receipt(receipt)
                 if len(events)!=1: raise RuntimeError("Missing or ambiguous Aave liquidation event")
                 realised=int(events[0]["args"]["realisedProfit"])
