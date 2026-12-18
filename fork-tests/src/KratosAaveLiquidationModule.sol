@@ -5,6 +5,7 @@ interface IERC20LiquidationModule {
     function balanceOf(address account) external view returns (uint256);
     function approve(address spender, uint256 amount) external returns (bool);
     function transfer(address recipient, uint256 amount) external returns (bool);
+    function transferFrom(address sender, address recipient, uint256 amount) external returns (bool);
 }
 
 interface IAaveLiquidationPool {
@@ -162,8 +163,8 @@ contract KratosAaveLiquidationModule {
     /// @return returnedToExecutor Newly generated debt-token balance returned to the flash-loan engine.
     function executeLiquidation(LiquidationPlan calldata plan)
         external
-        onlyExecutor
         nonReentrant
+        onlyExecutor
         whenNotPaused
         returns (uint256 returnedToExecutor)
     {
@@ -171,6 +172,9 @@ contract KratosAaveLiquidationModule {
         _validatePlan(plan);
 
         uint256 baselineDebt = IERC20LiquidationModule(plan.debtAsset).balanceOf(address(this));
+        if (!IERC20LiquidationModule(plan.debtAsset).transferFrom(
+            executor, address(this), plan.debtToCover
+        )) revert TokenCallFailed(plan.debtAsset, IERC20LiquidationModule.transferFrom.selector);
         uint256 expectedDebtBalance = baselineDebt + plan.debtToCover;
         uint256 actualDebtBalance = IERC20LiquidationModule(plan.debtAsset).balanceOf(address(this));
         if (actualDebtBalance != expectedDebtBalance) {
