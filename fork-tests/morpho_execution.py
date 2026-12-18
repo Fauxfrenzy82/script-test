@@ -236,8 +236,13 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
  if int(receipt.status)!=1:
   with store.connect() as conn:
-   conn.execute("INSERT INTO morpho_liquidation_attempts(market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,evidence) VALUES(%s,%s,'reverted',%s,%s,%s,%s,%s::jsonb)",
-    (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(int(receipt.gasUsed)*int(receipt.effectiveGasPrice)),json.dumps({"gas_price":gas_price})))
+   conn.execute("""INSERT INTO morpho_liquidation_attempts
+    (market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,contract_address,
+     repay_shares,repay_assets,flash_loan_amount,evidence)
+    VALUES(%s,%s,'reverted',%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
+    (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),
+     str(int(receipt.gasUsed)*int(receipt.effectiveGasPrice)),executor.address,
+     str(repay_shares),str(repay_assets),str(flash_amount),json.dumps({"gas_price_wei":gas_price})))
   _candidate_status(store,market_id,borrower,"execution_reverted")
   return {"status":"reverted","tx_hash":tx_hex}
  confirmations=max(1,min(12,int(os.getenv("MORPHO_RECEIPT_CONFIRMATIONS","3"))))
