@@ -162,8 +162,12 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     block = w3.eth.block_number
     seen = verified = unhealthy = errors = 0
     for market in markets:
-        market_id = str(market.get("uniqueKey") or market.get("market_id") or market.get("id") or "").lower()
-        if not market_id.startswith("0x") or len(market_id) != 66:
+        raw_market_id = str(market.get("market_id") or market.get("id") or market.get("uniqueKey") or "")
+        # API variants may expose a chain-qualified selector; persist only the bytes32 id.
+        import re
+        match = re.search(r"0x[0-9a-fA-F]{64}", raw_market_id)
+        market_id = match.group(0).lower() if match else ""
+        if not market_id:
             continue
         try:
             borrowers, indexed_block = _borrowers(market_id, borrower_limit)
