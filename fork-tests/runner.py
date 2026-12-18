@@ -357,6 +357,8 @@ SCHEDULE = {
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 21600),
     "morpho_liquidations": _interval("MORPHO_SCAN_INTERVAL_SECONDS", 120),
     "morpho_deployment": _interval("MORPHO_DEPLOY_RETRY_INTERVAL_SECONDS", 600),
+    # Independent Polygon cross-DEX / triangular-cycle discovery. Read-only; no signer.
+    "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 120),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
@@ -598,7 +600,13 @@ def continuous_block_stream():
 def scheduler():
     # The low-latency rewards and harvest lanes are driven by Polygon newHeads.
     # This fallback scheduler retains only slower RPC health sampling.
-    operations = {"rpc": _rpc_layer, "advanced_research": _advanced_research_layer, "morpho_liquidations": _morpho_liquidation_layer, "morpho_deployment": _morpho_deployment_layer}
+    operations = {
+        "rpc": _rpc_layer,
+        "advanced_research": _advanced_research_layer,
+        "morpho_liquidations": _morpho_liquidation_layer,
+        "morpho_deployment": _morpho_deployment_layer,
+        "opportunities": _opportunity_layer,
+    }
     due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
 
     def execute_and_reschedule(name, operation):
@@ -656,7 +664,9 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200,json.dumps({"ok":True,"active_chain":"polygon","chain_id":137,
                 "supported_chains":{"polygon":137},"network_lock":"polygon_only",
                 "rpc_configured":bool(os.getenv("POLYGON_RPC_URL")),
-                "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":False}))
+                "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":True,
+                "opportunity_scanner":"polygon_cycle_arbitrage","opportunity_interval_seconds":SCHEDULE["opportunities"],
+                "opportunity_execution_enabled":False}))
 
         elif self.path=="/morpho/execution-readiness":
             token=os.getenv("CONTROL_TOKEN")
