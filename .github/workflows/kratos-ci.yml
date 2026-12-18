@@ -38,6 +38,10 @@ jobs:
         run: |
           [ -d lib/forge-std ] || forge install foundry-rs/forge-std
           forge build
+      - name: Test KRATOS Solidity execution contracts
+        run: |
+          forge test --match-path 'test/KratosAaveLiquidator.t.sol' -vvv
+          forge test --match-path 'test/AavePolygonDeploymentFork.t.sol' -vvv
 
   atlas:
     runs-on: ubuntu-latest
