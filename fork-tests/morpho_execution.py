@@ -448,7 +448,7 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
  return result
 
 
-def configure_morpho_allowlist(store, assets: list[str]) -> dict[str, Any]:
+def configure_morpho_allowlist(store, assets: list[str], allowed: bool = True) -> dict[str, Any]:
  if not assets or len(assets)>50: raise ValueError("Provide 1 to 50 explicit token addresses")
  rpc=os.getenv("POLYGON_RPC_URL"); key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
@@ -463,9 +463,9 @@ def configure_morpho_allowlist(store, assets: list[str]) -> dict[str, Any]:
   token=Web3.to_checksum_address(raw)
   if not w3.eth.get_code(token): raise ValueError("Allowlist token has no Polygon bytecode: "+token)
   w3.eth.contract(address=token,abi=ERC20_ABI).functions.decimals().call()
-  if executor.functions.allowedAsset(token).call():
-   results.append({"asset":token,"status":"already_allowed"}); continue
-  fn=executor.functions.setAssetAllowed(token,True)
+  if bool(executor.functions.allowedAsset(token).call())==bool(allowed):
+   results.append({"asset":token,"status":"already_allowed" if allowed else "already_revoked"}); continue
+  fn=executor.functions.setAssetAllowed(token,bool(allowed))
   admin_gas_price=int(w3.eth.gas_price)
   admin_gas_cap=int(os.getenv("MORPHO_MAX_GAS_PRICE_WEI","0"))
   if admin_gas_cap<=0 or admin_gas_price>admin_gas_cap:
@@ -488,15 +488,16 @@ def configure_morpho_allowlist(store, assets: list[str]) -> dict[str, Any]:
   if int(receipt.status)!=1: raise RuntimeError("Allowlist transaction reverted for "+token)
   txid=tx_hash.hex()
   if not txid.startswith("0x"): txid="0x"+txid
-  results.append({"asset":token,"status":"allowed","tx_hash":txid,"block_number":int(receipt.blockNumber)})
+  results.append({"asset":token,"status":"allowed" if allowed else "revoked","tx_hash":txid,"block_number":int(receipt.blockNumber)})
   with store.connect() as conn:
    conn.execute("""CREATE TABLE IF NOT EXISTS morpho_executor_admin_events
     (event_id bigserial PRIMARY KEY,created_at timestamptz DEFAULT now(),action text NOT NULL,
      asset_address text NOT NULL,tx_hash text UNIQUE,block_number bigint,evidence jsonb NOT NULL DEFAULT '{}'::jsonb)""")
    conn.execute("""INSERT INTO morpho_executor_admin_events(action,asset_address,tx_hash,block_number,evidence)
-    VALUES('allow_asset',%s,%s,%s,%s::jsonb) ON CONFLICT(tx_hash) DO NOTHING""",
-    (token,txid,int(receipt.blockNumber),json.dumps({"executor":address,"owner":account.address})))
- return {"ok":True,"executor":address,"owner":account.address,"results":results}
+    VALUES(%s,%s,%s,%s,%s::jsonb) ON CONFLICT(tx_hash) DO NOTHING""",
+    ("allow_asset" if allowed else "revoke_asset",token,txid,int(receipt.blockNumber),
+     json.dumps({"executor":address,"owner":account.address})))
+ return {"ok":True,"executor":address,"owner":account.address,"allowed":bool(allowed),"results":results}
 
 
 def morpho_profit_milestone(store) -> dict[str, Any]:
