@@ -211,5 +211,5 @@ The executor fails closed on wrong chain ID, absent contract/token bytecode, mal
 ## Private transaction submission gate
 
 - Morpho liquidation, Aave liquidation and Morpho flash-loan arbitrage require `POLYGON_PRIVATE_TX_RPC_URL` for live broadcast. Read/quote calls continue using `POLYGON_RPC_URL`; only signed transaction submission is sent to the private endpoint.
-- The private endpoint is chain-checked as Polygon before use. If absent, unreachable or pointed at another chain, live execution fails closed and reports the missing submission path. Simulations remain available.
+- The private endpoint is configured as Polygon through `POLYGON_PRIVATE_TX_CHAIN_ID=137`; because Polygon's service is submission-only, reads and chain verification remain on `POLYGON_RPC_URL`. If the endpoint is absent or a different chain is declared, live execution fails closed. The signed submission itself must succeed; there is no public-mempool fallback. Simulations remain available.
 - Polygon Labs announced a Polygon Private Mempool submission path intended to bypass the public mempool, with a free baseline tier; the public announcement does not publish the actual RPC URL. Access/setup through Polygon is required. KRATOS does not guess an endpoint or fall back to public broadcast.
