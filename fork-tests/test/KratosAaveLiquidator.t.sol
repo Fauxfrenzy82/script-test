@@ -175,6 +175,17 @@ contract KratosAaveLiquidatorTest is Test {
         collateral.mint(address(executor), 5_678);
     }
 
+    function testOwnerCanBatchAllowlistAaveAssets() public {
+        MockERC20Kratos extra = new MockERC20Kratos();
+        address[] memory assets = new address[](2);
+        assets[0] = address(extra);
+        assets[1] = address(debt);
+        vm.prank(owner);
+        executor.setAssetsAllowed(assets, true);
+        assertTrue(executor.allowedAsset(address(extra)));
+        assertTrue(executor.allowedAsset(address(debt)));
+    }
+
     function testLiquidationPaysOnlyRealisedProfitAndPreservesDust() public {
         uint256 profit = _execute(_plan(5_000));
 

@@ -1,0 +1,24 @@
+import unittest
+from web3 import Web3
+from strategy_admin import _select_curated_reserve_assets
+
+class StrategyAdminTests(unittest.TestCase):
+    def test_curated_reserve_filter_excludes_unapproved_symbols(self):
+        reserves=[
+            ("USDC","0x"+"11"*20),
+            ("WETH","0x"+"22"*20),
+            ("SHITCOIN","0x"+"33"*20),
+            ("USDC.e","0x"+"44"*20),
+        ]
+        selected=_select_curated_reserve_assets(reserves)
+        self.assertEqual(set(selected),{
+            Web3.to_checksum_address("0x"+"11"*20),
+            Web3.to_checksum_address("0x"+"22"*20),
+            Web3.to_checksum_address("0x"+"44"*20),
+        })
+
+    def test_empty_reserve_list_produces_no_allowlist(self):
+        self.assertEqual(_select_curated_reserve_assets([]),[])
+
+if __name__=="__main__":
+    unittest.main()

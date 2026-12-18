@@ -831,6 +831,22 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self.respond(400,json.dumps({"ok":False,"error":safe_error(exc)}))
             return
+        if self.path=="/strategies/allowlist-sync":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+                if length>8192: raise ValueError("request too large")
+                body=json.loads(self.rfile.read(length).decode("utf-8"))
+                from strategy_admin import configure_polygon_strategy_allowlists
+                result=configure_polygon_strategy_allowlists(STORE,body.get("confirmation"))
+                log("[strategy-admin] "+json.dumps(result,default=str)[:3000])
+                self.respond(200 if result.get("ok") else 409,json.dumps(result,default=str))
+            except Exception as exc:
+                log("[strategy-admin] blocked/failed: "+safe_error(exc))
+                self.respond(400,json.dumps({"ok":False,"broadcast":False,"error":safe_error(exc)}))
+            return
         if self.path=="/network":
             token=os.getenv("CONTROL_TOKEN")
             if not token or self.headers.get("Authorization")!="Bearer "+token:

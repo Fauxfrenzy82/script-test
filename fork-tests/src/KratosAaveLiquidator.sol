@@ -202,6 +202,16 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
         emit AssetPermissionChanged(asset, allowed);
     }
 
+    function setAssetsAllowed(address[] calldata assets, bool allowed) external onlyOwner onlyWhenIdle {
+        if (assets.length == 0 || assets.length > 20) revert InvalidConfiguration();
+        for (uint256 i; i < assets.length; ++i) {
+            address asset = assets[i];
+            if (asset == address(0) || asset.code.length == 0) revert InvalidConfiguration();
+            allowedAsset[asset] = allowed;
+            emit AssetPermissionChanged(asset, allowed);
+        }
+    }
+
     function setPaused(bool value) external onlyOwner onlyWhenIdle {
         paused = value;
         emit PauseChanged(value);
