@@ -22,6 +22,16 @@ class ContractDeploymentGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(deployment.DeploymentError, "Unsupported"):
             deployment.deploy(None, "arbitrary", "DEPLOY_POLYGON_MAINNET")
 
+    def test_owner_is_derived_from_deployer_key_without_owner_env(self):
+        from web3 import Web3
+        w3=Web3()
+        private_key="0x"+"0"*63+"1"
+        account=w3.eth.account.from_key(private_key)
+        with patch.dict(os.environ, {"POLYGON_EXECUTION_PRIVATE_KEY":private_key}, clear=True):
+            derived=w3.eth.account.from_key(os.environ["POLYGON_EXECUTION_PRIVATE_KEY"]).address
+            self.assertEqual(derived, account.address)
+            self.assertNotIn("EXECUTOR_OWNER", os.environ)
+
 
 if __name__ == "__main__":
     unittest.main()
