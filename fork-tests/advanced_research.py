@@ -219,6 +219,22 @@ def _morpho_data(response):
     if not isinstance(response,dict): return response
     return response.get("data",response)
 
+
+def _morpho_market_list_page(response):
+    body=_morpho_data(response)
+    if isinstance(body,dict):
+        markets=body.get("data") or body.get("markets") or []
+        cursor=body.get("cursor") or body.get("next_cursor")
+    else:
+        markets=body if isinstance(body,list) else []
+        cursor=None
+    if isinstance(response,dict):
+        cursor=cursor or response.get("cursor") or response.get("next_cursor")
+    if not isinstance(markets,list):
+        raise ValueError("Morpho market page did not contain a market list")
+    return [item for item in markets if isinstance(item,dict)],cursor
+
+
 def _morpho_market_metrics(state, liquidity, apy, token, token_price):
     state=state if isinstance(state,dict) else {}
     liquidity=liquidity if isinstance(liquidity,dict) else {}
@@ -456,10 +472,8 @@ def collect_morpho_polygon_markets(store, run_id):
             params={"chain_id":137,"limit":1000}
             if cursor: params["cursor"]=cursor
             response=_http_json(base+"/v0/blue/markets?"+urllib.parse.urlencode(params),timeout=25)
-            body=response.get("data",[]) if isinstance(response,dict) else []
-            if not isinstance(body,list): raise ValueError("Morpho market response data was not a list")
-            markets.extend(x for x in body if isinstance(x,dict))
-            cursor=response.get("cursor") if isinstance(response,dict) else None
+            page_markets,cursor=_morpho_market_list_page(response)
+            markets.extend(page_markets)
             pages+=1
             if not cursor: break
         summary.update({"market_list_total":len(markets),"pages_read":pages,"limit":limit})
