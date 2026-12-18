@@ -209,13 +209,12 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
 
     function rescueToken(address token, uint256 amount)
         external
-        onlyOwner
-        onlyWhenIdle
         nonReentrant
+        onlyOwner
     {
         if (token == address(0) || token.code.length == 0 || amount == 0) revert InvalidConfiguration();
-        _safeTransfer(token, owner, amount);
         emit TokenRescued(token, owner, amount);
+        _safeTransfer(token, owner, amount);
     }
 
     function transferOwnership(address newOwner) external onlyOwner onlyWhenIdle {
@@ -288,6 +287,7 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
         uint256 ownerBalanceAfter = IERC20Kratos(plan.debtAsset).balanceOf(owner);
         if (ownerBalanceAfter - ownerBalanceBefore != realisedProfit) revert ProfitTransferMismatch();
 
+        // Exact equality is intentional: no token dust may be consumed or left as false profit.
         if (IERC20Kratos(plan.debtAsset).balanceOf(address(this)) != baselineDebt) {
             revert ProfitTransferMismatch();
         }
@@ -318,6 +318,7 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
             asset != _activeDebtAsset ||
             amount != _activeAmount ||
             _activePool == address(0) ||
+            _guard != 2 ||
             keccak256(params) != _activeCallbackHash
         ) {
             revert UnauthorizedCallback();
@@ -336,6 +337,7 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
         }
 
         uint256 expectedDebtBalance = baselineDebt + amount;
+        // Exact equality rejects fee-on-transfer/rebasing behaviour and unexpected balances.
         if (IERC20Kratos(asset).balanceOf(address(this)) != expectedDebtBalance) {
             revert UnexpectedFlashLoanBalance();
         }
