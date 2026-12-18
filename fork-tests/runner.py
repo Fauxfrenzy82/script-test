@@ -265,6 +265,41 @@ def research_cycle():
 
 
 
+def _startup_morpho_setup():
+    """Resolve/deploy the executor once, then sync explicit operator allowlists."""
+    try:
+        address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS") or STORE.get_setting("morpho_executor_address")
+        if not address:
+            with STORE.connect() as conn, conn.cursor() as cur:
+                cur.execute("""SELECT contract_address FROM contract_deployments
+                    WHERE contract_key='morpho' AND chain_id=137 AND status='verified'
+                    ORDER BY deployed_at DESC LIMIT 1""")
+                row=cur.fetchone()
+                address=row[0] if row else None
+        if address:
+            os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=str(address)
+            STORE.set_setting("morpho_executor_address",str(address))
+        if not address and os.getenv("KRATOS_MORPHO_AUTO_DEPLOY","false").lower() in ("1","true","yes"):
+            from contract_deployment import deploy
+            log("[morpho-setup] guarded one-time Polygon executor deployment requested")
+            deployed=deploy(STORE,"morpho","DEPLOY_POLYGON_MAINNET")
+            address=deployed["address"]
+            os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=address
+            STORE.set_setting("morpho_executor_address",address)
+            log("[morpho-setup] verified executor deployed: "+address)
+        assets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_ASSETS","").split(",") if x.strip()]
+        if address and assets:
+            configured=configure_morpho_allowlist(STORE,assets,True)
+            log("[morpho-setup] token allowlist sync: "+json.dumps(configured,default=str)[:1800])
+        markets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_MARKETS","").split(",") if x.strip()]
+        if markets:
+            configured=update_morpho_market_allowlist(STORE,markets,True)
+            log("[morpho-setup] market allowlist sync: "+json.dumps(configured,default=str)[:1800])
+        log("[morpho-setup] "+json.dumps(morpho_execution_readiness(STORE),default=str)[:2500])
+    except Exception as exc:
+        log("[morpho-setup] blocked/failed safely: "+safe_error(exc))
+
+
 def startup_research():
     """Run the normal startup cycle, then one independent advanced research pass."""
     cycle_result=research_cycle()
@@ -739,6 +774,7 @@ if __name__=="__main__":
             log("[archive] legacy evidence archive: "+json.dumps(archive_result,default=str)[:2500])
         STORE.migrate()
         ensure_morpho_schema(STORE)
+        _startup_morpho_setup()
         persisted_chain=STORE.get_setting("active_chain")
         selected_chain="polygon"
         if persisted_chain != "polygon":
