@@ -47,6 +47,7 @@ The constructor takes the provider and router as explicit arguments. It checks P
 - Explicit minimum swap output and minimum profit in debt-token base units.
 - Aave callback is bound to the active Pool, initiator, asset, amount, and exact payload hash.
 - Token approvals are reset after use.
+- Owner-only ERC-20 dust recovery is available only while no execution is active.
 - Pre-existing debt and collateral balances are excluded from the liquidation proceeds and are preserved.
 - Any failed step reverts the complete flash-loan transaction.
 
@@ -60,7 +61,7 @@ The constructor takes the provider and router as explicit arguments. It checks P
 
 ## Tests
 
-The deterministic Foundry suite uses mock ERC-20, Aave Pool, PoolAddressesProvider, and Uniswap router contracts. It checks profit after the flash-loan premium, preservation of pre-existing balances, approvals, owner restrictions, allowlists, pause state, fee tiers, deadline bounds, chain ID, callback authentication, and swap slippage.
+The deterministic Foundry suite uses mock ERC-20, Aave Pool, PoolAddressesProvider, and Uniswap router contracts. It checks profit after the flash-loan premium, preservation and owner recovery of pre-existing balances, approvals, owner restrictions, allowlists, pause state, fee tiers, deadline bounds, chain ID, callback authentication, and swap slippage.
 
 `test/AavePolygonDeploymentFork.t.sol` checks the official Polygon addresses, deploys the executor on a local fork, and attempts a one-USDC Aave flash-loan callback/repayment round trip against each listed reserve until one succeeds. It is skipped when `POLYGON_RPC_URL` is absent. These are simulated fork calls only; nothing is broadcast to Polygon. CI supplies the free, shared PublicNode HTTPS RPC endpoint, which is rate-limited and used only for latest-state reads.
 
