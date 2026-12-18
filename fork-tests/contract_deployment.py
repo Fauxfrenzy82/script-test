@@ -11,9 +11,11 @@ MORPHO="morpho"
 AAVE="aave"
 TARGETS={
     AAVE:{"script":"script/DeployKratosAaveLiquidator.s.sol:DeployKratosAaveLiquidator",
-          "test":"test/KratosAaveLiquidator.t.sol","contract":"KratosAaveLiquidator",\n          "artifact":"out/KratosAaveLiquidator.sol/KratosAaveLiquidator.json"},
+          "test":"test/KratosAaveLiquidator.t.sol","contract":"KratosAaveLiquidator",
+          "artifact":"out/KratosAaveLiquidator.sol/KratosAaveLiquidator.json"},
     MORPHO:{"script":"script/DeployKratosMorphoLiquidator.s.sol:DeployKratosMorphoLiquidator",
-            "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator",\n            "artifact":"out/KratosMorphoLiquidator.sol/KratosMorphoLiquidator.json"},
+            "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator",
+            "artifact":"out/KratosMorphoLiquidator.sol/KratosMorphoLiquidator.json"},
 }
 ADDRESS_RE=re.compile(r"Deployed to:\s*(0x[a-fA-F0-9]{40})")
 TX_RE=re.compile(r"Transaction hash:\s*(0x[a-fA-F0-9]{64})")
@@ -73,7 +75,8 @@ def readiness(kind):
     w3=_web3()
     key,key_source=resolve_polygon_execution_key()
     result={"ok":False,"contract":config["contract"],"chain_id":w3.eth.chain_id,
-        "network":"polygon","rpc_connected":True,"deployer_key_configured":bool(key),"deployer_key_source":key_source,\n        "deployment_gas_price_wei":str(gas_price),"deployment_gas_price_cap_wei":str(gas_cap),
+        "network":"polygon","rpc_connected":True,"deployer_key_configured":bool(key),"deployer_key_source":key_source,
+        "deployment_gas_price_wei":str(gas_price),"deployment_gas_price_cap_wei":str(gas_cap),
         "deployment_enabled":_enabled(),
         "execution_enabled":os.getenv("KRATOS_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
         "morpho_execution_enabled":os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED","false").lower() in ("1","true","yes")}
@@ -129,8 +132,9 @@ def _deploy_locked(store,kind,confirmation):
     env["EXECUTOR_OWNER"]=account.address
     env["FOUNDRY_PROFILE"]="ci"
     started=time.time()
-    build=_run(["forge","build","--force"],env,900)
-    tests=_run(["forge","test","--match-path",config["test"],"-vvv"],env,900)
+    # The Docker image is compiled during image build and CI runs the full Foundry
+    # test suite. Avoid a second forced build/test inside the small Render worker.
+    _require_prebuilt_artifact(kind)
     balance=w3.eth.get_balance(account.address)
     if balance<=0: raise DeploymentError("Deployer wallet has no POL for gas")
     command=["forge","script",config["script"],"--rpc-url",_rpc(),"--gas-price",str(status["deployment_gas_price_wei"]),"--broadcast","-vvvv"]
