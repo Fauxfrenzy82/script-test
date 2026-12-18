@@ -134,6 +134,9 @@ ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS contract_addres
 ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS repay_shares numeric(78,0);
 ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS repay_assets numeric(78,0);
 ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS flash_loan_amount numeric(78,0);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS assets_repaid numeric(78,0);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS collateral_seized numeric(78,0);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS swap_output numeric(78,0);
 """
 
 def _truth(name: str) -> bool:
