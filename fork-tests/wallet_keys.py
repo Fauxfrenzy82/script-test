@@ -8,9 +8,14 @@ KEY_ENV_NAMES = (
     "POLYGON_EXECUTION_PRIVATE_KEY",
     "DEPLOYER_PRIVATE_KEY",
     "MORPHO_DEPLOYER_PRIVATE_KEY",
+    "POLYGON_DEPLOYER_PRIVATE_KEY",
+    "POLYGON_PRIVATE_KEY",
+    "MORPHO_PRIVATE_KEY",
+    "DEPLOYER_KEY",
     "KRATOS_PRIVATE_KEY",
     "EXECUTION_PRIVATE_KEY",
     "WALLET_PRIVATE_KEY",
+    "PRIVATE_KEY",  # last-resort legacy name; accepted only if it parses as an EVM key
 )
 
 def resolve_polygon_execution_key():
