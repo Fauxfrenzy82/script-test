@@ -106,10 +106,14 @@ def _deploy_locked(store,kind,confirmation):
         raise DeploymentError("Broadcast returned without a parseable deployment address; inspect deployment logs")
     address=Web3.to_checksum_address(match.group(1))
     tx_match=TX_RE.search(output)
-    tx_hash=tx_match.group(1) if tx_match else None
-    receipt=w3.eth.get_transaction_receipt(tx_hash) if tx_hash else None
-    if receipt is not None and receipt.status != 1:
+    if not tx_match:
+        raise DeploymentError("Broadcast output did not include a transaction hash; refusing to register an unverified deployment")
+    tx_hash=tx_match.group(1)
+    receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
+    if receipt.status != 1:
         raise DeploymentError("Deployment transaction receipt reports failure")
+    if receipt.contractAddress and Web3.to_checksum_address(receipt.contractAddress)!=address:
+        raise DeploymentError("Receipt contract address does not match Foundry deployment output")
     code=w3.eth.get_code(address)
     if not code:
         raise DeploymentError("Deployment address has no runtime bytecode; not registering as deployed")
