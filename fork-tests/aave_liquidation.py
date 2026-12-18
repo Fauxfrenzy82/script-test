@@ -48,6 +48,11 @@ DDL = """
 CREATE TABLE IF NOT EXISTS aave_scan_state (
  cursor_key text PRIMARY KEY, cursor_block bigint NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS aave_borrowers (
+ borrower_address text PRIMARY KEY, first_seen_block bigint NOT NULL,
+ last_seen_block bigint NOT NULL, last_checked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS aave_borrowers_due_idx ON aave_borrowers(last_checked_at);
 CREATE TABLE IF NOT EXISTS aave_liquidation_candidates (
  candidate_id bigserial PRIMARY KEY, observed_at timestamptz NOT NULL DEFAULT now(),
  chain_id integer NOT NULL, borrower_address text NOT NULL, debt_asset text NOT NULL,
@@ -110,8 +115,7 @@ def _candidate_pairs(data, oracle, pool, borrower, reserves, block, quoter, gas_
     close_factor_bps=10_000 if health_factor < 95*10**16 else 5_000
     for debt in debts:
         debt_asset=Web3.to_checksum_address(debt["asset"])
-        debt_token=Web3.eth.contract if False else None
-        debt_contract=Web3.eth.contract(address=debt_asset,abi=ERC20_ABI)
+        debt_contract=pool.w3.eth.contract(address=debt_asset,abi=ERC20_ABI)
         debt_decimals=int(debt_contract.functions.decimals().call(block_identifier=block))
         debt_price=int(oracle.functions.getAssetPrice(debt_asset).call(block_identifier=block))
         pool_liquidity=int(debt_contract.functions.balanceOf(POOL).call(block_identifier=block))
@@ -195,6 +199,9 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
         hi=min(end,lo+chunk-1)
         logs=w3.eth.get_logs({"address":POOL,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
         borrowers.update(_borrowers_from_logs(logs))
+    with store.connect() as conn:
+        for borrower in borrowers:
+            conn.execute("INSERT INTO aave_borrowers(borrower_address,first_seen_block,last_seen_block) VALUES(%s,%s,%s) ON CONFLICT(borrower_address) DO UPDATE SET last_seen_block=GREATEST(aave_borrowers.last_seen_block,EXCLUDED.last_seen_block)",(borrower,start,end))
     _set_cursor(store,end)
     reserve_rows=data.functions.getAllReservesTokens().call(block_identifier=block)
     reserves=[Web3.to_checksum_address(row[1]) for row in reserve_rows]
@@ -211,12 +218,20 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     if pol_usd<=0:
         raise RuntimeError("Current POL/USD price unavailable; cannot value Aave gas")
     max_accounts=max(1,min(100,int(os.getenv("AAVE_MAX_ACCOUNTS_PER_SCAN","25"))))
+    with store.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT borrower_address FROM aave_borrowers ORDER BY last_checked_at NULLS FIRST,last_seen_block DESC LIMIT %s",(max_accounts,))
+        due_borrowers=[Web3.to_checksum_address(row[0]) for row in cur.fetchall()]
     all_results=[]
-    for borrower in sorted(borrowers)[:max_accounts]:
+    checked=[]
+    for borrower in due_borrowers:
         try:
             all_results.extend(_candidate_pairs(data,oracle,pool,borrower,reserves,block,quoter,gas_price,pol_usd))
+            checked.append(borrower)
         except Exception:
             continue
+    if checked:
+        with store.connect() as conn:
+            conn.execute("UPDATE aave_borrowers SET last_checked_at=now() WHERE borrower_address = ANY(%s)",(checked,))
     min_profit=Decimal(os.getenv("AAVE_MIN_NET_PROFIT_USD","5"))
     with store.connect() as conn:
         for item in all_results:
@@ -243,7 +258,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
                block,status,json.dumps(evidence,default=str)))
     return {"ok":True,"chain_id":137,"block":block,"log_scan":{"from_block":start,"to_block":end,
       "blocks_scanned":max(0,end-start+1),"next_block":end+1,"indexed_borrowers":len(borrowers)},
-      "accounts_checked":min(len(borrowers),max_accounts),"candidate_pairs":len(all_results),
+      "accounts_checked":len(checked),"indexed_borrower_total":len(due_borrowers),"candidate_pairs":len(all_results),
       "positive_estimates":sum(1 for x in all_results if x["status"]=="indicative_positive" and Decimal(x["net_profit_usd"])>=min_profit),
       "execution_enabled":False,"broadcast":False,"coverage":"incremental Borrow-event index; initial historical backfill may require repeated scans",
       "min_net_profit_usd":str(min_profit)}
