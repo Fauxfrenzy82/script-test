@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import "forge-std/Test.sol";
 import "../src/KratosFlashLoanExecutor.sol";
+import "../src/KratosAaveLiquidationModule.sol";
 
 interface IPolygonTokenBalance {
     function balanceOf(address account) external view returns (uint256);
@@ -18,6 +19,7 @@ contract PolygonFlashLoanForkTest is Test {
     address constant AAVE_POOL = 0x794a61358D6845594F94dc1DB02A252b5b4814aD;
     address constant MORPHO_BLUE = 0x1bF0c2541F820E775182832f06c0B7Fc27A25f67;
     address constant USDC = 0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359;
+    address constant UNISWAP_V3_ROUTER = 0xE592427A0AEce92De3Edee1F18E0157C05861564;
     uint256 constant LOAN_AMOUNT = 10_000_000; // 10 native USDC (6 decimals)
     uint256 constant PREMIUM_BUFFER = 100_000; // 0.10 USDC, fork-only
 
@@ -35,6 +37,11 @@ contract PolygonFlashLoanForkTest is Test {
 
         executor = new KratosFlashLoanExecutor(address(this), MORPHO_BLUE, AAVE_POOL);
         executor.setAllowedToken(USDC, true);
+        KratosAaveLiquidationModule module = new KratosAaveLiquidationModule(
+            address(executor), AAVE_POOL, UNISWAP_V3_ROUTER, address(this)
+        );
+        executor.setAllowedTarget(address(module), true);
+        assertGt(address(module).code.length, 0, "Aave liquidation module deployment failed");
     }
 
     function testLiveAaveFlashLoanCallbackAndRepayment() public {
