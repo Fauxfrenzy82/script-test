@@ -19,7 +19,7 @@ from wallet_diagnostic import run_polygon_wallet_diagnostic
 from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
-from morpho_liquidation import scan_morpho_liquidations
+from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
 from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist
 
 ROOT=Path(__file__).resolve().parent
@@ -711,6 +711,7 @@ if __name__=="__main__":
             archive_result=run_legacy_archive(STORE)
             log("[archive] legacy evidence archive: "+json.dumps(archive_result,default=str)[:2500])
         STORE.migrate()
+        ensure_morpho_schema(STORE)
         persisted_chain=STORE.get_setting("active_chain")
         selected_chain="polygon"
         if persisted_chain != "polygon":
