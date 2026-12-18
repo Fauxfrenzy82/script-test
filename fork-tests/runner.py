@@ -672,7 +672,8 @@ class Handler(BaseHTTPRequestHandler):
                 body=json.loads(self.rfile.read(length).decode("utf-8"))
                 market_ids=body.get("market_ids")
                 if not isinstance(market_ids,list): raise ValueError("market_ids must be a JSON array")
-                enabled=bool(body.get("enabled",True))
+                enabled=body.get("enabled",True)
+                if not isinstance(enabled,bool): raise ValueError("enabled must be a JSON boolean")
                 result=update_morpho_market_allowlist(STORE,market_ids,enabled)
                 self.respond(200,json.dumps(result,default=str))
             except Exception as exc:
