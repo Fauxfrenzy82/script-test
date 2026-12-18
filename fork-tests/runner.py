@@ -591,11 +591,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/morpho/candidates":
             try:
-                with STORE.connect() as conn:
-                    rows=conn.execute("""SELECT market_id, borrower_address, borrow_shares::text, collateral_assets::text,
+                with STORE.connect() as conn, conn.cursor() as cur:
+                    cur.execute("""SELECT market_id, borrower_address, borrow_shares::text, collateral_assets::text,
                       verified_block, observed_at, status FROM morpho_liquidation_candidates
-                      WHERE status='unhealthy_candidate' ORDER BY observed_at DESC LIMIT 100""").fetchall()
-                self.respond(200,json.dumps({"ok":True,"chain_id":137,"candidates":[dict(r) for r in rows]},default=str))
+                      WHERE status='unhealthy_candidate' ORDER BY observed_at DESC LIMIT 100""")
+                    columns=[item.name for item in cur.description]
+                    rows=[dict(zip(columns,row)) for row in cur.fetchall()]
+                self.respond(200,json.dumps({"ok":True,"chain_id":137,"candidates":rows},default=str))
             except Exception as exc:
                 self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/contracts/deployment-readiness":
