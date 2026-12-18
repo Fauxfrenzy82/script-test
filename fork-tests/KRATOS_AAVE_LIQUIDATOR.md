@@ -44,7 +44,7 @@ The constructor takes the provider and router as explicit arguments. It checks P
 - Only Uniswap V3 fee tiers 100, 500, 3000, and 10000 are accepted.
 - Single-hop collateral-to-debt swaps only.
 - A maximum 180-second execution deadline.
-- Explicit minimum swap output and minimum profit in debt-token base units.
+- Explicit minimum swap output and minimum debt-token surplus in base units, excluding transaction gas.
 - Aave callback is bound to the active Pool, initiator, asset, amount, and exact payload hash.
 - Token approvals are reset after use.
 - Owner-only ERC-20 dust recovery is available only while no execution is active.
@@ -61,7 +61,7 @@ The constructor takes the provider and router as explicit arguments. It checks P
 
 ## Tests
 
-The Foundry suite uses mock ERC-20, Aave Pool, PoolAddressesProvider, and Uniswap router contracts, including fuzzed amounts and flash-loan premium rates. It checks profit after the flash-loan premium, preservation and owner recovery of pre-existing balances, approvals, owner restrictions, allowlists, pause state, fee tiers, deadline bounds, chain ID, callback authentication, and swap slippage.
+The Foundry suite uses mock ERC-20, Aave Pool, PoolAddressesProvider, and Uniswap router contracts, including fuzzed amounts and flash-loan premium rates. It checks token surplus after the flash-loan premium (before transaction gas), preservation and owner recovery of pre-existing balances, approvals, owner restrictions, allowlists, pause state, fee tiers, deadline bounds, chain ID, callback authentication, and swap slippage.
 
 `test/AavePolygonDeploymentFork.t.sol` checks the official Polygon addresses, deploys the executor on a local fork, and executes a one-USDC Aave flash-loan callback/repayment round trip against each listed reserve until one succeeds. It is skipped when `POLYGON_RPC_URL` is absent. These are simulated fork calls only; nothing is broadcast to Polygon. CI supplies the free, shared PublicNode HTTPS RPC endpoint, which is rate-limited and used only for latest-state reads.
 
@@ -95,7 +95,7 @@ This is not approved for mainnet deployment merely because the unit tests pass. 
 2. On-chain confirmation that the borrower's health factor is below 1 at the target block.
 3. Exact collateral/debt pair, close-factor-aware debt amount, reserve flags, and available flash liquidity.
 4. A fresh Uniswap quote and a route-specific `amountOutMinimum`.
-5. A full fork simulation of the exact encoded plan and a conservative net-profit estimate including L2/Polygon gas and all protocol fees.
+5. A full fork simulation of the exact encoded plan and a conservative net-profit estimate after subtracting transaction gas and all protocol fees from the contract's pre-gas token surplus.
 6. A dedicated execution wallet, token allowlist review, owner custody plan, and explicit human approval of the deployed bytecode and deployment transaction.
 
 Aave positions are only liquidatable when their health factor is below 1; the condition must be rechecked at execution time. A positive off-chain estimate is not a guarantee that a transaction will succeed or be profitable.
