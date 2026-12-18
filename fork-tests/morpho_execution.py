@@ -396,16 +396,24 @@ def configure_morpho_allowlist(store, assets: list[str]) -> dict[str, Any]:
   if executor.functions.allowedAsset(token).call():
    results.append({"asset":token,"status":"already_allowed"}); continue
   fn=executor.functions.setAssetAllowed(token,True)
+  admin_gas_price=int(w3.eth.gas_price)
+  admin_gas_cap=int(os.getenv("MORPHO_MAX_GAS_PRICE_WEI","0"))
+  if admin_gas_cap<=0 or admin_gas_price>admin_gas_cap:
+   raise RuntimeError("Allowlist transaction blocked by Polygon gas-price cap")
   tx={"from":account.address,"chainId":CHAIN_ID,
       "nonce":w3.eth.get_transaction_count(account.address,"pending"),
-      "gasPrice":int(w3.eth.gas_price)}
+      "gasPrice":admin_gas_price}
   gas=int(fn.estimate_gas(tx))*6//5
   cap=int(os.getenv("MORPHO_ADMIN_MAX_GAS_UNITS","150000"))
   if gas>cap: raise RuntimeError("Allowlist transaction exceeds gas cap")
   tx["gas"]=gas
   fn.call(tx)
-  signed=w3.eth.account.sign_transaction(fn.build_transaction(tx),private_key=key)
-  tx_hash=w3.eth.send_raw_transaction(signed.raw_transaction)
+  if w3.eth.get_balance(account.address)<gas*admin_gas_price*2:
+   raise RuntimeError("Insufficient POL for allowlist transaction safety buffer")
+  with _NONCE_LOCK:
+   tx["nonce"]=w3.eth.get_transaction_count(account.address,"pending")
+   signed=w3.eth.account.sign_transaction(fn.build_transaction(tx),private_key=key)
+   tx_hash=w3.eth.send_raw_transaction(signed.raw_transaction)
   receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
   if int(receipt.status)!=1: raise RuntimeError("Allowlist transaction reverted for "+token)
   txid=tx_hash.hex()
