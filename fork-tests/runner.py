@@ -22,6 +22,7 @@ from continuous_scanner import PolygonBlockWatcher
 from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
 from aave_liquidation import scan_aave_liquidations
 from aave_execution import execute_aave_candidates, aave_execution_readiness
+from arbitrage_execution import execute_arbitrage_candidates, arbitrage_execution_readiness
 from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist
 
 ROOT=Path(__file__).resolve().parent
@@ -527,7 +528,12 @@ def _base_market_layer(run_id, network=None):
     return collect_base_market_research(STORE,run_id)
 
 def _opportunity_layer(run_id, network=None):
-    return collect_opportunities(STORE,run_id,network)
+    discovery = collect_opportunities(STORE,run_id,network)
+    if not discovery.get("ok") or network != "polygon":
+        return discovery
+    execution = execute_arbitrage_candidates(STORE, limit=int(os.getenv("ARBITRAGE_EXECUTION_BATCH_LIMIT", "2")))
+    return {"ok": True, "discovery": discovery, "execution": execution,
+            "readiness": arbitrage_execution_readiness(STORE)}
 
 def _market_quote_layer(run_id, network=None):
     return collect_market_quotes(STORE,run_id,network)
@@ -684,6 +690,14 @@ class Handler(BaseHTTPRequestHandler):
                 "opportunity_execution_enabled":False,"aave_liquidation_discovery_enabled":True,
                 "aave_liquidation_execution_enabled":False,"aave_scan_interval_seconds":SCHEDULE["aave_liquidations"]}))
 
+        elif self.path=="/arbitrage/execution-readiness":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                self.respond(200,json.dumps(arbitrage_execution_readiness(STORE),default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/aave/execution-readiness":
             token=os.getenv("CONTROL_TOKEN")
             if not token or self.headers.get("Authorization")!="Bearer "+token:
