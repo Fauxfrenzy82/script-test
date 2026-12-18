@@ -79,6 +79,9 @@ contract AavePolygonDeploymentForkTest is Test {
         bool completed;
         for (uint256 i; i < reserves.length; ++i) {
             if (IERC20Kratos(reserves[i]).balanceOf(pool) == 0) continue;
+            // Aave's percentage math can round a tiny flash-loan premium up to one raw unit.
+            // Seed one unit on the fork so the probe can repay principal plus that premium.
+            deal(reserves[i], address(probe), 1);
             try probe.run(reserves[i]) {
                 if (probe.callbackObserved()) {
                     completed = true;
