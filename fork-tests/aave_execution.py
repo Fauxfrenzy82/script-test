@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_CEILING
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
 from wallet_keys import resolve_polygon_execution_key
+from private_tx import private_submission_status, send_private_raw_transaction
 
 CHAIN_ID=137
 POOL=Web3.to_checksum_address("0x794a61358D6845594F94dc1DB02A252b5b4814aD")
@@ -70,12 +71,16 @@ def aave_execution_readiness(store):
     if not key: missing.append("Polygon execution signing key")
     if not os.getenv("POLYGON_RPC_URL"): missing.append("Polygon RPC")
     if not _enabled(): missing.append("KRATOS_AAVE_EXECUTION_ENABLED is off")
+    private_status=private_submission_status()
+    if not private_status["ok"]: missing.append("Polygon private transaction submission: "+private_status["reason"])
     return {"ok":not missing,"enabled":_enabled(),"executor_address":address,"signer_key_source":source,
             "missing":missing,"broadcast":False}
 
 def execute_aave_candidates(store,limit=2):
     with store.connect() as conn: conn.execute(DDL)
     readiness=aave_execution_readiness(store)
+    if _enabled() and not private_submission_status()["ok"]:
+        return {"ok":True,"enabled":True,"broadcast":False,"readiness":readiness,"attempted":0}
     address=readiness.get("executor_address")
     if not address or not os.getenv("POLYGON_RPC_URL"):
         return {"ok":True,"enabled":_enabled(),"broadcast":False,"readiness":readiness,"attempted":0}
@@ -176,7 +181,7 @@ def execute_aave_candidates(store,limit=2):
                 tx=fn.build_transaction({"from":account.address,"nonce":w3.eth.get_transaction_count(account.address),
                     "chainId":CHAIN_ID,"gas":gas_limit,"gasPrice":gas_price})
                 signed=w3.eth.account.sign_transaction(tx,key)
-                tx_hash=w3.eth.send_raw_transaction(signed.raw_transaction)
+                tx_hash=send_private_raw_transaction(signed.raw_transaction)
                 receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=180)
                 if int(receipt.status)!=1: raise RuntimeError("Aave liquidation receipt reverted")
                 confirmation_deadline=time.monotonic()+180
