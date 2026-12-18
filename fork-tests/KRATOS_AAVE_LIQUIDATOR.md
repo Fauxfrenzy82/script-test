@@ -73,6 +73,21 @@ POLYGON_RPC_URL=https://polygon-bor-rpc.publicnode.com forge test --match-path '
 
 ## Deployment gate
 
+A deployment script is included at `script/DeployKratosAaveLiquidator.s.sol`. It requires `DEPLOYER_PRIVATE_KEY` and `EXECUTOR_OWNER` to be supplied at runtime, hard-checks Polygon chain ID 137, and uses the official Aave provider and Uniswap V3 router constants. No key is committed, and CI never invokes the script.
+
+Example after the discovery and simulation gates below are satisfied:
+
+```bash
+cd fork-tests
+export POLYGON_RPC_URL='https://polygon-bor-rpc.publicnode.com'
+export DEPLOYER_PRIVATE_KEY='(supply securely in your shell; do not commit)'
+export EXECUTOR_OWNER='(dedicated owner wallet or multisig address)'
+forge script script/DeployKratosAaveLiquidator.s.sol:DeployKratosAaveLiquidator \\
+  --rpc-url "$POLYGON_RPC_URL" --broadcast
+```
+
+The script only deploys the contract; it does not configure token allowlists, fund gas, or execute a liquidation. Do not run it until the discovery and simulation gates below are satisfied.
+
 This is not approved for mainnet deployment merely because the unit tests pass. Before deployment, KRATOS must also provide:
 
 1. A current Polygon borrower discovery source with an explicit freshness and completeness grade.
