@@ -227,7 +227,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     markets, next_market_cursor = _markets(market_limit, market_cursor)
     _set_cursor(store, "markets", next_market_cursor)
     block = w3.eth.block_number
-    seen = verified = unhealthy = errors = 0
+    seen = verified = unhealthy = errors = markets_processed = 0
     for market in markets:
         raw_market_id = str(market.get("market_id") or market.get("id") or market.get("uniqueKey") or "")
         # API variants may expose a chain-qualified selector; persist only the bytes32 id.
@@ -243,6 +243,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             market_bytes = bytes.fromhex(market_id[2:])
             params = _market_params(morpho.functions.idToMarketParams(market_bytes).call(block_identifier=block))
             health_context = _market_health_context(w3, morpho, market_bytes, params, block)
+            markets_processed += 1
             loan_meta = _token_metadata(w3, params[0], block)
             collateral_meta = _token_metadata(w3, params[1], block)
             addresses = [Web3.to_checksum_address(row["borrower_address"]) for row in borrowers]
@@ -282,8 +283,10 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             # Keep one bounded error per market; never turn partial API data into an executable candidate.
             store.artifact(run_id, "morpho_scan_error", f"{market_id}.json",
                            json.dumps({"market_id":market_id,"error":type(exc).__name__,"message":str(exc)[:500]}))
-    return {"ok": errors == 0, "chain_id":137, "block_number":block, "markets_scanned":len(markets),
+    return {"ok": markets_processed > 0 or not markets, "chain_id":137, "block_number":block,
+        "markets_scanned":len(markets), "markets_processed":markets_processed,
         "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
-        "market_errors":errors, "execution_enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
+        "market_errors":errors, "market_errors_nonfatal":True,
+        "execution_enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
         "broadcast":False, "note":"Discovery is read-only. The separate guarded executor rechecks health, sizes, quotes, simulates and enforces gas/profit gates before any broadcast."}
 
