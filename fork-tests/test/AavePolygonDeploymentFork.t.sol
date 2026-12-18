@@ -10,20 +10,27 @@ import {
     KratosAaveLiquidator
 } from "../src/KratosAaveLiquidator.sol";
 
-/// @notice Read-only deployment and simulated flash-loan integration checks for Polygon Aave V3.
-/// @dev Set POLYGON_RPC_URL to enable this test. All calls execute on a local fork; nothing is broadcast.
+interface IERC20MetadataFork {
+    function decimals() external view returns (uint8);
+}
+
+/// @notice Flash-loan probe used only on a local Polygon fork.
 contract AaveFlashLoanProbe is IFlashLoanSimpleReceiverKratos {
     address public immutable pool;
     address public immutable provider;
     bool public callbackObserved;
+    uint256 public expectedAmount;
 
     constructor(address pool_, address provider_) {
         pool = pool_;
         provider = provider_;
     }
 
-    function run(address asset) external {
-        IAaveV3PoolKratos(pool).flashLoanSimple(address(this), asset, 1, bytes("KRATOS_FORK_PROBE"), 0);
+    function run(address asset, uint256 amount) external {
+        expectedAmount = amount;
+        IAaveV3PoolKratos(pool).flashLoanSimple(
+            address(this), asset, amount, bytes("KRATOS_FORK_PROBE"), 0
+        );
     }
 
     function executeOperation(
@@ -35,7 +42,7 @@ contract AaveFlashLoanProbe is IFlashLoanSimpleReceiverKratos {
     ) external override returns (bool) {
         require(msg.sender == pool, "wrong pool");
         require(initiator == address(this), "wrong initiator");
-        require(amount == 1, "wrong amount");
+        require(amount == expectedAmount, "wrong amount");
         callbackObserved = true;
         require(IERC20Kratos(asset).approve(pool, amount + premium), "approve failed");
         return true;
@@ -75,14 +82,19 @@ contract AavePolygonDeploymentForkTest is Test {
         address pool = IPoolAddressesProviderKratos(AAVE_V3_PROVIDER).getPool();
         address[] memory reserves = IAaveV3PoolKratos(pool).getReservesList();
         AaveFlashLoanProbe probe = new AaveFlashLoanProbe(pool, AAVE_V3_PROVIDER);
+        uint256 premiumBps = IAaveV3PoolKratos(pool).FLASHLOAN_PREMIUM_TOTAL();
 
         bool completed;
         for (uint256 i; i < reserves.length; ++i) {
+            uint256 amount = 10 ** uint256(IERC20MetadataFork(reserves[i]).decimals());
             if (IERC20Kratos(reserves[i]).balanceOf(pool) == 0) continue;
-            // Aave's percentage math can round a tiny flash-loan premium up to one raw unit.
-            // Seed one unit on the fork so the probe can repay principal plus that premium.
-            deal(reserves[i], address(probe), 1);
-            try probe.run(reserves[i]) {
+
+            // Aave can round a tiny premium up. Seed a 1% buffer on the fork so
+            // one whole token can be borrowed and repaid without external capital.
+            uint256 premiumBuffer = (amount * (premiumBps + 100)) / 10_000 + 1;
+            deal(reserves[i], address(probe), premiumBuffer);
+
+            try probe.run(reserves[i], amount) {
                 if (probe.callbackObserved()) {
                     completed = true;
                     break;
@@ -90,7 +102,7 @@ contract AavePolygonDeploymentForkTest is Test {
             } catch {}
         }
 
-        assertTrue(completed, "no listed reserve completed a one-wei flash-loan round trip");
+        assertTrue(completed, "no reserve completed a one-token flash-loan round trip");
     }
 
     function _selectPolygonFork() internal {
