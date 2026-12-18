@@ -465,7 +465,7 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
 
 def configure_morpho_allowlist(store, assets: list[str], allowed: bool = True) -> dict[str, Any]:
  if not assets or len(assets)>50: raise ValueError("Provide 1 to 50 explicit token addresses")
- rpc=os.getenv("POLYGON_RPC_URL"); key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+ rpc=os.getenv("POLYGON_RPC_URL"); key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not rpc or not key or not address: raise RuntimeError("Missing Polygon RPC, signer or executor")
  w3=Web3(Web3.HTTPProvider(rpc,request_kwargs={"timeout":15}))
