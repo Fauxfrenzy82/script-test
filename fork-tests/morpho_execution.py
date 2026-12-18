@@ -96,7 +96,7 @@ def _price_usd(address: str) -> Decimal:
  coin = r.json().get("coins",{}).get("polygon:"+address,{})
  p = coin.get("price")
  timestamp = int(coin.get("timestamp",0))
- if p is None or timestamp < int(time.time())-600:
+ if p is None or Decimal(str(p))<=0 or timestamp < int(time.time())-600:
   raise RuntimeError("USD price unavailable or stale for token "+address)
  return Decimal(str(p))
 
@@ -344,6 +344,21 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
  if not os.getenv("MORPHO_MIN_NET_PROFIT_USD"): missing.append("explicit minimum net profit USD")
  if not os.getenv("MORPHO_MAX_SLIPPAGE_BPS"): missing.append("explicit maximum slippage")
  if not os.getenv("MORPHO_REPAY_BPS"): missing.append("explicit repayment fraction")
+ for key in ("MORPHO_MAX_GAS_PRICE_WEI","MORPHO_MAX_GAS_UNITS"):
+  try:
+   if int(os.getenv(key,"0"))<=0: missing.append("positive "+key)
+  except ValueError:
+   missing.append("numeric "+key)
+ for key in ("MORPHO_MAX_GAS_USD","MORPHO_MIN_NET_PROFIT_USD"):
+  try:
+   if Decimal(os.getenv(key,"0"))<=0: missing.append("positive "+key)
+  except InvalidOperation:
+   missing.append("numeric "+key)
+ try:
+  if not 10<=int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","0"))<=500: missing.append("slippage must be 10-500 bps")
+  if not 100<=int(os.getenv("MORPHO_REPAY_BPS","0"))<=5000: missing.append("repay fraction must be 100-5000 bps")
+ except ValueError:
+  missing.append("numeric slippage/repay configuration")
  result={"ok":False,"chain_id":CHAIN_ID,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
          "broadcast_enabled":False,"missing":missing}
  if rpc and key and address:
