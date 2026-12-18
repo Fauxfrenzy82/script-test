@@ -257,7 +257,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
     if pol_usd<=0:
         raise RuntimeError("Current POL/USD price unavailable; cannot value Aave gas")
-    max_accounts=max(1,min(50,int(os.getenv("AAVE_MAX_ACCOUNTS_PER_SCAN","10"))))
+    max_accounts=max(1,min(50,int(os.getenv("AAVE_MAX_ACCOUNTS_PER_SCAN","3"))))
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT borrower_address FROM aave_borrowers ORDER BY last_checked_at NULLS FIRST,last_seen_block DESC LIMIT %s",(max_accounts,))
         due_borrowers=[Web3.to_checksum_address(row[0]) for row in cur.fetchall()]
