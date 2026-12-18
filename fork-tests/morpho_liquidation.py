@@ -227,7 +227,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     markets, next_market_cursor = _markets(market_limit, market_cursor)
     _set_cursor(store, "markets", next_market_cursor)
     block = w3.eth.block_number
-    seen = verified = unhealthy = errors = markets_processed = 0
+    seen = verified = unhealthy = errors = market_skips = markets_processed = 0
     for market in markets:
         raw_market_id = str(market.get("market_id") or market.get("id") or market.get("uniqueKey") or "")
         # API variants may expose a chain-qualified selector; persist only the bytes32 id.
@@ -279,14 +279,23 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                        status=EXCLUDED.status,evidence=EXCLUDED.evidence,observed_at=now()""",
                       (market_id,address,str(int(pos[1])),str(int(pos[2])),indexed_block,block,healthy,status,json.dumps(evidence)))
         except Exception as exc:
-            errors += 1
-            # Keep one bounded error per market; never turn partial API data into an executable candidate.
-            store.artifact(run_id, "morpho_scan_error", f"{market_id}.json",
-                           json.dumps({"market_id":market_id,"error":type(exc).__name__,"message":str(exc)[:500]}))
+            message = str(exc)
+            lowered = message.lower()
+            is_market_skip = (type(exc).__name__ == "BadFunctionCallOutput" or
+                "price too old" in lowered or "stale price" in lowered or
+                "oracle returned a zero price" in lowered or "execution reverted" in lowered)
+            artifact_type = "morpho_market_skip" if is_market_skip else "morpho_scan_error"
+            if is_market_skip:
+                market_skips += 1
+            else:
+                errors += 1
+            # Market-specific stale/invalid oracle states are skips, not worker failures.
+            store.artifact(run_id, artifact_type, f"{market_id}.json",
+                           json.dumps({"market_id":market_id,"error":type(exc).__name__,"message":message[:500]}))
     return {"ok": markets_processed > 0 or not markets, "chain_id":137, "block_number":block,
         "markets_scanned":len(markets), "markets_processed":markets_processed,
         "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
-        "market_errors":errors, "market_errors_nonfatal":True,
+        "market_errors":errors, "market_skips":market_skips,
         "execution_enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
         "broadcast":False, "note":"Discovery is read-only. The separate guarded executor rechecks health, sizes, quotes, simulates and enforces gas/profit gates before any broadcast."}
 
