@@ -136,6 +136,7 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event AssetPermissionChanged(address indexed asset, bool allowed);
     event PauseChanged(bool paused);
+    event TokenRescued(address indexed token, address indexed recipient, uint256 amount);
     event LiquidationStarted(bytes32 indexed planHash, address indexed pool, address indexed borrower, address debtAsset, uint256 debtBorrowed);
     event LiquidationExecuted(
         address indexed borrower,
@@ -204,6 +205,17 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
     function setPaused(bool value) external onlyOwner onlyWhenIdle {
         paused = value;
         emit PauseChanged(value);
+    }
+
+    function rescueToken(address token, uint256 amount)
+        external
+        onlyOwner
+        onlyWhenIdle
+        nonReentrant
+    {
+        if (token == address(0) || token.code.length == 0 || amount == 0) revert InvalidConfiguration();
+        _safeTransfer(token, owner, amount);
+        emit TokenRescued(token, owner, amount);
     }
 
     function transferOwnership(address newOwner) external onlyOwner onlyWhenIdle {
