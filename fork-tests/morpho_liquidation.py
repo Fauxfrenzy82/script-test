@@ -260,27 +260,5 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     return {"ok": errors == 0, "chain_id":137, "block_number":block, "markets_scanned":len(markets),
         "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
         "market_errors":errors, "execution_enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
-        "broadcast":False, "note":"Health reproduces Morpho Blue accrued-debt and oracle/LLTV math from current on-chain reads. Unhealthy candidates are discovery results only; exact sizing, swap quote, simulation and contract deployment remain mandatory gates."}
+        "broadcast":False, "note":"Discovery is read-only. The separate guarded executor rechecks health, sizes, quotes, simulates and enforces gas/profit gates before any broadcast."}
 
-def morpho_execution_readiness(store) -> dict[str, Any]:
-    """Report every missing live-execution prerequisite; never broadcasts."""
-    _ensure_schema(store)
-    address = os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS", "")
-    deployment = None
-    if address:
-        try:
-            w3=Web3(Web3.HTTPProvider(_rpc_url(),request_kwargs={"timeout":10}))
-            code=w3.eth.get_code(Web3.to_checksum_address(address))
-            deployment={"address":Web3.to_checksum_address(address),"chain_id":w3.eth.chain_id,
-                        "bytecode_bytes":len(code),"code_present":bool(code)}
-        except Exception as exc:
-            deployment={"code_present":False,"error":type(exc).__name__}
-    missing=[]
-    if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"): missing.append("dedicated Morpho execution flag is disabled")
-    if not address or not deployment or not deployment.get("code_present"): missing.append("verified Morpho executor address/bytecode")
-    if not os.getenv("POLYGON_EXECUTION_PRIVATE_KEY"): missing.append("Polygon signer key")
-    if not os.getenv("MORPHO_SWAP_QUOTE_ADAPTER"): missing.append("configured and tested swap quote adapter")
-    if not os.getenv("MORPHO_MAX_GAS_WEI"): missing.append("explicit maximum gas price/transaction budget")
-    if not os.getenv("MORPHO_MIN_NET_PROFIT_USD"): missing.append("explicit minimum net-profit threshold")
-    return {"ok":not missing,"chain_id":137,"executor":deployment,"missing":missing,
-            "broadcast_enabled":False,"reason":"Live submission remains separately gated until calldata sizing, quote, simulation and receipt reconciliation are implemented."}
