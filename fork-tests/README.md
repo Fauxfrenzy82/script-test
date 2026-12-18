@@ -220,3 +220,11 @@ The executor fails closed on wrong chain ID, absent contract/token bytecode, mal
 - Aave borrower indexing now retries its bounded Borrow-event scan across configured Polygon RPC, PublicNode, dRPC, LlamaRPC and Ankr when an endpoint rejects log queries. Subsequent account reads use the provider that completed the log scan.
 - The default Aave interval is five minutes, offset after the heavier quote scan. Each pass indexes up to 25,000 blocks in 5,000-block chunks and checks at most 10 borrowers. All limits are configurable through `AAVE_SCAN_INTERVAL_SECONDS`, `AAVE_LOG_SCAN_MAX_BLOCKS`, `AAVE_LOG_SCAN_CHUNK` and `AAVE_MAX_ACCOUNTS_PER_SCAN`.
 - This reduces the 429/rate-limit pressure seen when Aave log indexing overlapped with the 180-cycle quote scan. Initial historical indexing is incremental; the returned cursor shows progress and the borrower queue is revisited for fresh health factors.
+
+
+## Batched strategy allowlist activation
+
+- Aave, Morpho liquidation and Morpho arbitrage contracts now expose bounded batch allowlist setters to reduce setup transactions.
+- The protected `POST /strategies/allowlist-sync` endpoint requires the explicit body confirmation `CONFIGURE_POLYGON_STRATEGY_ALLOWLISTS`. It derives a curated token set from active Aave reserve symbols (USDC, USDC.e, USDT, WETH, WMATIC/WPOL, DAI, WBTC), verifies token bytecode, then configures Aave/Morpho assets and the arbitrage token set plus QuickSwap V2, Sushi V2 and Uniswap V3 routers.
+- It refuses unverified deployments, owner mismatches, gas above the configured 100 gwei ceiling, oversized batches or insufficient wallet POL reserve. It simulates each admin call and waits for three confirmations. No allowlist transaction runs automatically.
+- Morpho market IDs remain a separate evidence-based allowlist: KRATOS must only approve a market after its token/market metadata and live opportunity evidence are verified.
