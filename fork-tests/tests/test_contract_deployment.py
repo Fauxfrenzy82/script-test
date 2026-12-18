@@ -28,7 +28,7 @@ class ContractDeploymentGuardTests(unittest.TestCase):
         private_key="0x"+"0"*63+"1"
         account=w3.eth.account.from_key(private_key)
         with patch.dict(os.environ, {"POLYGON_EXECUTION_PRIVATE_KEY":private_key}, clear=True):
-            derived=w3.eth.account.from_key(os.environ["POLYGON_EXECUTION_PRIVATE_KEY"]).address
+            derived=deployment._account_from_key(w3,os.environ["POLYGON_EXECUTION_PRIVATE_KEY"]).address
             self.assertEqual(derived, account.address)
             self.assertNotIn("EXECUTOR_OWNER", os.environ)
 
