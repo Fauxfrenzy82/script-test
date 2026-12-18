@@ -240,3 +240,10 @@ Aave's historical borrower index uses bounded `eth_getLogs` requests and include
 - A dedicated activation scheduler runs every 10 minutes but is disabled by default (`KRATOS_STRATEGY_ACTIVATION_ENABLED=false`). When explicitly enabled, separate flags authorize deployment of the Aave liquidator (`KRATOS_AAVE_AUTO_DEPLOY=true`) and Morpho arbitrage executor (`KRATOS_MORPHO_ARB_AUTO_DEPLOY=true`). Deployments still pass the existing Polygon deployment readiness checks and gas-price cap.
 - Once the Morpho liquidator, Aave liquidator and arbitrage executor are all verified, an additional explicit flag (`KRATOS_STRATEGY_ALLOWLIST_SYNC_ENABLED=true`) plus the exact confirmation setting `KRATOS_STRATEGY_ALLOWLIST_SYNC_CONFIRMATION=CONFIGURE_POLYGON_STRATEGY_ALLOWLISTS` authorizes batched asset/router setup and evidence-gated Morpho market permissions.
 - This scheduler never enables Aave or arbitrage live execution. `KRATOS_AAVE_EXECUTION_ENABLED` and `KRATOS_ARBITRAGE_EXECUTION_ENABLED` remain separate, false-by-default controls; live broadcasts also require the Polygon private submission endpoint.
+
+
+## Aave discovery coverage when archive RPC is unavailable
+
+- If `AAVE_ARCHIVE_RPC_URL` is configured, Aave starts from the Polygon V3 Pool creation block and incrementally backfills full borrower history.
+- Without an archive endpoint, the first pass intentionally starts from the most recent 9,000 Polygon blocks (configurable up to 10,000), then tracks new Borrow events continuously. The worker reports `recent_window_then_live` rather than claiming full historical coverage. This allows keyless discovery to operate without silently pretending to have indexed older open positions.
+- To obtain complete historical borrower coverage, configure a Polygon archive RPC in `AAVE_ARCHIVE_RPC_URL`; this is a read-only endpoint and is separate from the private transaction submission endpoint.
