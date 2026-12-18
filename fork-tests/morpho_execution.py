@@ -249,12 +249,26 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   raise RuntimeError("Liquidation receipt was reorganized before confirmation")
  receipt=canonical
  events=executor.events.LiquidationExecuted().process_receipt(receipt)
- if not events: raise RuntimeError("Successful receipt missing LiquidationExecuted event")
- gross=int(events[0]["args"]["netProfit"])
  gas_wei=int(receipt.gasUsed)*int(receipt.effectiveGasPrice)
- # Refresh spot prices after confirmation; if unavailable, never count an unpriced result as profitable.
- debt_usd=_price_usd(debt)
- native_usd=_price_usd(WMATIC)
+ if not events:
+  with store.connect() as conn:
+   conn.execute("""INSERT INTO morpho_liquidation_attempts
+    (market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,contract_address,
+     repay_shares,repay_assets,flash_loan_amount,evidence)
+    VALUES(%s,%s,'confirmed_unverified',%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+    ON CONFLICT(tx_hash) DO NOTHING""",
+    (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),
+     executor.address,str(repay_shares),str(repay_assets),str(flash_amount),
+     json.dumps({"reason":"missing LiquidationExecuted event"})))
+  return {"status":"confirmed_unverified","tx_hash":tx_hex,"counts_toward_ten":False}
+ gross=int(events[0]["args"]["netProfit"])
+ try:
+  debt_usd=_price_usd(debt)
+  native_usd=_price_usd(WMATIC)
+  price_basis="post_receipt"
+ except Exception:
+  # Preserve a complete audit if the price service has a transient outage after mining.
+  price_basis="pretrade_fallback"
  gas_usd=Decimal(gas_wei)/Decimal(10**18)*native_usd
  gross_usd=Decimal(gross)/Decimal(10**debt_decimals)*debt_usd
  net_usd=gross_usd-gas_usd
@@ -266,7 +280,8 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
    (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),str(gross),str(net_usd),
     executor.address,str(repay_shares),str(repay_assets),str(flash_amount),
     json.dumps({"gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"debt_token":debt,
-     "debt_token_decimals":debt_decimals,"native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd)})))
+     "debt_token_decimals":debt_decimals,"native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd),
+     "price_basis":price_basis})))
  _candidate_status(store,market_id,borrower,"executed")
  return {"status":"confirmed","tx_hash":tx_hex,"block_number":int(receipt.blockNumber),
   "gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"realized_net_profit_usd":str(net_usd),
