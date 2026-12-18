@@ -173,3 +173,12 @@ After a confirmed claim, reward tokens remain in the execution wallet. No treasu
 Live execution is disabled unless `KRATOS_EXECUTION_ENABLED=true`. Required Render variable: `POLYGON_EXECUTION_PRIVATE_KEY`. `REWARD_WALLET_ADDRESS` is optional; the worker derives the public address internally from the key when absent, and validates equality when present. The key remains in Render's secret store and is never logged or returned. The scheduler checks every five minutes and shares a mutex with reward discovery to prevent overlapping reward operations.
 
 The executor fails closed on wrong chain ID, absent contract/token bytecode, malformed proof, unpriced/stale reward token, missing POL price, failed `eth_call`, excessive estimated gas, insufficient native gas balance, or insufficient net USD value. Claimed tokens stay in the execution wallet. Default economics controls are a $0.05 minimum estimated net claim value and a $0.10 maximum estimated claim gas cost. These are configurable, not promises of profit. The first adapter is Merkl on Polygon; no other protocol is considered executable merely because it appears in discovery data.
+
+
+## Aave V3 Polygon liquidation discovery
+
+- The Aave adapter indexes Pool `Borrow` events from the verified Polygon Pool creation block, persists its log cursor and borrower set, and rechecks a bounded queue of accounts every scan.
+- Each account is re-read through the Aave Pool and Protocol Data Provider at one pinned Polygon block. The scanner checks health factor, actual reserve balances, collateral-enabled flags, current reserve configuration, Aave oracle prices, available Pool flash liquidity, current flash-loan premium, and Uniswap V3 QuoterV2 output.
+- The scanner applies the Aave close-factor threshold as a conservative research estimate, calculates a collateral amount with the configured liquidation bonus, and subtracts estimated POL gas. Candidate rows are evidence, not execution permission.
+- Aave discovery runs independently every 120 seconds by default (`AAVE_SCAN_INTERVAL_SECONDS`). Historical event indexing is incremental and its cursor/backfill progress is exposed in the scheduler result.
+- Aave live execution remains disabled. The existing Aave executor has no automatic borrower/plan submission adapter yet; exact liquidation-call simulation, reserve/close-factor rounding validation, contract deployment, token allowlists, and wallet gas controls remain mandatory before enabling it.
