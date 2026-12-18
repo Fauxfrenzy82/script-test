@@ -45,6 +45,7 @@ contract KratosFlashLoanExecutorTest is Test {
     KratosFlashLoanExecutor executor;
 
     function setUp() public {
+        vm.chainId(137);
         token = new MockERC20();
         morpho = new MockMorpho();
         aave = new MockAavePool();
@@ -73,6 +74,39 @@ contract KratosFlashLoanExecutorTest is Test {
         executor.executeAaveFlashLoanSimple(address(token), 100, address(token), 10, _profitCall(11));
         assertEq(token.balanceOf(address(aave)), 1_001);
         assertEq(token.balanceOf(address(this)), 10);
+    }
+
+    function testConstructorRejectsWrongChain() public {
+        vm.chainId(1);
+        vm.expectRevert(
+            abi.encodeWithSelector(KratosFlashLoanExecutor.UnsupportedChain.selector, uint256(1))
+        );
+        new KratosFlashLoanExecutor(address(this), address(morpho), address(aave));
+    }
+
+    function testConstructorRejectsProviderWithoutCode() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(KratosFlashLoanExecutor.InvalidProvider.selector, address(0x1234))
+        );
+        new KratosFlashLoanExecutor(address(this), address(0x1234), address(aave));
+    }
+
+    function testConstructorRequiresAtLeastOneProvider() public {
+        vm.expectRevert(KratosFlashLoanExecutor.InvalidConfiguration.selector);
+        new KratosFlashLoanExecutor(address(this), address(0), address(0));
+    }
+
+    function testAllowedTargetsAndTokensMustHaveCode() public {
+        vm.expectRevert(KratosFlashLoanExecutor.InvalidConfiguration.selector);
+        executor.setAllowedTarget(address(0x1234), true);
+        vm.expectRevert(KratosFlashLoanExecutor.InvalidConfiguration.selector);
+        executor.setAllowedToken(address(0x1234), true);
+    }
+
+    function testPauseBlocksExecution() public {
+        executor.setPaused(true);
+        vm.expectRevert(KratosFlashLoanExecutor.PausedExecution.selector);
+        executor.executeMorphoFlashLoan(address(token), 100, address(token), 1, _profitCall(2));
     }
 
     function testOwnerGateBlocksOtherCallers() public {
