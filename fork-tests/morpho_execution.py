@@ -44,6 +44,7 @@ EXECUTOR_ABI = [
  {"type":"function","name":"allowedAsset","stateMutability":"view","inputs":[{"name":"asset","type":"address"}],"outputs":[{"type":"bool"}]},
  {"type":"function","name":"morpho","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
  {"type":"function","name":"swapRouter","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
+ {"type":"function","name":"setAssetAllowed","stateMutability":"nonpayable","inputs":[{"name":"asset","type":"address"},{"name":"allowed","type":"bool"}],"outputs":[]},
  {"type":"event","name":"LiquidationExecuted","anonymous":False,"inputs":[
   {"indexed":True,"name":"marketId","type":"bytes32"},{"indexed":True,"name":"borrower","type":"address"},
   {"indexed":True,"name":"loanToken","type":"address"},{"indexed":False,"name":"collateralToken","type":"address"},
@@ -322,6 +323,49 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
  result["ok"]=not missing
  result["broadcast_enabled"]=bool(result["ok"] and _truth("KRATOS_MORPHO_EXECUTION_ENABLED"))
  return result
+
+
+def configure_morpho_allowlist(store, assets: list[str]) -> dict[str, Any]:
+ if not assets or len(assets)>50: raise ValueError("Provide 1 to 50 explicit token addresses")
+ rpc=os.getenv("POLYGON_RPC_URL"); key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+ address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
+ if not rpc or not key or not address: raise RuntimeError("Missing Polygon RPC, signer or executor")
+ w3=Web3(Web3.HTTPProvider(rpc,request_kwargs={"timeout":15}))
+ if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID: raise RuntimeError("Polygon RPC/chain check failed")
+ account=w3.eth.account.from_key(key)
+ executor=w3.eth.contract(address=Web3.to_checksum_address(address),abi=EXECUTOR_ABI)
+ if executor.functions.owner().call().lower()!=account.address.lower(): raise RuntimeError("Signer is not executor owner")
+ results=[]
+ for raw in assets:
+  token=Web3.to_checksum_address(raw)
+  if not w3.eth.get_code(token): raise ValueError("Allowlist token has no Polygon bytecode: "+token)
+  w3.eth.contract(address=token,abi=ERC20_ABI).functions.decimals().call()
+  if executor.functions.allowedAsset(token).call():
+   results.append({"asset":token,"status":"already_allowed"}); continue
+  fn=executor.functions.setAssetAllowed(token,True)
+  tx={"from":account.address,"chainId":CHAIN_ID,
+      "nonce":w3.eth.get_transaction_count(account.address,"pending"),
+      "gasPrice":int(w3.eth.gas_price)}
+  gas=int(fn.estimate_gas(tx))*6//5
+  cap=int(os.getenv("MORPHO_ADMIN_MAX_GAS_UNITS","150000"))
+  if gas>cap: raise RuntimeError("Allowlist transaction exceeds gas cap")
+  tx["gas"]=gas
+  fn.call(tx)
+  signed=w3.eth.account.sign_transaction(fn.build_transaction(tx),private_key=key)
+  tx_hash=w3.eth.send_raw_transaction(signed.raw_transaction)
+  receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
+  if int(receipt.status)!=1: raise RuntimeError("Allowlist transaction reverted for "+token)
+  txid=tx_hash.hex()
+  if not txid.startswith("0x"): txid="0x"+txid
+  results.append({"asset":token,"status":"allowed","tx_hash":txid,"block_number":int(receipt.blockNumber)})
+  with store.connect() as conn:
+   conn.execute("""CREATE TABLE IF NOT EXISTS morpho_executor_admin_events
+    (event_id bigserial PRIMARY KEY,created_at timestamptz DEFAULT now(),action text NOT NULL,
+     asset_address text NOT NULL,tx_hash text UNIQUE,block_number bigint,evidence jsonb NOT NULL DEFAULT '{}'::jsonb)""")
+   conn.execute("""INSERT INTO morpho_executor_admin_events(action,asset_address,tx_hash,block_number,evidence)
+    VALUES('allow_asset',%s,%s,%s,%s::jsonb) ON CONFLICT(tx_hash) DO NOTHING""",
+    (token,txid,int(receipt.blockNumber),json.dumps({"executor":address,"owner":account.address})))
+ return {"ok":True,"executor":address,"owner":account.address,"results":results}
 
 
 def morpho_profit_milestone(store) -> dict[str, Any]:
