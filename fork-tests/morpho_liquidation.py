@@ -119,6 +119,10 @@ CREATE INDEX IF NOT EXISTS morpho_candidates_status_idx
 CREATE TABLE IF NOT EXISTS morpho_scan_cursors (
  cursor_key text PRIMARY KEY, cursor_value text, updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS morpho_market_allowlist (
+ market_id text PRIMARY KEY, approved_at timestamptz NOT NULL DEFAULT now(),
+ approved_by text NOT NULL DEFAULT 'operator', enabled boolean NOT NULL DEFAULT true
+);
 CREATE TABLE IF NOT EXISTS morpho_liquidation_attempts (
  attempt_id bigserial PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
  market_id text NOT NULL, borrower_address text NOT NULL, status text NOT NULL,
