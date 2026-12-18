@@ -1,6 +1,6 @@
 """Controlled on-demand deployment of reviewed KRATOS contracts to Polygon PoS."""
 from __future__ import annotations
-import json, os, re, subprocess, time
+import json, os, re, subprocess, time, threading
 from pathlib import Path
 from web3 import Web3
 
@@ -14,7 +14,9 @@ TARGETS={
     MORPHO:{"script":"script/DeployKratosMorphoLiquidator.s.sol:DeployKratosMorphoLiquidator",
             "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator"},
 }
-ADDRESS_RE=re.compile(r"Deployed to:\\s*(0x[a-fA-F0-9]{40})")
+ADDRESS_RE=re.compile(r"Deployed to:\s*(0x[a-fA-F0-9]{40})")
+TX_RE=re.compile(r"Transaction hash:\s*(0x[a-fA-F0-9]{64})")
+_DEPLOY_LOCK=threading.Lock()
 
 class DeploymentError(RuntimeError): pass
 
@@ -72,6 +74,13 @@ def _run(cmd,env,timeout):
     return output
 
 def deploy(store,kind,confirmation):
+    if not _DEPLOY_LOCK.acquire(blocking=False): raise DeploymentError("Another contract deployment is already running")
+    try:
+        return _deploy_locked(store,kind,confirmation)
+    finally:
+        _DEPLOY_LOCK.release()
+
+def _deploy_locked(store,kind,confirmation):
     if kind not in TARGETS: raise DeploymentError("Unsupported contract target")
     if confirmation!="DEPLOY_POLYGON_MAINNET": raise DeploymentError("Explicit deployment confirmation phrase missing")
     status=readiness(kind)
@@ -96,6 +105,11 @@ def deploy(store,kind,confirmation):
     if not match:
         raise DeploymentError("Broadcast returned without a parseable deployment address; inspect deployment logs")
     address=Web3.to_checksum_address(match.group(1))
+    tx_match=TX_RE.search(output)
+    tx_hash=tx_match.group(1) if tx_match else None
+    receipt=w3.eth.get_transaction_receipt(tx_hash) if tx_hash else None
+    if receipt is not None and receipt.status != 1:
+        raise DeploymentError("Deployment transaction receipt reports failure")
     code=w3.eth.get_code(address)
     if not code:
         raise DeploymentError("Deployment address has no runtime bytecode; not registering as deployed")
@@ -107,11 +121,11 @@ def deploy(store,kind,confirmation):
           VALUES (%s,%s,'polygon',137,%s,%s,%s,%s,%s,%s,%s,'verified',%s)
           ON CONFLICT (chain_id,contract_address) DO NOTHING""",
           (kind,config["contract"],address,account.address,Web3.to_checksum_address(env["EXECUTOR_OWNER"]),
-           None,w3.eth.block_number,code_hash,len(code),
+           tx_hash,receipt.blockNumber if receipt is not None else w3.eth.block_number,code_hash,len(code),
            json.dumps({"unit_test":"passed","build":"passed","deployment_seconds":round(time.time()-started,2)})))
     return {"ok":True,"status":"verified","contract":config["contract"],"chain_id":137,
         "address":address,"deployer":account.address,"owner":Web3.to_checksum_address(env["EXECUTOR_OWNER"]),
-        "block_number":w3.eth.block_number,"runtime_bytecode_bytes":len(code),
+        "block_number":receipt.blockNumber if receipt is not None else w3.eth.block_number,"transaction_hash":tx_hash,"runtime_bytecode_bytes":len(code),
         "runtime_bytecode_hash":code_hash,"build":"passed","unit_tests":"passed",
         "broadcast_output":output[-5000:]}
 
