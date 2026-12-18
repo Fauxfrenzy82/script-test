@@ -27,7 +27,10 @@ The contract itself also checks Morpho market parameters, allowlisted assets, fl
 ## Configuration required before live execution
 
 - `POLYGON_RPC_URL`, `POLYGON_EXECUTION_PRIVATE_KEY`
-- `KRATOS_MORPHO_EXECUTOR_ADDRESS` (must be deployed on Polygon with verified bytecode)
+- `KRATOS_MORPHO_EXECUTOR_ADDRESS` (may be resolved from the verified Neon deployment registry).
+- `KRATOS_CONTRACT_DEPLOYMENTS_ENABLED=true` and `KRATOS_MORPHO_AUTO_DEPLOY=true` enable the guarded one-time startup deployment path. The manager runs Foundry build/tests, verifies the signer/owner and POL funding, broadcasts, checks the receipt/bytecode, and records the deployment. It skips deployment if a verified registry record already exists.
+- `MORPHO_ALLOWED_ASSETS`: comma-separated token addresses to sync into the executor's owner-controlled token allowlist after deployment.
+- `MORPHO_ALLOWED_MARKETS`: comma-separated market IDs to sync into the Neon market allowlist.
 - `KRATOS_MORPHO_EXECUTION_ENABLED` (defaults false)
 - `MORPHO_MAX_GAS_PRICE_WEI`, `MORPHO_MAX_GAS_UNITS`, `MORPHO_MAX_GAS_USD`
 - `MORPHO_MIN_NET_PROFIT_USD` (defaults to $5 in the execution planner, but set explicitly for readiness)
@@ -46,4 +49,4 @@ The contract itself also checks Morpho market parameters, allowlisted assets, fl
 
 ## Safety boundary
 
-No trade is sent unless the dedicated Morpho flag is true and every readiness check passes. An unhealthy candidate is not itself a profitable opportunity. A missing quote, stale USD price, unsupported token, non-allowlisted asset, gas cap breach, insufficient POL, failed simulation, or unhealthy-state change causes a skip. Discord remains intentionally unconfigured until ten confirmed profitable transactions.
+No trade is sent unless the dedicated Morpho flag is true and every readiness check passes, including a verified executor registry record, an explicitly approved market, and both market tokens being allowlisted on the contract. An unhealthy candidate is not itself a profitable opportunity. A missing quote, stale USD price, unsupported token, non-allowlisted asset, gas cap breach, insufficient POL, failed simulation, or unhealthy-state change causes a skip. Discord remains intentionally unconfigured until ten confirmed profitable transactions.
