@@ -11,6 +11,7 @@ from typing import Any
 import requests
 from web3 import Web3
 from wallet_keys import resolve_polygon_execution_key
+from private_tx import private_submission_status, send_private_raw_transaction
 from web3.middleware import ExtraDataToPOAMiddleware
 
 CHAIN_ID = 137
@@ -240,7 +241,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  with _NONCE_LOCK:
   tx["nonce"]=w3.eth.get_transaction_count(account.address,"pending")
   signed=w3.eth.account.sign_transaction(call.build_transaction(tx),private_key=raw)
-  tx_hash=w3.eth.send_raw_transaction(signed.raw_transaction)
+  tx_hash=send_private_raw_transaction(signed.raw_transaction)
  tx_hex=tx_hash.hex()
  if not tx_hex.startswith("0x"): tx_hex="0x"+tx_hex
  receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
@@ -362,6 +363,8 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"): missing.append("dedicated Morpho execution flag is disabled")
  if not rpc: missing.append("Polygon RPC URL")
+ private_status=private_submission_status()
+ if not private_status["ok"]: missing.append("Polygon private transaction submission: "+private_status["reason"])
  if not key: missing.append("Polygon signer key")
  if not address: missing.append("deployed Morpho executor address")
  if not os.getenv("MORPHO_MAX_GAS_PRICE_WEI"): missing.append("explicit maximum gas price")

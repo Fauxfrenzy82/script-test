@@ -13,6 +13,7 @@ from typing import Any
 
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
+from collectors import http_json
 
 CHAIN_ID = 137
 POOL = Web3.to_checksum_address("0x794a61358D6845594F94dc1DB02A252b5b4814aD")
@@ -209,10 +210,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     gas_price=int(w3.eth.gas_price)
     price_payload={}
     try:
-        import requests
-        response=requests.get("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=12)
-        response.raise_for_status()
-        price_payload=response.json()
+        price_payload=http_json("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=12)
     except Exception:
         price_payload={}
     pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
