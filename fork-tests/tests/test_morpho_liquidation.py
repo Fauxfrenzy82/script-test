@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from morpho_liquidation import _truth, _market_params, CHAIN_ID, MORPHO_POLYGON
+from morpho_execution import liquidation_incentive_factor_wad, shares_to_assets_up, seized_assets_for_repay
 
 class MorphoLiquidationTests(unittest.TestCase):
     def test_polygon_constants(self):
@@ -13,6 +14,20 @@ class MorphoLiquidationTests(unittest.TestCase):
         params = _market_params(("0x"+"1"*40, "0x"+"2"*40, "0x"+"3"*40, "0x"+"4"*40, 860000000000000000))
         self.assertEqual(params[-1], 860000000000000000)
         self.assertEqual(len(params), 5)
+
+    def test_morpho_liquidation_incentive_factor(self):
+        lif = liquidation_incentive_factor_wad(860000000000000000)
+        self.assertGreater(lif, 1040000000000000000)
+        self.assertLess(lif, 1050000000000000000)
+        self.assertEqual(liquidation_incentive_factor_wad(10**18), 10**18 * 10**18 // (3*10**17 + 7*10**17))
+
+    def test_share_to_assets_rounds_up(self):
+        self.assertEqual(shares_to_assets_up(1, 10, 3), 4)
+        self.assertEqual(shares_to_assets_up(3, 10, 3), 10)
+
+    def test_seized_assets_uses_oracle_scale(self):
+        result = seized_assets_for_repay(100, 1040000000000000000, 10**36)
+        self.assertEqual(result, 104)
 
     def test_execution_flag_defaults_off(self):
         with patch.dict(os.environ, {}, clear=True):
