@@ -186,6 +186,28 @@ contract KratosAaveLiquidatorTest is Test {
         assertEq(collateral.allowance(address(executor), address(router)), 0, "router allowance reset");
     }
 
+    function testFuzzNetProfitIncludesFlashLoanPremium(uint256 amount, uint256 premiumBps) public {
+        vm.assume(amount >= 10_000 && amount <= 100_000);
+        vm.assume(premiumBps >= 1 && premiumBps <= 100);
+
+        pool.setPremiumBps(premiumBps);
+        uint256 premium = (amount * premiumBps) / 10_000;
+        uint256 minProfit = 1_000;
+        uint256 output = amount + premium + minProfit + 1;
+        router.setOutputAmount(output);
+
+        KratosAaveLiquidator.LiquidationPlan memory plan = _plan(minProfit);
+        plan.debtToCover = amount;
+        plan.amountOutMinimum = output;
+
+        vm.prank(owner);
+        uint256 profit = executor.executeLiquidation(plan);
+
+        assertEq(profit, minProfit + 1);
+        assertEq(debt.balanceOf(owner), minProfit + 1);
+        assertEq(debt.balanceOf(address(executor)), 1_234);
+    }
+
     function testRevertsWhenMinimumProfitIsNotMet() public {
         vm.prank(owner);
         vm.expectRevert(
