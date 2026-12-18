@@ -1,28 +1,46 @@
 # KRATOS Polygon Morpho Blue liquidation worker
 
-## Current implementation
+## Discovery
 
-- Polls the public Morpho Blue Read API for Polygon markets and each market's non-zero borrow positions.
-- Re-reads each candidate position and market parameters against Polygon Morpho Blue.
-- Calls Morpho's on-chain `isHealthy` check; indexed API rows are discovery hints, never liquidation authorization.
-- Persisting candidate evidence, indexed block, verified block, and current health state in Neon.
-- Scheduler runs independently at `MORPHO_SCAN_INTERVAL_SECONDS` (default 120 seconds).
-- `GET /morpho/candidates` returns recent unhealthy candidates.
-- Authenticated `GET /morpho/execution-readiness` reports missing live-execution prerequisites.
+- Lists Polygon Morpho Blue markets and paginates the public borrower-position endpoint.
+- Treats indexed API positions as candidate hints only.
+- Re-reads market parameters, current borrower position, market debt totals, IRM rate and oracle price on Polygon.
+- Reconstructs accrued debt with Morpho's Taylor-compounded interest approximation and evaluates LLTV health.
+- Persists candidate evidence, indexed block and verification block in Neon.
+- Runs on the independent `MORPHO_SCAN_INTERVAL_SECONDS` schedule (default 120 seconds).
 
-## Critical execution boundary
+## Execution path
 
-This worker is currently a discovery and verification service. It deliberately does not sign or broadcast liquidations. The existing Solidity executor is not enough to create a profitable liquidation: a production adapter still needs seize-exact sizing, a live executable swap quote compatible with the executor's Uniswap V3 router, a conservative debt-token minimum-profit calculation that includes native POL gas, final calldata simulation, nonce coordination, transaction submission, and receipt/reorg reconciliation.
+When `KRATOS_MORPHO_EXECUTION_ENABLED=true`, the worker:
+1. Re-reads each candidate's position and current market state from Polygon.
+2. Rejects positions that are no longer unhealthy.
+3. Sizes a bounded partial repayment by debt shares and rounds assets up.
+4. Computes the Morpho liquidation incentive factor and estimated seized collateral.
+5. Quotes collateral-to-debt and native POL-to-debt swaps across Uniswap V3 fee tiers using Polygon QuoterV2.
+6. Requires explicit USD token prices, minimum net profit, gas price/units/USD caps, and slippage bounds.
+7. Estimates gas, checks wallet funding, simulates the exact final calldata with `eth_call`, then signs and submits.
+8. Waits for a receipt, parses the executor event, calculates realized net USD P/L after actual POL gas, and stores the transaction audit.
+9. Counts only confirmed receipts with positive realized net USD profit toward the ten-transaction milestone.
 
-Do not set `KRATOS_MORPHO_EXECUTION_ENABLED=true` until those gates are implemented and tested. The legacy `KRATOS_EXECUTION_ENABLED` flag is not used by this Morpho worker. The first ten success counter must only count canonical Polygon receipts with positive realized net USD profit after gas and swap costs.
+The contract itself also checks Morpho market parameters, allowlisted assets, flash-loan callback authenticity, swap minimum output and minimum debt-token profit.
 
-## Configuration
+## Configuration required before live execution
 
-- `POLYGON_RPC_URL`: Polygon RPC with reliable current-state reads.
-- `MORPHO_READ_API_URL`: optional public Read API override; defaults to `https://api.morpho.org`.
-- `MORPHO_SCAN_MARKET_LIMIT`: maximum markets per scan (default 25).
-- `MORPHO_SCAN_BORROWERS_PER_MARKET`: maximum borrowers per market (default 100).
-- `MORPHO_SCAN_INTERVAL_SECONDS`: scan cadence (default 120).
-- `KRATOS_MORPHO_EXECUTOR_ADDRESS`: deployed executor address for readiness checks only.
+- `POLYGON_RPC_URL`, `POLYGON_EXECUTION_PRIVATE_KEY`
+- `KRATOS_MORPHO_EXECUTOR_ADDRESS` (must be deployed on Polygon with verified bytecode)
+- `KRATOS_MORPHO_EXECUTION_ENABLED` (defaults false)
+- `MORPHO_MAX_GAS_PRICE_WEI`, `MORPHO_MAX_GAS_UNITS`, `MORPHO_MAX_GAS_USD`
+- `MORPHO_MIN_NET_PROFIT_USD` (defaults to $5 in the execution planner, but set explicitly for readiness)
+- `MORPHO_MAX_SLIPPAGE_BPS`, `MORPHO_REPAY_BPS`
+- Owner must explicitly allowlist each loan and collateral token using authenticated `POST /morpho/allowlist` with JSON `{"assets":["0x..."]}`.
 
-No API key is required for the public borrower-position endpoint. Market health must still be revalidated on-chain immediately before any future transaction.
+## Authenticated operations
+
+- `GET /morpho/execution-readiness` — control-token protected, checks chain, signer/owner, deployed bytecode, protocol/router addresses, gas limits and enable flag.
+- `POST /morpho/allowlist` — control-token protected; sends owner-authorized token allowlist transactions and records them.
+- `GET /morpho/profit-milestone` — counts canonical confirmed transactions with positive realized net USD P/L.
+- `GET /morpho/candidates` — recent unhealthy discovery candidates.
+
+## Safety boundary
+
+No trade is sent unless the dedicated Morpho flag is true and every readiness check passes. An unhealthy candidate is not itself a profitable opportunity. A missing quote, stale USD price, unsupported token, non-allowlisted asset, gas cap breach, insufficient POL, failed simulation, or unhealthy-state change causes a skip. Discord remains intentionally unconfigured until ten confirmed profitable transactions.
