@@ -21,6 +21,12 @@ from web3 import Web3
 MORPHO_API = os.getenv("MORPHO_READ_API_URL", "https://api.morpho.org").rstrip("/")
 MORPHO_POLYGON = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
 CHAIN_ID = 137
+MULTICALL3 = Web3.to_checksum_address("0xca11bde05977b3631167028862be2a173976ca11")
+MULTICALL_ABI = [{"type":"function","name":"aggregate3","stateMutability":"payable","inputs":[
+ {"name":"calls","type":"tuple[]","components":[{"name":"target","type":"address"},
+  {"name":"allowFailure","type":"bool"},{"name":"callData","type":"bytes"}]}],
+ "outputs":[{"name":"returnData","type":"tuple[]","components":[
+  {"name":"success","type":"bool"},{"name":"returnData","type":"bytes"}]}]}]
 MORPHO_ABI = [
     {"type":"function","name":"market","stateMutability":"view","inputs":[{"name":"id","type":"bytes32"}],
      "outputs":[{"name":"totalSupplyAssets","type":"uint128"},{"name":"totalSupplyShares","type":"uint128"},
@@ -44,32 +50,59 @@ IRM_ABI = [{"type":"function","name":"borrowRateView","stateMutability":"view","
       {"name":"lastUpdate","type":"uint128"},{"name":"fee","type":"uint128"}]}],
     "outputs":[{"name":"","type":"uint256"}]}]
 
-def _health_onchain(w3, morpho, market_id: bytes, params: tuple, position: tuple) -> tuple[bool, dict]:
-    market = morpho.functions.market(market_id).call()
-    borrow_shares, collateral = int(position[1]), int(position[2])
-    if borrow_shares == 0:
-        return True, {"borrowed_assets": "0", "max_borrow_assets": "0", "reason": "no debt"}
-    total_borrow_assets, total_borrow_shares = int(market[2]), int(market[3])
-    elapsed = max(0, int(w3.eth.get_block("latest").timestamp) - int(market[4]))
+def _market_health_context(w3, morpho, market_id: bytes, params: tuple, block: int) -> dict:
+    market = morpho.functions.market(market_id).call(block_identifier=block)
+    timestamp = int(w3.eth.get_block(block)["timestamp"])
+    elapsed = max(0, timestamp - int(market[4]))
     rate = 0
     if params[3].lower() != "0x0000000000000000000000000000000000000000" and elapsed:
         irm = w3.eth.contract(address=Web3.to_checksum_address(params[3]), abi=IRM_ABI)
-        rate = int(irm.functions.borrowRateView(params, market).call())
+        rate = int(irm.functions.borrowRateView(params, market).call(block_identifier=block))
     first = rate * elapsed
-    second = first * first // (2 * 10**18)
-    third = second * first // (3 * 10**18)
-    compounded = first + second + (first * first * first // (6 * 10**36))
-    accrued_borrow_assets = total_borrow_assets + total_borrow_assets * compounded // 10**18
-    borrowed_assets = (borrow_shares * accrued_borrow_assets + total_borrow_shares - 1) // total_borrow_shares
+    compounded = first + first * first // (2 * 10**18) + first * first * first // (6 * 10**36)
+    total_borrow_assets = int(market[2])
+    accrued = total_borrow_assets + total_borrow_assets * compounded // 10**18
     oracle = w3.eth.contract(address=Web3.to_checksum_address(params[2]), abi=ORACLE_ABI)
-    price = int(oracle.functions.price().call())
-    collateral_value = collateral * price // 10**36
+    price = int(oracle.functions.price().call(block_identifier=block))
+    if price <= 0:
+        raise RuntimeError("Morpho market oracle returned a zero price")
+    return {"market": market, "elapsed": elapsed, "rate": rate,
+            "accrued_borrow_assets": accrued, "oracle_price": price, "block": block}
+
+def _health_from_context(context: dict, params: tuple, position: tuple) -> tuple[bool, dict]:
+    borrow_shares, collateral = int(position[1]), int(position[2])
+    if borrow_shares == 0:
+        return True, {"borrowed_assets": "0", "max_borrow_assets": "0", "reason": "no debt"}
+    market = context["market"]
+    total_borrow_shares = int(market[3])
+    if total_borrow_shares <= 0:
+        raise RuntimeError("Morpho market has borrow shares missing for a non-zero borrower")
+    borrowed_assets = (borrow_shares * int(context["accrued_borrow_assets"]) +
+                       total_borrow_shares - 1) // total_borrow_shares
+    collateral_value = collateral * int(context["oracle_price"]) // 10**36
     max_borrow_assets = collateral_value * int(params[4]) // 10**18
     return max_borrow_assets >= borrowed_assets, {
         "borrowed_assets": str(borrowed_assets), "max_borrow_assets": str(max_borrow_assets),
-        "oracle_price_1e36": str(price), "accrued_borrow_assets": str(accrued_borrow_assets),
-        "market_last_update": int(market[4]), "elapsed_seconds": elapsed,
-        "borrow_rate_per_second_wad": str(rate), "lltv_wad": str(params[4])}
+        "oracle_price_1e36": str(context["oracle_price"]),
+        "accrued_borrow_assets": str(context["accrued_borrow_assets"]),
+        "market_last_update": int(market[4]), "elapsed_seconds": context["elapsed"],
+        "borrow_rate_per_second_wad": str(context["rate"]), "lltv_wad": str(params[4]),
+        "verified_block": context["block"]}
+
+def _multicall_positions(w3, morpho, market_id: bytes, addresses: list[str], block: int) -> list[tuple | None]:
+    multicall = w3.eth.contract(address=MULTICALL3, abi=MULTICALL_ABI)
+    calls = [(MORPHO_POLYGON, True,
+              morpho.functions.position(market_id, Web3.to_checksum_address(address))._encode_transaction_data())
+             for address in addresses]
+    results = []
+    for start in range(0, len(calls), 200):
+        page = multicall.functions.aggregate3(calls[start:start+200]).call(block_identifier=block)
+        for success, data in page:
+            if not success:
+                results.append(None)
+            else:
+                results.append(tuple(w3.codec.decode(["uint256", "uint128", "uint128"], data)))
+    return results
 
 DDL = """
 CREATE TABLE IF NOT EXISTS morpho_liquidation_candidates (
@@ -162,6 +195,8 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     if not w3.is_connected() or int(w3.eth.chain_id) != CHAIN_ID:
         raise RuntimeError("Polygon RPC unavailable or chain ID mismatch")
     morpho = w3.eth.contract(address=MORPHO_POLYGON, abi=MORPHO_ABI)
+    if not w3.eth.get_code(MULTICALL3):
+        raise RuntimeError("Polygon Multicall3 deployment unavailable")
     market_limit = max(1, min(100, int(os.getenv("MORPHO_SCAN_MARKET_LIMIT", "25"))))
     borrower_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_BORROWERS_PER_MARKET", "100"))))
     market_cursor = _get_cursor(store, "markets")
@@ -181,20 +216,20 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             borrower_cursor = _get_cursor(store, "borrowers:" + market_id)
             borrowers, indexed_block, next_borrower_cursor = _borrowers(market_id, borrower_limit, borrower_cursor)
             _set_cursor(store, "borrowers:" + market_id, next_borrower_cursor)
-            params = _market_params(morpho.functions.idToMarketParams(bytes.fromhex(market_id[2:])).call())
-            for borrower in borrowers:
-                address = Web3.to_checksum_address(borrower["borrower_address"])
-                shares = int(borrower.get("borrow_shares") or 0)
-                collateral = int(borrower.get("collateral_assets") or 0)
+            market_bytes = bytes.fromhex(market_id[2:])
+            params = _market_params(morpho.functions.idToMarketParams(market_bytes).call(block_identifier=block))
+            health_context = _market_health_context(w3, morpho, market_bytes, params, block)
+            addresses = [Web3.to_checksum_address(row["borrower_address"]) for row in borrowers]
+            positions = _multicall_positions(w3, morpho, market_bytes, addresses, block)
+            for borrower, address, pos in zip(borrowers, addresses, positions):
+                if pos is None:
+                    continue
+                shares = int(pos[1])
+                collateral = int(pos[2])
                 if shares <= 0:
                     continue
                 seen += 1
-                # Read current position as well as health; API pagination is not a snapshot.
-                pos = morpho.functions.position(bytes.fromhex(market_id[2:]), address).call()
-                if int(pos[1]) <= 0:
-                    continue
-                healthy, health_evidence = _health_onchain(
-                    w3, morpho, bytes.fromhex(market_id[2:]), params, pos)
+                healthy, health_evidence = _health_from_context(health_context, params, pos)
                 verified += 1
                 status = "healthy" if healthy else "unhealthy_candidate"
                 unhealthy += int(not healthy)
