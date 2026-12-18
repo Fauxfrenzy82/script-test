@@ -75,6 +75,18 @@ _NONCE_LOCK = threading.Lock()
 def _truth(name: str) -> bool:
  return os.getenv(name,"false").strip().lower() in ("1","true","yes","on")
 
+def liquidation_incentive_factor_wad(lltv_wad: int) -> int:
+ denominator = (3*int(lltv_wad))//10 + 7*10**17
+ return min(115*10**16,10**36//denominator)
+
+def shares_to_assets_up(shares: int, total_assets: int, total_shares: int) -> int:
+ if total_shares <= 0: raise ValueError("total shares must be positive")
+ return (int(shares)*int(total_assets)+int(total_shares)-1)//int(total_shares)
+
+def seized_assets_for_repay(repay_assets: int, lif_wad: int, oracle_price: int) -> int:
+ if oracle_price <= 0: raise ValueError("oracle price must be positive")
+ return (int(repay_assets)*int(lif_wad)//10**18)*10**36//int(oracle_price)
+
 def _price_usd(address: str) -> Decimal:
  address = address.lower()
  url = "https://coins.llama.fi/prices/current/polygon:" + address
@@ -123,14 +135,14 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  bps=max(100,min(5000,int(os.getenv("MORPHO_REPAY_BPS","2000"))))
  repay_shares=max(1,borrow_shares*bps//10000)
  repay_shares=min(repay_shares,borrow_shares)
- repay_assets=(repay_shares*borrow_assets+int(state[3])-1)//int(state[3])
+ repay_assets=shares_to_assets_up(repay_shares,borrow_assets,int(state[3]))
  if repay_assets<=0: return {"status":"skip","reason":"zero repay"}
  oracle=w3.eth.contract(address=Web3.to_checksum_address(params[2]),abi=ORACLE_ABI)
  oracle_price=int(oracle.functions.price().call())
  lltv=int(params[4])
  # Morpho Blue liquidation incentive: min(1.15, 1/(0.3*LLTV+0.7)).
- lif=min(115*10**16,10**36//(3*lltv//10+7*10**17))
- seized=(repay_assets*lif//10**18)*10**36//oracle_price
+ lif=liquidation_incentive_factor_wad(lltv)
+ seized=seized_assets_for_repay(repay_assets,lif,oracle_price)
  if seized<=0 or seized>collateral: return {"status":"skip","reason":"computed seizure outside borrower collateral"}
  debt=Web3.to_checksum_address(params[0]); coll=Web3.to_checksum_address(params[1])
  debt_decimals=_token_decimals(w3,debt)
