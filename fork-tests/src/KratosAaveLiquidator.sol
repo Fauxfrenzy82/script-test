@@ -120,6 +120,7 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
     error UnauthorizedCallback();
     error UnexpectedFlashLoanBalance();
     error NoCollateralReceived();
+    error CollateralNotFullySwapped();
     error NoDebtRepaid();
     error InsufficientSwapOutput(uint256 received, uint256 minimum);
     error InsufficientProfit(uint256 available, uint256 required);
@@ -131,6 +132,7 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
     event AssetPermissionChanged(address indexed asset, bool allowed);
     event PauseChanged(bool paused);
+    event LiquidationStarted(bytes32 indexed planHash, address indexed pool, address indexed borrower, address debtAsset, uint256 debtBorrowed);
     event LiquidationExecuted(
         address indexed borrower,
         address indexed debtAsset,
@@ -159,6 +161,11 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
         _;
     }
 
+    modifier onlyWhenIdle() {
+        if (_activePool != address(0) || _guard != 1) revert ActiveExecution();
+        _;
+    }
+
     constructor(address provider, address router, address initialOwner) {
         if (provider == address(0) || router == address(0) || initialOwner == address(0)) {
             revert ZeroAddress();
@@ -176,21 +183,18 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
         emit OwnershipTransferred(address(0), initialOwner);
     }
 
-    function setAssetAllowed(address asset, bool allowed) external onlyOwner {
-        if (_activePool != address(0)) revert ActiveExecution();
+    function setAssetAllowed(address asset, bool allowed) external onlyOwner onlyWhenIdle {
         if (asset == address(0) || asset.code.length == 0) revert InvalidConfiguration();
         allowedAsset[asset] = allowed;
         emit AssetPermissionChanged(asset, allowed);
     }
 
-    function setPaused(bool value) external onlyOwner {
-        if (_activePool != address(0)) revert ActiveExecution();
+    function setPaused(bool value) external onlyOwner onlyWhenIdle {
         paused = value;
         emit PauseChanged(value);
     }
 
-    function transferOwnership(address newOwner) external onlyOwner {
-        if (_activePool != address(0)) revert ActiveExecution();
+    function transferOwnership(address newOwner) external onlyOwner onlyWhenIdle {
         if (newOwner == address(0)) revert ZeroAddress();
         address previous = owner;
         owner = newOwner;
@@ -202,9 +206,9 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
     /// @return realisedProfit Debt-asset units transferred to the owner after flash-loan repayment.
     function executeLiquidation(LiquidationPlan calldata plan)
         external
+        nonReentrant
         onlyOwner
         whenNotPaused
-        nonReentrant
         returns (uint256 realisedProfit)
     {
         if (block.chainid != POLYGON_CHAIN_ID) revert UnsupportedChain(block.chainid);
@@ -223,6 +227,7 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
         _activeAmount = plan.debtToCover;
         _activeBaselineDebt = baselineDebt;
         _activeCallbackHash = keccak256(callbackData);
+        emit LiquidationStarted(_activeCallbackHash, pool, plan.borrower, plan.debtAsset, plan.debtToCover);
 
         _activePremium = 0;
         _activeCollateralReceived = 0;
@@ -354,7 +359,7 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
             revert SwapAccountingMismatch(reportedSwapOutput, swapOutput);
         }
         if (IERC20Kratos(plan.collateralAsset).balanceOf(address(this)) != collateralBefore) {
-            revert NoCollateralReceived();
+            revert CollateralNotFullySwapped();
         }
 
         if (swapOutput < plan.amountOutMinimum) {
