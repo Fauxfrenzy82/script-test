@@ -1,6 +1,6 @@
 import unittest
 from web3 import Web3
-from strategy_admin import _select_curated_reserve_assets
+from strategy_admin import _select_curated_reserve_assets, _deployment_key
 
 class StrategyAdminTests(unittest.TestCase):
     def test_curated_reserve_filter_excludes_unapproved_symbols(self):
@@ -16,6 +16,11 @@ class StrategyAdminTests(unittest.TestCase):
             Web3.to_checksum_address("0x"+"22"*20),
             Web3.to_checksum_address("0x"+"44"*20),
         })
+
+    def test_strategy_names_map_to_deployment_controller_keys(self):
+        self.assertEqual(_deployment_key("aave"),"AAVE")
+        self.assertEqual(_deployment_key("morpho"),"MORPHO")
+        self.assertEqual(_deployment_key("morpho_arbitrage"),"MORPHO_ARB")
 
     def test_empty_reserve_list_produces_no_allowlist(self):
         self.assertEqual(_select_curated_reserve_assets([]),[])
