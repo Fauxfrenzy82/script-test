@@ -368,6 +368,15 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
    account=w3.eth.account.from_key(key)
    code=w3.eth.get_code(Web3.to_checksum_address(address))
    if not code: raise RuntimeError("Executor has no runtime bytecode")
+   code_hash=Web3.keccak(code).hex()
+   with store.connect() as conn, conn.cursor() as cur:
+    cur.execute("""SELECT owner_address,bytecode_hash,status,transaction_hash
+     FROM contract_deployments WHERE contract_key='morpho' AND chain_id=137
+     AND lower(contract_address)=lower(%s) ORDER BY deployed_at DESC LIMIT 1""",(address,))
+    registry=cur.fetchone()
+   if not registry: missing.append("verified Morpho deployment registry record")
+   elif registry[2]!="verified" or registry[1].lower().removeprefix("0x")!=code_hash.lower().removeprefix("0x"):
+    missing.append("deployment registry status or bytecode hash mismatch")
    quoter_code=w3.eth.get_code(QUOTER_V2)
    if not quoter_code: raise RuntimeError("Uniswap V3 QuoterV2 has no Polygon bytecode")
    executor=w3.eth.contract(address=Web3.to_checksum_address(address),abi=EXECUTOR_ABI)
@@ -375,8 +384,10 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
    morpho=executor.functions.morpho().call()
    router=executor.functions.swapRouter().call()
    paused=executor.functions.paused().call()
+   if registry and registry[0].lower()!=owner.lower(): missing.append("deployment registry owner mismatch")
    result.update({"executor":Web3.to_checksum_address(address),"signer":account.address,
     "owner":owner,"owner_matches_signer":owner.lower()==account.address.lower(),
+    "deployment_registry_verified":bool(registry and registry[2]=="verified" and registry[1].lower().removeprefix("0x")==code_hash.lower().removeprefix("0x")),
     "morpho_matches":morpho.lower()==MORPHO.lower(),"router_matches":router.lower()==SWAP_ROUTER.lower(),
     "paused":bool(paused),"bytecode_bytes":len(code),"quoter_bytecode_bytes":len(quoter_code),
     "polygon_balance_wei":str(w3.eth.get_balance(account.address))})
