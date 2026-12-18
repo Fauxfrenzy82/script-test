@@ -129,18 +129,26 @@ def _accrued_market(w3,morpho,market_id,params):
 def _token_decimals(w3,address):
  return int(w3.eth.contract(address=address,abi=ERC20_ABI).functions.decimals().call())
 
+def _candidate_status(store, market_id: str, borrower: str, status: str) -> None:
+ with store.connect() as conn:
+  conn.execute("UPDATE morpho_liquidation_candidates SET status=%s,observed_at=now() WHERE market_id=%s AND borrower_address=%s",
+               (status,market_id,borrower))
+
 def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,position):
  market_bytes=bytes.fromhex(market_id[2:])
  params=tuple(morpho.functions.idToMarketParams(market_bytes).call())
  state,borrow_assets=_accrued_market(w3,morpho,market_bytes,params)
  borrow_shares=int(position[1]); collateral=int(position[2])
- if borrow_shares<=0 or collateral<=0 or int(state[3])<=0: return {"status":"skip","reason":"empty position"}
+ if borrow_shares<=0 or collateral<=0 or int(state[3])<=0:
+  _candidate_status(store,market_id,borrower,"no_debt")
+  return {"status":"skip","reason":"empty position"}
  # Recheck exact current health from fresh on-chain state; API candidates are not authority.
  oracle=w3.eth.contract(address=Web3.to_checksum_address(params[2]),abi=ORACLE_ABI)
  oracle_price=int(oracle.functions.price().call())
  current_debt=shares_to_assets_up(borrow_shares,borrow_assets,int(state[3]))
  current_max_borrow=(collateral*oracle_price//10**36)*int(params[4])//10**18
  if current_max_borrow>=current_debt:
+  _candidate_status(store,market_id,borrower,"healthy")
   return {"status":"skip","reason":"position is healthy at current on-chain state"}
  # Start with a bounded 20% share liquidation; do not round to zero.
  bps=max(100,min(5000,int(os.getenv("MORPHO_REPAY_BPS","2000"))))
@@ -229,6 +237,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   with store.connect() as conn:
    conn.execute("INSERT INTO morpho_liquidation_attempts(market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,evidence) VALUES(%s,%s,'reverted',%s,%s,%s,%s,%s::jsonb)",
     (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(int(receipt.gasUsed)*int(receipt.effectiveGasPrice)),json.dumps({"gas_price":gas_price})))
+  _candidate_status(store,market_id,borrower,"execution_reverted")
   return {"status":"reverted","tx_hash":tx_hex}
  confirmations=max(1,min(12,int(os.getenv("MORPHO_RECEIPT_CONFIRMATIONS","3"))))
  confirm_deadline=time.time()+180
@@ -258,6 +267,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
     executor.address,str(repay_shares),str(repay_assets),str(flash_amount),
     json.dumps({"gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"debt_token":debt,
      "debt_token_decimals":debt_decimals,"native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd)})))
+ _candidate_status(store,market_id,borrower,"executed")
  return {"status":"confirmed","tx_hash":tx_hex,"block_number":int(receipt.blockNumber),
   "gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"realized_net_profit_usd":str(net_usd),
   "counts_toward_ten":net_usd>0}
@@ -281,9 +291,12 @@ def execute_morpho_candidates(store, limit=5):
  quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
  with store.connect() as conn:
   with conn.cursor() as cur:
-   cur.execute("""SELECT DISTINCT ON (market_id,borrower_address) market_id,borrower_address
-    FROM morpho_liquidation_candidates WHERE status='unhealthy_candidate'
-    ORDER BY market_id,borrower_address,verified_block DESC LIMIT %s""",(int(limit),))
+   cur.execute("""SELECT market_id,borrower_address
+    FROM morpho_liquidation_candidates c WHERE status='unhealthy_candidate'
+    AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_attempts a
+      WHERE a.market_id=c.market_id AND a.borrower_address=c.borrower_address
+      AND a.created_at>now()-interval '5 minutes')
+    ORDER BY observed_at DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
  results=[]
  for market_id,borrower in rows:
