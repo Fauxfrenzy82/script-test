@@ -30,6 +30,7 @@ interface IAaveV3PoolKratos {
     ) external;
 
     function getReservesList() external view returns (address[] memory);
+    function FLASHLOAN_PREMIUM_TOTAL() external view returns (uint128);
 }
 
 interface IFlashLoanSimpleReceiverKratos {
