@@ -561,11 +561,46 @@ class Handler(BaseHTTPRequestHandler):
                 "supported_chains":{"polygon":137},"network_lock":"polygon_only",
                 "rpc_configured":bool(os.getenv("POLYGON_RPC_URL")),
                 "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":False}))
+
+        elif self.path=="/contracts/deployment-readiness":
+            from contract_deployment import readiness
+            try:
+                kind="morpho"
+                self.respond(200,json.dumps({"ok":True,"targets":{
+                    "aave":readiness("aave"),"morpho":readiness("morpho")}},default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
+        elif self.path=="/contracts/deployments":
+            try:
+                from contract_deployment import list_deployments
+                self.respond(200,json.dumps({"ok":True,"deployments":list_deployments(STORE)},default=str))
+            except Exception as exc:
+                self.respond(500,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/logs":
             content=OUTPUT_LOG.read_text(errors="replace")[-100000:] if OUTPUT_LOG.exists() else "No logs yet."
             self.respond(200,content,"text/plain; charset=utf-8")
         else: self.respond(404,json.dumps({"error":"not_found"}))
     def do_POST(self):
+
+        if self.path=="/contracts/deploy":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+                if length>8192: raise ValueError("request too large")
+                body=json.loads(self.rfile.read(length).decode("utf-8"))
+                from contract_deployment import deploy, readiness
+                kind=str(body.get("contract","")).lower()
+                if body.get("mode")=="preflight":
+                    self.respond(200,json.dumps({"ok":True,"readiness":readiness(kind)},default=str)); return
+                result=deploy(STORE,kind,body.get("confirmation"))
+                log("[contract-deploy] "+json.dumps({k:v for k,v in result.items() if k!="broadcast_output"},default=str))
+                self.respond(200,json.dumps(result,default=str))
+            except Exception as exc:
+                log("[contract-deploy] blocked/failed: "+safe_error(exc))
+                self.respond(400,json.dumps({"ok":False,"error":safe_error(exc)}))
+            return
         if self.path=="/network":
             token=os.getenv("CONTROL_TOKEN")
             if not token or self.headers.get("Authorization")!="Bearer "+token:
