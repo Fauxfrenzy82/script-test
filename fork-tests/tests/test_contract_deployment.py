@@ -2,6 +2,8 @@ import os
 import unittest
 from unittest.mock import patch
 
+from web3 import Web3
+
 import contract_deployment as deployment
 
 
@@ -23,14 +25,38 @@ class ContractDeploymentGuardTests(unittest.TestCase):
             deployment.deploy(None, "arbitrary", "DEPLOY_POLYGON_MAINNET")
 
     def test_owner_is_derived_from_deployer_key_without_owner_env(self):
-        from web3 import Web3
-        w3=Web3()
-        private_key="0x"+"0"*63+"1"
-        account=w3.eth.account.from_key(private_key)
-        with patch.dict(os.environ, {"POLYGON_EXECUTION_PRIVATE_KEY":private_key}, clear=True):
-            derived=deployment._account_from_key(w3,os.environ["POLYGON_EXECUTION_PRIVATE_KEY"]).address
+        w3 = Web3()
+        private_key = "0x" + "0" * 63 + "1"
+        account = w3.eth.account.from_key(private_key)
+        with patch.dict(os.environ, {"POLYGON_EXECUTION_PRIVATE_KEY": private_key}, clear=True):
+            derived = deployment._account_from_key(w3, os.environ["POLYGON_EXECUTION_PRIVATE_KEY"]).address
             self.assertEqual(derived, account.address)
             self.assertNotIn("EXECUTOR_OWNER", os.environ)
+
+    def test_readiness_uses_derived_address_as_owner(self):
+        w3 = Web3()
+        private_key = "0x" + "0" * 63 + "1"
+        expected = w3.eth.account.from_key(private_key).address
+        with patch.dict(os.environ, {
+            "POLYGON_EXECUTION_PRIVATE_KEY": private_key,
+            "KRATOS_CONTRACT_DEPLOYMENTS_ENABLED": "true",
+        }, clear=True), patch.object(deployment, "_web3", return_value=w3), patch.object(w3.eth, "get_balance", return_value=10**18):
+            status = deployment.readiness("morpho")
+        self.assertTrue(status["ok"])
+        self.assertEqual(status["deployer_address"], expected)
+        self.assertEqual(status["executor_owner_address"], expected)
+        self.assertTrue(status["executor_owner_valid"])
+        self.assertNotIn("EXECUTOR_OWNER", os.environ)
+
+    def test_invalid_private_key_is_blocked_without_leaking_it(self):
+        secret = "not-a-valid-private-key"
+        with patch.dict(os.environ, {
+            "POLYGON_EXECUTION_PRIVATE_KEY": secret,
+            "KRATOS_CONTRACT_DEPLOYMENTS_ENABLED": "true",
+        }, clear=True), patch.object(deployment, "_web3", return_value=Web3()):
+            with self.assertRaisesRegex(deployment.DeploymentError, "valid Polygon private key"):
+                deployment.readiness("aave")
+        self.assertNotIn(secret, str(deployment.DeploymentError))
 
 
 if __name__ == "__main__":
