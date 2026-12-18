@@ -688,7 +688,9 @@ class Handler(BaseHTTPRequestHandler):
                 "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":True,
                 "opportunity_scanner":"polygon_cycle_arbitrage","opportunity_interval_seconds":SCHEDULE["opportunities"],
                 "opportunity_execution_enabled":False,"aave_liquidation_discovery_enabled":True,
-                "aave_liquidation_execution_enabled":False,"aave_scan_interval_seconds":SCHEDULE["aave_liquidations"]}))
+                "aave_liquidation_execution_enabled":os.getenv("KRATOS_AAVE_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
+                "arbitrage_execution_enabled":os.getenv("KRATOS_ARBITRAGE_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
+                "aave_scan_interval_seconds":SCHEDULE["aave_liquidations"]}))
 
         elif self.path=="/arbitrage/execution-readiness":
             token=os.getenv("CONTROL_TOKEN")
