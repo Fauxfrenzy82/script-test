@@ -67,8 +67,7 @@ class ContractDeploymentGuardTests(unittest.TestCase):
             "POLYGON_EXECUTION_PRIVATE_KEY": private_key,
             "KRATOS_CONTRACT_DEPLOYMENTS_ENABLED": "true",
             "MORPHO_MAX_GAS_PRICE_WEI": "100000000000",
-        }, clear=True), patch.object(deployment, "_web3", return_value=FakePolygonWeb3()):
-            FakePolygonWeb3.eth.gas_price = 280_000_000_000
+        }, clear=True), patch.object(deployment, "_web3", return_value=FakePolygonWeb3()), patch.object(FakeEth, "gas_price", 280_000_000_000):
             status = deployment.readiness("morpho")
         self.assertFalse(status["ok"])
         self.assertIn("Polygon gas price is within deployment cap", status["missing"])
