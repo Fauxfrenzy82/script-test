@@ -563,6 +563,9 @@ class Handler(BaseHTTPRequestHandler):
                 "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":False}))
 
         elif self.path=="/contracts/deployment-readiness":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
             from contract_deployment import readiness
             try:
                 kind="morpho"
