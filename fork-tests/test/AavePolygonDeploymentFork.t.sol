@@ -13,11 +13,21 @@ import {
 /// @notice Flash-loan probe used only on a local Polygon fork.
 contract AaveFlashLoanProbe is IFlashLoanSimpleReceiverKratos {
     address public immutable pool;
+    address public immutable provider;
     bool public callbackObserved;
     uint256 public expectedAmount;
 
-    constructor(address pool_) {
+    constructor(address pool_, address provider_) {
         pool = pool_;
+        provider = provider_;
+    }
+
+    function ADDRESSES_PROVIDER() external view override returns (address) {
+        return provider;
+    }
+
+    function POOL() external view override returns (address) {
+        return pool;
     }
 
     function run(address asset, uint256 amount) external {
@@ -71,13 +81,15 @@ contract AavePolygonDeploymentForkTest is Test {
         KratosAaveLiquidator executor =
             new KratosAaveLiquidator(AAVE_V3_PROVIDER, UNISWAP_V3_SWAP_ROUTER, address(this));
         assertEq(executor.owner(), address(this), "executor owner was not set");
+        assertEq(executor.ADDRESSES_PROVIDER(), AAVE_V3_PROVIDER, "provider getter mismatch");
+        assertEq(executor.POOL(), EXPECTED_AAVE_V3_POOL, "pool getter mismatch");
     }
 
     function testRealAaveFlashLoanCallbackAndRepaymentOnFork() public {
         _selectPolygonFork();
 
         address pool = IPoolAddressesProviderKratos(AAVE_V3_PROVIDER).getPool();
-        AaveFlashLoanProbe probe = new AaveFlashLoanProbe(pool);
+        AaveFlashLoanProbe probe = new AaveFlashLoanProbe(pool, AAVE_V3_PROVIDER);
         uint256 amount = 1_000_000; // one USDC (six decimals)
         uint256 premiumBps = IAaveV3PoolKratos(pool).FLASHLOAN_PREMIUM_TOTAL();
 
