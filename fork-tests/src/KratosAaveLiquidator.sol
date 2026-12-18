@@ -42,8 +42,8 @@ interface IFlashLoanSimpleReceiverKratos {
         bytes calldata params
     ) external returns (bool);
 
-    function ADDRESSES_PROVIDER() external view returns (address);
-    function POOL() external view returns (address);
+    function ADDRESSES_PROVIDER() external view returns (IPoolAddressesProviderKratos);
+    function POOL() external view returns (IAaveV3PoolKratos);
 }
 
 interface IUniswapV3SwapRouterKratos {
@@ -171,12 +171,12 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
         _;
     }
 
-    function ADDRESSES_PROVIDER() external view override returns (address) {
-        return addressesProvider;
+    function ADDRESSES_PROVIDER() external view override returns (IPoolAddressesProviderKratos) {
+        return IPoolAddressesProviderKratos(addressesProvider);
     }
 
-    function POOL() external view override returns (address) {
-        return IPoolAddressesProviderKratos(addressesProvider).getPool();
+    function POOL() external view override returns (IAaveV3PoolKratos) {
+        return IAaveV3PoolKratos(IPoolAddressesProviderKratos(addressesProvider).getPool());
     }
 
     constructor(address provider, address router, address initialOwner) {
