@@ -233,3 +233,10 @@ The executor fails closed on wrong chain ID, absent contract/token bytecode, mal
 Aave's historical borrower index uses bounded `eth_getLogs` requests and includes keyless archive-capable Polygon fallbacks (`rpc-polygon.blockmachine.io` and `rpcfree.com/polygon-rpc`) before the shared PublicNode/dRPC endpoints. The chunk defaults to 1,000 blocks to stay inside stricter public-provider limits; the selected provider and exact cursor are recorded. If every provider rejects historical logs, the cursor does not advance and no borrower is silently skipped.
 
 - The same explicit allowlist sync also enables only Morpho markets that produced a fresh (`<=5 minutes`) `unhealthy_candidate` observation after on-chain verification and whose loan and collateral tokens are both in the curated reserve asset set. It does not approve all discovered markets or markets with unknown collateral tokens; the execution planner still performs fresh health, quote, gas and exact-call simulation checks.
+
+
+## Aave discovery coverage when archive RPC is unavailable
+
+- If `AAVE_ARCHIVE_RPC_URL` is configured, Aave starts from the Polygon V3 Pool creation block and incrementally backfills full borrower history.
+- Without an archive endpoint, the first pass intentionally starts from the most recent 9,000 Polygon blocks (configurable up to 10,000), then tracks new Borrow events continuously. The worker reports `recent_window_then_live` rather than claiming full historical coverage. This allows keyless discovery to operate without silently pretending to have indexed older open positions.
+- To obtain complete historical borrower coverage, configure a Polygon archive RPC in `AAVE_ARCHIVE_RPC_URL`; this is a read-only endpoint and is separate from the private transaction submission endpoint.
