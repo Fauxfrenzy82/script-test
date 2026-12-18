@@ -264,6 +264,11 @@ contract KratosAaveLiquidatorTest is Test {
         executor.executeOperation(address(debt), 100_000, 90, address(executor), bytes(""));
     }
 
+    function testAaveReceiverInterfaceGetters() public {
+        assertEq(executor.ADDRESSES_PROVIDER(), address(provider));
+        assertEq(executor.POOL(), address(pool));
+    }
+
     function testOwnershipCanBeTransferred() public {
         address nextOwner = address(0xCAFE);
         vm.prank(owner);
