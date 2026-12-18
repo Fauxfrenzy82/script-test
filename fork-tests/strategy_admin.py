@@ -132,6 +132,13 @@ def configure_polygon_strategy_allowlists(store:ResearchStore,confirmation:str):
             result=_send_admin(w3,account,key,"morpho_arbitrage","allow_routers",
                 contract.functions.setRoutersAllowed(router_list,venue_list),store)
             result["routers"]=router_list;results.append(result)
+    asset_keys=[asset.lower() for asset in assets]
+    market_ids=[]
+    with store.connect() as conn,conn.cursor() as cur:
+        cur.execute("SELECT DISTINCT market_id FROM morpho_liquidation_candidates WHERE chain_id=137 AND status='unhealthy_candidate' AND observed_at>now()-interval '5 minutes' AND lower(evidence->'loan_token'->>'address')=ANY(%s) AND lower(evidence->'collateral_token'->>'address')=ANY(%s)",(asset_keys,asset_keys))
+        market_ids=[row[0] for row in cur.fetchall()]
+        for market_id in market_ids:
+            cur.execute("INSERT INTO morpho_market_allowlist(market_id,approved_at,approved_by,enabled) VALUES(%s,now(),'kratos_verified_candidate',true) ON CONFLICT(market_id) DO UPDATE SET enabled=true,approved_at=now(),approved_by='kratos_verified_candidate'",(market_id,))
     return {"ok":not blocked,"broadcast":bool(results),"signer":account.address,"signer_key_source":key_source,
-            "verified_aave_reserve_assets":assets,"transactions":results,"blocked":blocked,
-            "note":"Only curated Aave reserve assets and the three supported Polygon router families are configured."}
+            "verified_aave_reserve_assets":assets,"morpho_markets_enabled":market_ids,"transactions":results,"blocked":blocked,
+            "note":"Only curated Aave reserve assets, fresh unhealthy Morpho markets using those assets, and the three supported Polygon router families are configured."}
