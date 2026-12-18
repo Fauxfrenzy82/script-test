@@ -9,6 +9,16 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         self.assertIn("advanced_research", runner.SCHEDULE)
         self.assertGreaterEqual(runner.SCHEDULE["advanced_research"], 1800)
 
+    def test_polygon_opportunity_scanner_has_an_independent_two_minute_schedule(self):
+        self.assertIn("opportunities", runner.SCHEDULE)
+        self.assertEqual(runner.SCHEDULE["opportunities"], 120)
+        self.assertIn("opportunities", runner.LAYER_LOCKS)
+
+    def test_scheduler_wires_opportunity_layer(self):
+        import inspect
+        source = inspect.getsource(runner.scheduler)
+        self.assertIn('"opportunities": _opportunity_layer', source)
+
     def test_startup_runs_advanced_research_after_primary_cycle(self):
         calls = []
         def cycle():
