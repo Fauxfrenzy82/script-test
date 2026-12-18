@@ -39,6 +39,7 @@ jobs:
           [ -d lib/forge-std ] || forge install foundry-rs/forge-std
           forge build
           forge test --match-path test/KratosFlashLoanExecutor.t.sol -vvv
+          forge test --match-path test/KratosAaveLiquidationModule.t.sol -vvv
       - name: Verify live Polygon flash-loan callbacks on a fork
         env:
           POLYGON_RPC_URL: https://polygon-bor-rpc.publicnode.com
