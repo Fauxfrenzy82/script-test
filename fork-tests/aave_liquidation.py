@@ -189,12 +189,14 @@ def _scan_borrower_logs(start: int, end: int, chunk: int):
             if not candidate.is_connected() or int(candidate.eth.chain_id)!=CHAIN_ID:
                 errors.append(url+": unavailable or wrong chain")
                 continue
+            provider_block=int(candidate.eth.block_number)
+            scan_end=min(end,provider_block)
             borrowers=set()
-            for lo in range(start,end+1,chunk):
-                hi=min(end,lo+chunk-1)
+            for lo in range(start,scan_end+1,chunk):
+                hi=min(scan_end,lo+chunk-1)
                 logs=candidate.eth.get_logs({"address":POOL,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
                 borrowers.update(_borrowers_from_logs(logs))
-            return candidate,borrowers,url
+            return candidate,borrowers,url,scan_end,provider_block
         except Exception as exc:
             errors.append(url+": "+type(exc).__name__+": "+str(exc)[:160])
     raise RuntimeError("Aave Polygon Borrow-event scan failed across RPC failovers: "+" | ".join(errors[-4:]))
@@ -235,8 +237,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     max_blocks=max(1000,min(100000,int(os.getenv("AAVE_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
     chunk=max(500,min(5000,int(os.getenv("AAVE_LOG_SCAN_CHUNK","5000"))))
-    w3,borrowers,rpc_source=_scan_borrower_logs(start,end,chunk)
-    block=min(block,int(w3.eth.block_number))
+    w3,borrowers,rpc_source,end,block=_scan_borrower_logs(start,end,chunk)
     with store.connect() as conn:
         for borrower in borrowers:
             conn.execute("INSERT INTO aave_borrowers(borrower_address,first_seen_block,last_seen_block) VALUES(%s,%s,%s) ON CONFLICT(borrower_address) DO UPDATE SET last_seen_block=GREATEST(aave_borrowers.last_seen_block,EXCLUDED.last_seen_block)",(borrower,start,end))
