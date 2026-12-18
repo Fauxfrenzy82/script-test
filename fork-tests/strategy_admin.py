@@ -34,6 +34,10 @@ ARB_ADMIN_ABI=[
  {"type":"function","name":"setRoutersAllowed","stateMutability":"nonpayable","inputs":[{"type":"address[]"},{"type":"uint8[]"}],"outputs":[]}
 ]
 
+def _select_curated_reserve_assets(reserves):
+    return sorted({Web3.to_checksum_address(address) for symbol,address in reserves
+                   if str(symbol).upper() in ASSET_SYMBOLS})
+
 def _deployment(store,key):
     with store.connect() as conn,conn.cursor() as cur:
         cur.execute("SELECT contract_address,owner_address FROM contract_deployments WHERE contract_key=%s AND chain_id=137 AND status='verified' ORDER BY deployed_at DESC LIMIT 1",(key,))
@@ -87,8 +91,7 @@ def configure_polygon_strategy_allowlists(store:ResearchStore,confirmation:str):
     account=w3.eth.account.from_key(key)
     data=w3.eth.contract(address=DATA_PROVIDER,abi=DATA_PROVIDER_ABI)
     reserves=data.functions.getAllReservesTokens().call()
-    assets=sorted({Web3.to_checksum_address(address) for symbol,address in reserves
-                   if str(symbol).upper() in ASSET_SYMBOLS and w3.eth.get_code(address)})
+    assets=[asset for asset in _select_curated_reserve_assets(reserves) if w3.eth.get_code(asset)]
     if not assets:return {"ok":False,"broadcast":False,"error":"No curated Aave reserve assets verified on Polygon"}
     results=[];blocked=[]
     targets=[("aave",AAVE_ADMIN_ABI,"allowedAsset","setAssetsAllowed"),
