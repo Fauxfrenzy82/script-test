@@ -169,7 +169,7 @@ contract KratosAaveLiquidationModuleTest is Test {
     }
 
     function testIntegratedAaveLiquidationReturnsProfitAndPreservesDust() public {
-        uint256 profit = _execute(_plan(100_000, 5_000));
+        uint256 profit = _execute(_plan(100_000, 100_000), 5_000);
 
         assertEq(profit, 9_910, "profit must deduct the Aave premium");
         assertEq(debt.balanceOf(address(this)), 9_910, "owner receives realised surplus");
@@ -195,7 +195,7 @@ contract KratosAaveLiquidationModuleTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(KratosFlashLoanExecutor.InsufficientProfit.selector, 9_910, 10_000)
         );
-        _execute(_plan(100_000, 10_000));
+        _execute(_plan(100_000, 100_000), 10_000);
         assertEq(debt.balanceOf(address(this)), 0, "failed transaction must roll back");
         assertEq(debt.balanceOf(address(module)), 1_234, "module dust survives revert");
     }
@@ -211,15 +211,15 @@ contract KratosAaveLiquidationModuleTest is Test {
         vm.expectRevert(
             abi.encodeWithSelector(KratosAaveLiquidationModule.AssetNotAllowed.selector, address(collateral))
         );
-        _execute(_plan(100_000, 1));
+        _execute(_plan(100_000, 100_000), 1);
     }
 
     function testModuleRejectsExpiredDeadline() public {
-        KratosAaveLiquidationModule.LiquidationPlan memory plan = _plan(100_000, 1);
+        KratosAaveLiquidationModule.LiquidationPlan memory plan = _plan(100_000, 100_000);
         plan.deadline = block.timestamp - 1;
 
         vm.expectRevert(KratosAaveLiquidationModule.InvalidDeadline.selector);
-        _execute(plan);
+        _execute(plan, 1);
     }
 
     function testModuleEnforcesSwapMinimum() public {
@@ -240,11 +240,11 @@ contract KratosAaveLiquidationModuleTest is Test {
         uint256 output = amount + premium + minProfit + 1;
         router.setOutputAmount(output);
 
-        uint256 profit = _execute(_plan(amount, minProfit, output));
+        uint256 profit = _execute(_plan(amount, output), minProfit);
         assertEq(profit, minProfit + 1);
     }
 
-    function _execute(KratosAaveLiquidationModule.LiquidationPlan memory plan)
+    function _execute(KratosAaveLiquidationModule.LiquidationPlan memory plan, uint256 minProfit)
         internal
         returns (uint256)
     {
@@ -264,21 +264,13 @@ contract KratosAaveLiquidationModuleTest is Test {
             address(debt),
             plan.debtToCover,
             address(debt),
-            plan.amountOutMinimum == 0 ? 0 : plan.amountOutMinimum / 20,
+            minProfit,
             calls
         );
         return debt.balanceOf(address(this));
     }
 
-    function _plan(uint256 amount, uint256 minProfit)
-        internal
-        view
-        returns (KratosAaveLiquidationModule.LiquidationPlan memory)
-    {
-        return _plan(amount, minProfit, 100_000);
-    }
-
-    function _plan(uint256 amount, uint256 minProfit, uint256 minOut)
+    function _plan(uint256 amount, uint256 minOut)
         internal
         view
         returns (KratosAaveLiquidationModule.LiquidationPlan memory)
