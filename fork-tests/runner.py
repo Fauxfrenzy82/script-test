@@ -720,7 +720,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 kind="morpho"
                 self.respond(200,json.dumps({"ok":True,"targets":{
-                    "aave":readiness("aave"),"morpho":readiness("morpho")}},default=str))
+                    "aave":readiness("aave"),"morpho":readiness("morpho"),"morpho_arbitrage":readiness("morpho_arbitrage")}},default=str))
             except Exception as exc:
                 self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/contracts/deployments":
