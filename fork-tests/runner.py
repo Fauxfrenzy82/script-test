@@ -19,6 +19,8 @@ from wallet_diagnostic import run_polygon_wallet_diagnostic
 from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
+from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
+from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -263,6 +265,41 @@ def research_cycle():
 
 
 
+def _startup_morpho_setup():
+    """Resolve/deploy the executor once, then sync explicit operator allowlists."""
+    try:
+        address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS") or STORE.get_setting("morpho_executor_address")
+        if not address:
+            with STORE.connect() as conn, conn.cursor() as cur:
+                cur.execute("""SELECT contract_address FROM contract_deployments
+                    WHERE contract_key='morpho' AND chain_id=137 AND status='verified'
+                    ORDER BY deployed_at DESC LIMIT 1""")
+                row=cur.fetchone()
+                address=row[0] if row else None
+        if address:
+            os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=str(address)
+            STORE.set_setting("morpho_executor_address",str(address))
+        if not address and os.getenv("KRATOS_MORPHO_AUTO_DEPLOY","false").lower() in ("1","true","yes"):
+            from contract_deployment import deploy
+            log("[morpho-setup] guarded one-time Polygon executor deployment requested")
+            deployed=deploy(STORE,"morpho","DEPLOY_POLYGON_MAINNET")
+            address=deployed["address"]
+            os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=address
+            STORE.set_setting("morpho_executor_address",address)
+            log("[morpho-setup] verified executor deployed: "+address)
+        assets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_ASSETS","").split(",") if x.strip()]
+        if address and assets:
+            configured=configure_morpho_allowlist(STORE,assets,True)
+            log("[morpho-setup] token allowlist sync: "+json.dumps(configured,default=str)[:1800])
+        markets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_MARKETS","").split(",") if x.strip()]
+        if markets:
+            configured=update_morpho_market_allowlist(STORE,markets,True)
+            log("[morpho-setup] market allowlist sync: "+json.dumps(configured,default=str)[:1800])
+        log("[morpho-setup] "+json.dumps(morpho_execution_readiness(STORE),default=str)[:2500])
+    except Exception as exc:
+        log("[morpho-setup] blocked/failed safely: "+safe_error(exc))
+
+
 def startup_research():
     """Run the normal startup cycle, then one independent advanced research pass."""
     cycle_result=research_cycle()
@@ -284,6 +321,7 @@ SCHEDULE = {
     "wallet_diagnostic": _interval("WALLET_DIAGNOSTIC_INTERVAL_SECONDS", 600),
     "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 21600),
+    "morpho_liquidations": _interval("MORPHO_SCAN_INTERVAL_SECONDS", 120),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
@@ -299,7 +337,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -382,6 +420,17 @@ def _permissionless_harvest_layer(run_id, network=None):
         return scan_polygon_beefy_harvests(STORE, run_id)
     finally:
         HARVEST_LOCK.release()
+
+def _morpho_liquidation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho liquidation worker", "broadcast": False}
+    discovery = scan_morpho_liquidations(STORE, run_id)
+    if not discovery.get("ok"):
+        return {"ok": False, "discovery": discovery, "execution": {"enabled": False, "broadcast": False},
+                "profit_milestone": morpho_profit_milestone(STORE)}
+    execution = execute_morpho_candidates(STORE, limit=int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "3")))
+    return {"ok": True, "discovery": discovery, "execution": execution,
+            "profit_milestone": morpho_profit_milestone(STORE)}
 
 def _rpc_layer(run_id, network=None):
     rows = collect_rpc(STORE, run_id)
@@ -514,7 +563,7 @@ def continuous_block_stream():
 def scheduler():
     # The low-latency rewards and harvest lanes are driven by Polygon newHeads.
     # This fallback scheduler retains only slower RPC health sampling.
-    operations = {"rpc": _rpc_layer, "advanced_research": _advanced_research_layer}
+    operations = {"rpc": _rpc_layer, "advanced_research": _advanced_research_layer, "morpho_liquidations": _morpho_liquidation_layer}
     due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
 
     def execute_and_reschedule(name, operation):
@@ -574,6 +623,38 @@ class Handler(BaseHTTPRequestHandler):
                 "rpc_configured":bool(os.getenv("POLYGON_RPC_URL")),
                 "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":False}))
 
+        elif self.path=="/morpho/execution-readiness":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                self.respond(200,json.dumps(morpho_execution_readiness(STORE),default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
+        elif self.path=="/morpho/market-allowlist":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                self.respond(200,json.dumps({"ok":True,"markets":list_morpho_market_allowlist(STORE)},default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
+        elif self.path=="/morpho/profit-milestone":
+            try:
+                self.respond(200,json.dumps({"ok":True,**morpho_profit_milestone(STORE)},default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
+        elif self.path=="/morpho/candidates":
+            try:
+                with STORE.connect() as conn, conn.cursor() as cur:
+                    cur.execute("""SELECT market_id, borrower_address, borrow_shares::text, collateral_assets::text,
+                      verified_block, observed_at, status FROM morpho_liquidation_candidates
+                      WHERE status='unhealthy_candidate' ORDER BY observed_at DESC LIMIT 100""")
+                    columns=[item.name for item in cur.description]
+                    rows=[dict(zip(columns,row)) for row in cur.fetchall()]
+                self.respond(200,json.dumps({"ok":True,"chain_id":137,"candidates":rows},default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/contracts/deployment-readiness":
             token=os.getenv("CONTROL_TOKEN")
             if not token or self.headers.get("Authorization")!="Bearer "+token:
@@ -614,6 +695,40 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200,json.dumps(result,default=str))
             except Exception as exc:
                 log("[contract-deploy] blocked/failed: "+safe_error(exc))
+                self.respond(400,json.dumps({"ok":False,"error":safe_error(exc)}))
+            return
+        if self.path=="/morpho/market-allowlist":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+                if length>8192: raise ValueError("request too large")
+                body=json.loads(self.rfile.read(length).decode("utf-8"))
+                market_ids=body.get("market_ids")
+                if not isinstance(market_ids,list): raise ValueError("market_ids must be a JSON array")
+                enabled=body.get("enabled",True)
+                if not isinstance(enabled,bool): raise ValueError("enabled must be a JSON boolean")
+                result=update_morpho_market_allowlist(STORE,market_ids,enabled)
+                self.respond(200,json.dumps(result,default=str))
+            except Exception as exc:
+                self.respond(400,json.dumps({"ok":False,"error":safe_error(exc)}))
+            return
+        if self.path=="/morpho/allowlist":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+                if length>8192: raise ValueError("request too large")
+                body=json.loads(self.rfile.read(length).decode("utf-8"))
+                assets=body.get("assets")
+                if not isinstance(assets,list): raise ValueError("assets must be a JSON array")
+                allowed=body.get("allowed",True)
+                if not isinstance(allowed,bool): raise ValueError("allowed must be a JSON boolean")
+                result=configure_morpho_allowlist(STORE,assets,allowed)
+                self.respond(200,json.dumps(result,default=str))
+            except Exception as exc:
                 self.respond(400,json.dumps({"ok":False,"error":safe_error(exc)}))
             return
         if self.path=="/network":
@@ -658,6 +773,8 @@ if __name__=="__main__":
             archive_result=run_legacy_archive(STORE)
             log("[archive] legacy evidence archive: "+json.dumps(archive_result,default=str)[:2500])
         STORE.migrate()
+        ensure_morpho_schema(STORE)
+        _startup_morpho_setup()
         persisted_chain=STORE.get_setting("active_chain")
         selected_chain="polygon"
         if persisted_chain != "polygon":

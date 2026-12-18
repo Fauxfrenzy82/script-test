@@ -1,0 +1,271 @@
+"""Polygon Morpho Blue liquidation discovery and fail-closed execution gate.
+
+Discovery uses Morpho's public Read API for borrower enumeration, then verifies
+health against the Polygon Morpho contract at the current chain state. The API is
+never treated as authority to liquidate. Live execution remains disabled unless
+an independently verified executor, quote adapter, and all risk gates are present.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any
+from urllib.parse import quote
+
+import requests
+from web3 import Web3
+
+MORPHO_API = os.getenv("MORPHO_READ_API_URL", "https://api.morpho.org").rstrip("/")
+MORPHO_POLYGON = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
+CHAIN_ID = 137
+MULTICALL3 = Web3.to_checksum_address("0xca11bde05977b3631167028862be2a173976ca11")
+MULTICALL_ABI = [{"type":"function","name":"aggregate3","stateMutability":"payable","inputs":[
+ {"name":"calls","type":"tuple[]","components":[{"name":"target","type":"address"},
+  {"name":"allowFailure","type":"bool"},{"name":"callData","type":"bytes"}]}],
+ "outputs":[{"name":"returnData","type":"tuple[]","components":[
+  {"name":"success","type":"bool"},{"name":"returnData","type":"bytes"}]}]}]
+MORPHO_ABI = [
+    {"type":"function","name":"market","stateMutability":"view","inputs":[{"name":"id","type":"bytes32"}],
+     "outputs":[{"name":"totalSupplyAssets","type":"uint128"},{"name":"totalSupplyShares","type":"uint128"},
+       {"name":"totalBorrowAssets","type":"uint128"},{"name":"totalBorrowShares","type":"uint128"},
+       {"name":"lastUpdate","type":"uint128"},{"name":"fee","type":"uint128"}]},
+    {"type":"function","name":"idToMarketParams","stateMutability":"view","inputs":[{"name":"id","type":"bytes32"}],
+     "outputs":[{"name":"loanToken","type":"address"},{"name":"collateralToken","type":"address"},
+       {"name":"oracle","type":"address"},{"name":"irm","type":"address"},{"name":"lltv","type":"uint256"}]},
+    {"type":"function","name":"position","stateMutability":"view","inputs":[{"name":"id","type":"bytes32"},{"name":"user","type":"address"}],
+     "outputs":[{"name":"supplyShares","type":"uint256"},{"name":"borrowShares","type":"uint128"},{"name":"collateral","type":"uint128"}]},
+]
+
+ORACLE_ABI = [{"type":"function","name":"price","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint256"}]}]
+IRM_ABI = [{"type":"function","name":"borrowRateView","stateMutability":"view","inputs":[
+    {"name":"marketParams","type":"tuple","components":[
+      {"name":"loanToken","type":"address"},{"name":"collateralToken","type":"address"},
+      {"name":"oracle","type":"address"},{"name":"irm","type":"address"},{"name":"lltv","type":"uint256"}]},
+    {"name":"market","type":"tuple","components":[
+      {"name":"totalSupplyAssets","type":"uint128"},{"name":"totalSupplyShares","type":"uint128"},
+      {"name":"totalBorrowAssets","type":"uint128"},{"name":"totalBorrowShares","type":"uint128"},
+      {"name":"lastUpdate","type":"uint128"},{"name":"fee","type":"uint128"}]}],
+    "outputs":[{"name":"","type":"uint256"}]}]
+
+def _market_health_context(w3, morpho, market_id: bytes, params: tuple, block: int) -> dict:
+    market = morpho.functions.market(market_id).call(block_identifier=block)
+    timestamp = int(w3.eth.get_block(block)["timestamp"])
+    elapsed = max(0, timestamp - int(market[4]))
+    rate = 0
+    if params[3].lower() != "0x0000000000000000000000000000000000000000" and elapsed:
+        irm = w3.eth.contract(address=Web3.to_checksum_address(params[3]), abi=IRM_ABI)
+        rate = int(irm.functions.borrowRateView(params, market).call(block_identifier=block))
+    first = rate * elapsed
+    compounded = first + first * first // (2 * 10**18) + first * first * first // (6 * 10**36)
+    total_borrow_assets = int(market[2])
+    accrued = total_borrow_assets + total_borrow_assets * compounded // 10**18
+    oracle = w3.eth.contract(address=Web3.to_checksum_address(params[2]), abi=ORACLE_ABI)
+    price = int(oracle.functions.price().call(block_identifier=block))
+    if price <= 0:
+        raise RuntimeError("Morpho market oracle returned a zero price")
+    return {"market": market, "elapsed": elapsed, "rate": rate,
+            "accrued_borrow_assets": accrued, "oracle_price": price, "block": block}
+
+def _health_from_context(context: dict, params: tuple, position: tuple) -> tuple[bool, dict]:
+    borrow_shares, collateral = int(position[1]), int(position[2])
+    if borrow_shares == 0:
+        return True, {"borrowed_assets": "0", "max_borrow_assets": "0", "reason": "no debt"}
+    market = context["market"]
+    total_borrow_shares = int(market[3])
+    if total_borrow_shares <= 0:
+        raise RuntimeError("Morpho market has borrow shares missing for a non-zero borrower")
+    borrowed_assets = (borrow_shares * int(context["accrued_borrow_assets"]) +
+                       total_borrow_shares - 1) // total_borrow_shares
+    collateral_value = collateral * int(context["oracle_price"]) // 10**36
+    max_borrow_assets = collateral_value * int(params[4]) // 10**18
+    return max_borrow_assets >= borrowed_assets, {
+        "borrowed_assets": str(borrowed_assets), "max_borrow_assets": str(max_borrow_assets),
+        "oracle_price_1e36": str(context["oracle_price"]),
+        "accrued_borrow_assets": str(context["accrued_borrow_assets"]),
+        "market_last_update": int(market[4]), "elapsed_seconds": context["elapsed"],
+        "borrow_rate_per_second_wad": str(context["rate"]), "lltv_wad": str(params[4]),
+        "verified_block": context["block"]}
+
+def _multicall_positions(w3, morpho, market_id: bytes, addresses: list[str], block: int) -> list[tuple | None]:
+    multicall = w3.eth.contract(address=MULTICALL3, abi=MULTICALL_ABI)
+    calls = []
+    for address in addresses:
+        calldata = morpho.functions.position(market_id, Web3.to_checksum_address(address))._encode_transaction_data()
+        calls.append((MORPHO_POLYGON, True, bytes.fromhex(calldata[2:])))
+    results = []
+    for start in range(0, len(calls), 200):
+        page = multicall.functions.aggregate3(calls[start:start+200]).call(block_identifier=block)
+        for success, data in page:
+            if not success:
+                results.append(None)
+            else:
+                results.append(tuple(w3.codec.decode(["uint256", "uint128", "uint128"], data)))
+    return results
+
+DDL = """
+CREATE TABLE IF NOT EXISTS morpho_liquidation_candidates (
+ candidate_id bigserial PRIMARY KEY, observed_at timestamptz NOT NULL DEFAULT now(),
+ chain_id integer NOT NULL, market_id text NOT NULL, borrower_address text NOT NULL,
+ borrow_shares numeric(78,0) NOT NULL, collateral_assets numeric(78,0) NOT NULL,
+ api_indexed_block bigint, verified_block bigint NOT NULL, is_healthy boolean NOT NULL,
+ status text NOT NULL, evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
+ UNIQUE(market_id, borrower_address)
+);
+CREATE INDEX IF NOT EXISTS morpho_candidates_status_idx
+ ON morpho_liquidation_candidates(status, observed_at DESC);
+CREATE TABLE IF NOT EXISTS morpho_scan_cursors (
+ cursor_key text PRIMARY KEY, cursor_value text, updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS morpho_market_allowlist (
+ market_id text PRIMARY KEY, approved_at timestamptz NOT NULL DEFAULT now(),
+ approved_by text NOT NULL DEFAULT 'operator', enabled boolean NOT NULL DEFAULT true
+);
+CREATE TABLE IF NOT EXISTS morpho_liquidation_attempts (
+ attempt_id bigserial PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
+ market_id text NOT NULL, borrower_address text NOT NULL, status text NOT NULL,
+ tx_hash text UNIQUE, block_number bigint, gas_used numeric(78,0),
+ gas_cost_wei numeric(78,0), gross_profit_token numeric(78,0),
+ net_profit_usd numeric, evidence jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS contract_address text;
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS repay_shares numeric(78,0);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS repay_assets numeric(78,0);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS flash_loan_amount numeric(78,0);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS assets_repaid numeric(78,0);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS collateral_seized numeric(78,0);
+ALTER TABLE morpho_liquidation_attempts ADD COLUMN IF NOT EXISTS swap_output numeric(78,0);
+"""
+
+def _truth(name: str) -> bool:
+    return os.getenv(name, "false").strip().lower() in ("1", "true", "yes", "on")
+
+def _rpc_url() -> str:
+    value = os.getenv("POLYGON_RPC_URL")
+    if not value:
+        raise RuntimeError("POLYGON_RPC_URL is not configured")
+    return value
+
+def _api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    response = requests.get(MORPHO_API + path, params=params, timeout=(5, 20),
+                            headers={"User-Agent":"KRATOS/1.0 Morpho liquidation research"})
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict):
+        raise ValueError("Morpho API returned a non-object response")
+    return data
+
+def _markets(limit: int, cursor: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+    params = {"chain_id": CHAIN_ID, "limit": min(1000, max(1, limit))}
+    if cursor:
+        params["cursor"] = cursor
+    payload = _api_get("/v0/blue/markets", params)
+    page = payload.get("data") or []
+    return [x for x in page if isinstance(x, dict)], payload.get("cursor")
+
+def _borrowers(market_id: str, limit: int, cursor: str | None = None) -> tuple[list[dict[str, Any]], int | None, str | None]:
+    params = {"limit": min(1000, max(1, limit))}
+    if cursor:
+        params["cursor"] = cursor
+    selector = f"{CHAIN_ID}:{market_id}"
+    payload = _api_get(f"/v0/blue/markets/{quote(selector, safe=':')}/borrow-positions", params)
+    indexed = int(payload["last_indexed_block"]) if payload.get("last_indexed_block") is not None else None
+    page = payload.get("data") or []
+    return [x for x in page if isinstance(x, dict)], indexed, payload.get("cursor")
+
+def _market_params(raw: tuple) -> tuple:
+    return (raw[0], raw[1], raw[2], raw[3], int(raw[4]))
+
+def _ensure_schema(store) -> None:
+    with store.connect() as conn:
+        conn.execute(DDL)
+
+def ensure_morpho_schema(store) -> None:
+    _ensure_schema(store)
+
+def _get_cursor(store, key: str) -> str | None:
+    with store.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT cursor_value FROM morpho_scan_cursors WHERE cursor_key=%s", (key,))
+        row=cur.fetchone()
+        return row[0] if row else None
+
+def _set_cursor(store, key: str, value: str | None) -> None:
+    with store.connect() as conn:
+        conn.execute("""INSERT INTO morpho_scan_cursors(cursor_key,cursor_value,updated_at)
+          VALUES(%s,%s,now()) ON CONFLICT(cursor_key) DO UPDATE SET
+          cursor_value=EXCLUDED.cursor_value,updated_at=now()""", (key,value))
+
+def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
+    """Discover indexed borrowers and verify each position's current health on Polygon."""
+    if os.getenv("ACTIVE_CHAIN", "polygon").lower() != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho liquidation worker"}
+    _ensure_schema(store)
+    w3 = Web3(Web3.HTTPProvider(_rpc_url(), request_kwargs={"timeout": 15}))
+    if not w3.is_connected() or int(w3.eth.chain_id) != CHAIN_ID:
+        raise RuntimeError("Polygon RPC unavailable or chain ID mismatch")
+    morpho = w3.eth.contract(address=MORPHO_POLYGON, abi=MORPHO_ABI)
+    if not w3.eth.get_code(MULTICALL3):
+        raise RuntimeError("Polygon Multicall3 deployment unavailable")
+    market_limit = max(1, min(100, int(os.getenv("MORPHO_SCAN_MARKET_LIMIT", "25"))))
+    borrower_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_BORROWERS_PER_MARKET", "100"))))
+    market_cursor = _get_cursor(store, "markets")
+    markets, next_market_cursor = _markets(market_limit, market_cursor)
+    _set_cursor(store, "markets", next_market_cursor)
+    block = w3.eth.block_number
+    seen = verified = unhealthy = errors = 0
+    for market in markets:
+        raw_market_id = str(market.get("market_id") or market.get("id") or market.get("uniqueKey") or "")
+        # API variants may expose a chain-qualified selector; persist only the bytes32 id.
+        import re
+        match = re.search(r"0x[0-9a-fA-F]{64}", raw_market_id)
+        market_id = match.group(0).lower() if match else ""
+        if not market_id:
+            continue
+        try:
+            borrower_cursor = _get_cursor(store, "borrowers:" + market_id)
+            borrowers, indexed_block, next_borrower_cursor = _borrowers(market_id, borrower_limit, borrower_cursor)
+            _set_cursor(store, "borrowers:" + market_id, next_borrower_cursor)
+            market_bytes = bytes.fromhex(market_id[2:])
+            params = _market_params(morpho.functions.idToMarketParams(market_bytes).call(block_identifier=block))
+            health_context = _market_health_context(w3, morpho, market_bytes, params, block)
+            addresses = [Web3.to_checksum_address(row["borrower_address"]) for row in borrowers]
+            positions = _multicall_positions(w3, morpho, market_bytes, addresses, block)
+            for borrower, address, pos in zip(borrowers, addresses, positions):
+                if pos is None:
+                    continue
+                shares = int(pos[1])
+                collateral = int(pos[2])
+                if shares <= 0:
+                    continue
+                seen += 1
+                healthy, health_evidence = _health_from_context(health_context, params, pos)
+                verified += 1
+                status = "healthy" if healthy else "unhealthy_candidate"
+                unhealthy += int(not healthy)
+                evidence = {"api_borrow_shares": str(shares), "api_collateral_assets": str(collateral),
+                    "onchain_borrow_shares": str(int(pos[1])), "onchain_collateral_assets": str(int(pos[2])),
+                    "api_indexed_block": indexed_block, "verified_block": block,
+                    "health": health_evidence,
+                    "source": "Morpho public Read API + Polygon on-chain position/market/IRM/oracle reads"}
+                with store.connect() as conn:
+                    conn.execute("""INSERT INTO morpho_liquidation_candidates
+                      (chain_id,market_id,borrower_address,borrow_shares,collateral_assets,
+                       api_indexed_block,verified_block,is_healthy,status,evidence)
+                      VALUES (137,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+                      ON CONFLICT (market_id,borrower_address) DO UPDATE SET
+                       borrow_shares=EXCLUDED.borrow_shares, collateral_assets=EXCLUDED.collateral_assets,
+                       api_indexed_block=EXCLUDED.api_indexed_block,is_healthy=EXCLUDED.is_healthy,
+                       status=EXCLUDED.status,evidence=EXCLUDED.evidence,observed_at=now()""",
+                      (market_id,address,str(int(pos[1])),str(int(pos[2])),indexed_block,block,healthy,status,json.dumps(evidence)))
+        except Exception as exc:
+            errors += 1
+            # Keep one bounded error per market; never turn partial API data into an executable candidate.
+            store.artifact(run_id, "morpho_scan_error", f"{market_id}.json",
+                           json.dumps({"market_id":market_id,"error":type(exc).__name__,"message":str(exc)[:500]}))
+    return {"ok": errors == 0, "chain_id":137, "block_number":block, "markets_scanned":len(markets),
+        "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
+        "market_errors":errors, "execution_enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
+        "broadcast":False, "note":"Discovery is read-only. The separate guarded executor rechecks health, sizes, quotes, simulates and enforces gas/profit gates before any broadcast."}
+
