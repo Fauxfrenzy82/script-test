@@ -7,6 +7,19 @@ from web3 import Web3
 import contract_deployment as deployment
 
 
+class FakeEth:
+    chain_id = 137
+    account = Web3().eth.account
+
+    @staticmethod
+    def get_balance(_address):
+        return 10**18
+
+
+class FakePolygonWeb3:
+    eth = FakeEth()
+
+
 class ContractDeploymentGuardTests(unittest.TestCase):
     def test_only_known_targets_are_accepted(self):
         with self.assertRaises(deployment.DeploymentError):
@@ -34,13 +47,12 @@ class ContractDeploymentGuardTests(unittest.TestCase):
             self.assertNotIn("EXECUTOR_OWNER", os.environ)
 
     def test_readiness_uses_derived_address_as_owner(self):
-        w3 = Web3()
         private_key = "0x" + "0" * 63 + "1"
-        expected = w3.eth.account.from_key(private_key).address
+        expected = FakeEth.account.from_key(private_key).address
         with patch.dict(os.environ, {
             "POLYGON_EXECUTION_PRIVATE_KEY": private_key,
             "KRATOS_CONTRACT_DEPLOYMENTS_ENABLED": "true",
-        }, clear=True), patch.object(deployment, "_web3", return_value=w3), patch.object(w3.eth, "get_balance", return_value=10**18):
+        }, clear=True), patch.object(deployment, "_web3", return_value=FakePolygonWeb3()):
             status = deployment.readiness("morpho")
         self.assertTrue(status["ok"])
         self.assertEqual(status["deployer_address"], expected)
@@ -53,10 +65,12 @@ class ContractDeploymentGuardTests(unittest.TestCase):
         with patch.dict(os.environ, {
             "POLYGON_EXECUTION_PRIVATE_KEY": secret,
             "KRATOS_CONTRACT_DEPLOYMENTS_ENABLED": "true",
-        }, clear=True), patch.object(deployment, "_web3", return_value=Web3()):
-            with self.assertRaisesRegex(deployment.DeploymentError, "valid Polygon private key"):
-                deployment.readiness("aave")
-        self.assertNotIn(secret, str(deployment.DeploymentError))
+        }, clear=True), patch.object(deployment, "_web3", return_value=FakePolygonWeb3()):
+            status = deployment.readiness("aave")
+        self.assertFalse(status["ok"])
+        self.assertFalse(status["deployer_key_valid"])
+        self.assertIn("valid Polygon private key", status["missing"][0])
+        self.assertNotIn(secret, str(status))
 
 
 if __name__ == "__main__":
