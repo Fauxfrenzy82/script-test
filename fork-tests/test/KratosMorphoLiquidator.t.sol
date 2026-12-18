@@ -117,6 +117,16 @@ contract KratosMorphoLiquidatorTest is Test {
         p.deadline = block.timestamp + 60;
     }
 
+    function testOwnerCanBatchAllowlistMorphoAssets() public {
+        MockMorphoToken extra = new MockMorphoToken("EXTRA");
+        address[] memory assets = new address[](2);
+        assets[0] = address(loan); assets[1] = address(extra);
+        vm.prank(owner);
+        executor.setAssetsAllowed(assets,true);
+        assertTrue(executor.allowedAsset(address(loan)));
+        assertTrue(executor.allowedAsset(address(extra)));
+    }
+
     function testExecutesMorphoFlashLoanLiquidationAndRepaysPrincipal() public {
         vm.prank(owner);
         executor.executeLiquidation(_plan());
