@@ -99,3 +99,7 @@ The worker now includes public Morpho Blue market intelligence on Polygon (chain
 A separate Polygon Morpho executor uses Morpho Blue's native zero-fee flash loan, validates market parameters against the core contract, liquidates by debt shares, swaps only the collateral balance delta through one Uniswap V3 hop, and enforces minimum output and minimum realised token profit. The worker still needs a persistent on-chain borrower event indexer, fresh accrued position/oracle reads, seize-exact sizing, route quotes, exact transaction simulation, and receipt reconciliation before it can submit a liquidation plan.
 
 See [fork-tests/KRATOS_MORPHO_POLYGON.md](fork-tests/KRATOS_MORPHO_POLYGON.md). The executor is not deployed, live execution remains gated off, and no Polygon transaction is broadcast by this integration.
+
+## Autonomous contract deployment
+
+KRATOS includes an authenticated Polygon deployment controller for its Aave V3 and Morpho Blue execution contracts. It runs a fresh build and target unit tests, checks chain ID and deployer/owner configuration, broadcasts only after an explicit deployment confirmation, verifies deployed bytecode, and records the verified address in Neon. The deployment feature is disabled by default and separate from live execution. See [the deployment controller guide](fork-tests/KRATOS_CONTRACT_DEPLOYMENT.md).

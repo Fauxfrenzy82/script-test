@@ -73,6 +73,26 @@ DDL = [
  content_sha256 text NOT NULL, row_count bigint NOT NULL, stored_bytes bigint NOT NULL,
  verified_at timestamptz NOT NULL DEFAULT now(), UNIQUE(batch_id, table_name)
 )""",
+"""CREATE TABLE IF NOT EXISTS contract_deployments (
+ deployment_id bigserial PRIMARY KEY,
+ contract_key text NOT NULL,
+ contract_name text NOT NULL,
+ chain_key text NOT NULL,
+ chain_id bigint NOT NULL,
+ contract_address text NOT NULL,
+ deployer_address text NOT NULL,
+ owner_address text NOT NULL,
+ transaction_hash text,
+ block_number bigint,
+ bytecode_hash text NOT NULL,
+ bytecode_size integer NOT NULL,
+ status text NOT NULL,
+ deployed_at timestamptz NOT NULL DEFAULT now(),
+ metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+ UNIQUE(chain_id,contract_address)
+)""",
+"""CREATE INDEX IF NOT EXISTS contract_deployments_lookup_idx
+ ON contract_deployments(chain_key,contract_key,deployed_at DESC)""",
 """CREATE TABLE IF NOT EXISTS system_settings (
  key text PRIMARY KEY, value text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
 )""",
