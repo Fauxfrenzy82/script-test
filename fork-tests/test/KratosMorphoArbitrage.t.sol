@@ -63,12 +63,12 @@ contract KratosMorphoArbitrageTest is Test {
         assertEq(b.allowance(address(executor),address(sell)),0);
     }
     function testRejectsCycleBelowMinimumProfit() public {
-        vm.prank(owner);vm.expectRevert(KratosMorphoArbitrage.Unprofitable.selector);
+        vm.prank(owner);vm.expectRevert(abi.encodeWithSelector(KratosMorphoArbitrage.Unprofitable.selector,uint256(20),uint256(21)));
         executor.executeArbitrage(_plan(21));
     }
     function testRejectsUnapprovedRouter() public {
         vm.prank(owner);executor.setRouterAllowed(address(sell),0);
-        vm.prank(owner);vm.expectRevert(KratosMorphoArbitrage.RouterNotAllowed.selector);
+        vm.prank(owner);vm.expectRevert(abi.encodeWithSelector(KratosMorphoArbitrage.RouterNotAllowed.selector,address(sell)));
         executor.executeArbitrage(_plan(1));
     }
     function testRejectsNonCycleRoute() public {
