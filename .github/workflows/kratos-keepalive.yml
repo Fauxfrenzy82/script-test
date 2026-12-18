@@ -11,10 +11,10 @@ permissions:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     steps:
       - name: Keep the Polygon research worker warm
         env:
           KRATOS_PING_URL: https://beefy-ethereum-fork-test.onrender.com/ping
         run: |
-          curl --fail --silent --show-error --max-time 20 "$KRATOS_PING_URL"
+          curl --fail --silent --show-error --max-time 90 "$KRATOS_PING_URL"
