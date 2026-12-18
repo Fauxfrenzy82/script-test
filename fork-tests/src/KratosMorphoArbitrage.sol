@@ -117,6 +117,7 @@ contract KratosMorphoArbitrage {
         _callbackHash=keccak256(data);_activeAsset=plan.flashAsset;
         _activeAmount=plan.flashAmount;_baselineBalance=baseline;
         morpho.flashLoan(plan.flashAsset,plan.flashAmount,data);
+        _forceApprove(plan.flashAsset,address(morpho),0);
         uint256 finalBalance=IERC20KratosArb(plan.flashAsset).balanceOf(address(this));
         if(finalBalance<baseline)revert Unprofitable(0,plan.minProfit);
         uint256 profit=finalBalance-baseline;
