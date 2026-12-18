@@ -32,12 +32,15 @@ The contract itself also checks Morpho market parameters, allowlisted assets, fl
 - `MORPHO_MAX_GAS_PRICE_WEI`, `MORPHO_MAX_GAS_UNITS`, `MORPHO_MAX_GAS_USD`
 - `MORPHO_MIN_NET_PROFIT_USD` (defaults to $5 in the execution planner, but set explicitly for readiness)
 - `MORPHO_MAX_SLIPPAGE_BPS`, `MORPHO_REPAY_BPS`
-- Owner must explicitly allowlist each loan and collateral token using authenticated `POST /morpho/allowlist` with JSON `{"assets":["0x..."]}`.
+- Each loan and collateral token must be owner-allowlisted using authenticated `POST /morpho/allowlist` with JSON `{"assets":["0x..."]}`.
+- Each market must be explicitly approved in the Neon market allowlist using authenticated `POST /morpho/market-allowlist` with JSON `{"market_ids":["0x..."],"enabled":true}`. Execution ignores all markets not explicitly approved.
 
 ## Authenticated operations
 
 - `GET /morpho/execution-readiness` — control-token protected, checks chain, signer/owner, deployed bytecode, protocol/router addresses, gas limits and enable flag.
 - `POST /morpho/allowlist` — control-token protected; sends owner-authorized token allowlist transactions and records them.
+- `GET /morpho/market-allowlist` — control-token protected market approvals.
+- `POST /morpho/market-allowlist` — control-token protected enable/disable of approved market IDs.
 - `GET /morpho/profit-milestone` — counts canonical confirmed transactions with positive realized net USD P/L.
 - `GET /morpho/candidates` — recent unhealthy discovery candidates.
 
