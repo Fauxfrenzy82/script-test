@@ -233,3 +233,10 @@ The executor fails closed on wrong chain ID, absent contract/token bytecode, mal
 Aave's historical borrower index uses bounded `eth_getLogs` requests and includes keyless archive-capable Polygon fallbacks (`rpc-polygon.blockmachine.io` and `rpcfree.com/polygon-rpc`) before the shared PublicNode/dRPC endpoints. The chunk defaults to 1,000 blocks to stay inside stricter public-provider limits; the selected provider and exact cursor are recorded. If every provider rejects historical logs, the cursor does not advance and no borrower is silently skipped.
 
 - The same explicit allowlist sync also enables only Morpho markets that produced a fresh (`<=5 minutes`) `unhealthy_candidate` observation after on-chain verification and whose loan and collateral tokens are both in the curated reserve asset set. It does not approve all discovered markets or markets with unknown collateral tokens; the execution planner still performs fresh health, quote, gas and exact-call simulation checks.
+
+
+## Gas-authorized strategy activation
+
+- A dedicated activation scheduler runs every 10 minutes but is disabled by default (`KRATOS_STRATEGY_ACTIVATION_ENABLED=false`). When explicitly enabled, separate flags authorize deployment of the Aave liquidator (`KRATOS_AAVE_AUTO_DEPLOY=true`) and Morpho arbitrage executor (`KRATOS_MORPHO_ARB_AUTO_DEPLOY=true`). Deployments still pass the existing Polygon deployment readiness checks and gas-price cap.
+- Once the Morpho liquidator, Aave liquidator and arbitrage executor are all verified, an additional explicit flag (`KRATOS_STRATEGY_ALLOWLIST_SYNC_ENABLED=true`) plus the exact confirmation setting `KRATOS_STRATEGY_ALLOWLIST_SYNC_CONFIRMATION=CONFIGURE_POLYGON_STRATEGY_ALLOWLISTS` authorizes batched asset/router setup and evidence-gated Morpho market permissions.
+- This scheduler never enables Aave or arbitrage live execution. `KRATOS_AAVE_EXECUTION_ENABLED` and `KRATOS_ARBITRAGE_EXECUTION_ENABLED` remain separate, false-by-default controls; live broadcasts also require the Polygon private submission endpoint.

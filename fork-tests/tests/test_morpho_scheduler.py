@@ -39,6 +39,21 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         self.assertIn('"market_discovery": _market_discovery_layer', source)
         self.assertIn('"opportunities": _opportunity_layer', source)
 
+    def test_strategy_activation_is_disabled_by_default_and_scheduled(self):
+        import os
+        from unittest.mock import patch
+        with patch.dict(os.environ, {}, clear=True):
+            result=runner._strategy_activation_layer("test-run", "polygon")
+        self.assertEqual(result["status"], "disabled_by_default")
+        self.assertFalse(result["broadcast"])
+        self.assertEqual(runner.SCHEDULE["strategy_activation"], 600)
+        self.assertIn("strategy_activation", runner.LAYER_LOCKS)
+
+    def test_scheduler_wires_guarded_strategy_activation(self):
+        import inspect
+        source=inspect.getsource(runner.scheduler)
+        self.assertIn('"strategy_activation": _strategy_activation_layer',source)
+
     def test_startup_runs_advanced_research_after_primary_cycle(self):
         calls = []
         def cycle():

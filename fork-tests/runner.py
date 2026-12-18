@@ -312,6 +312,43 @@ def _startup_morpho_setup():
         log("[morpho-setup] blocked/failed safely: "+safe_error(exc))
 
 
+def _strategy_activation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok":True,"status":"polygon_only","broadcast":False}
+    enabled=os.getenv("KRATOS_STRATEGY_ACTIVATION_ENABLED","false").strip().lower() in ("1","true","yes","on")
+    if not enabled:
+        return {"ok":True,"status":"disabled_by_default","broadcast":False}
+    from contract_deployment import readiness as deployment_readiness, deploy as deploy_contract
+    outcomes=[]
+    for kind,flag in (("aave","KRATOS_AAVE_AUTO_DEPLOY"),("morpho_arbitrage","KRATOS_MORPHO_ARB_AUTO_DEPLOY")):
+        if os.getenv(flag,"false").strip().lower() not in ("1","true","yes","on"):
+            outcomes.append({"contract":kind,"status":"not_authorized_by_flag"}); continue
+        with STORE.connect() as conn,conn.cursor() as cur:
+            cur.execute("SELECT contract_address FROM contract_deployments WHERE contract_key=%s AND chain_id=137 AND status='verified' ORDER BY deployed_at DESC LIMIT 1",(kind,))
+            row=cur.fetchone()
+        if row:
+            outcomes.append({"contract":kind,"status":"already_verified","address":row[0]}); continue
+        preflight=deployment_readiness(kind)
+        if not preflight.get("ok"):
+            outcomes.append({"contract":kind,"status":"blocked_preflight","missing":preflight.get("missing",[])})
+            continue
+        try:
+            deployed=deploy_contract(STORE,kind,"DEPLOY_POLYGON_MAINNET")
+            outcomes.append({"contract":kind,"status":"deployed","result":deployed})
+        except Exception as exc:
+            outcomes.append({"contract":kind,"status":"deployment_failed","error":safe_error(exc)})
+    allowlist_sync=os.getenv("KRATOS_STRATEGY_ALLOWLIST_SYNC_ENABLED","false").strip().lower() in ("1","true","yes","on")
+    sync_result={"status":"not_authorized_by_flag","broadcast":False}
+    if allowlist_sync:
+        confirmation=os.getenv("KRATOS_STRATEGY_ALLOWLIST_SYNC_CONFIRMATION","")
+        try:
+            from strategy_admin import configure_polygon_strategy_allowlists
+            sync_result=configure_polygon_strategy_allowlists(STORE,confirmation)
+        except Exception as exc:
+            sync_result={"ok":False,"broadcast":False,"status":"sync_failed","error":safe_error(exc)}
+    return {"ok":True,"status":"activation_checked","broadcast":any(x.get("status")=="deployed" for x in outcomes) or bool(sync_result.get("broadcast")),
+            "deployments":outcomes,"allowlist_sync":sync_result,"execution_flags_unchanged":True}
+
 def _aave_liquidation_layer(run_id, network=None):
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "Aave V3 adapter is Polygon-only", "broadcast": False}
@@ -376,6 +413,7 @@ SCHEDULE = {
     "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 300),
     # Public pool discovery refreshes evidence consumed by the faster cycle scanner.
     "market_discovery": _interval("MARKET_DISCOVERY_INTERVAL_SECONDS", 300),
+    "strategy_activation": _interval("KRATOS_STRATEGY_ACTIVATION_INTERVAL_SECONDS", 600),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
@@ -391,7 +429,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "opportunities", "aave_liquidations", "market_discovery")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "opportunities", "aave_liquidations", "market_discovery", "strategy_activation")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -630,10 +668,11 @@ def scheduler():
         "opportunities": _opportunity_layer,
         "aave_liquidations": _aave_liquidation_layer,
         "market_discovery": _market_discovery_layer,
+        "strategy_activation": _strategy_activation_layer,
     }
-    # Refresh the pool universe first, then stagger the RPC-heavy quote/index lanes.
+    # Refresh the pool universe first, stagger RPC-heavy scans, and run gated activation separately.
     offsets = {"market_discovery": 0, "morpho_liquidations": 30,
-               "opportunities": 60, "aave_liquidations": 180}
+               "opportunities": 60, "aave_liquidations": 180, "strategy_activation": 300}
     now = time.monotonic()
     due = {name: now + offsets.get(name, SCHEDULE[name]) for name in operations}
 
