@@ -4,6 +4,7 @@ import json, math, os, time
 from decimal import Decimal, ROUND_CEILING
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
+from collectors import http_json
 from wallet_keys import resolve_polygon_execution_key
 from private_tx import private_submission_status, send_private_raw_transaction
 
@@ -104,10 +105,8 @@ def execute_aave_candidates(store,limit=2):
     oracle=w3.eth.contract(address=ORACLE,abi=ORACLE_ABI)
     quoter=w3.eth.contract(address=QUOTER,abi=QUOTER_ABI)
     try:
-        import requests
-        response=requests.get("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=12)
-        response.raise_for_status()
-        pol_usd=Decimal(str(response.json()["coins"]["coingecko:polygon-ecosystem-token"]["price"]))
+        price_payload=http_json("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=12)
+        pol_usd=Decimal(str(price_payload["coins"]["coingecko:polygon-ecosystem-token"]["price"]))
     except Exception:
         return {"ok":True,"broadcast":False,"reason":"current POL/USD price unavailable"}
     gas_cap=int(os.getenv("MORPHO_MAX_GAS_PRICE_WEI","100000000000"))
