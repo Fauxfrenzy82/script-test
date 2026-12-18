@@ -60,7 +60,23 @@ class ContractDeploymentGuardTests(unittest.TestCase):
         self.assertTrue(status["executor_owner_valid"])
         self.assertNotIn("EXECUTOR_OWNER", os.environ)
 
-    def test_invalid_private_key_is_blocked_without_leaking_it(self):
+
+    def test_deployment_is_blocked_above_configured_gas_cap(self):
+        private_key = "0x" + "0" * 63 + "1"
+        with patch.dict(os.environ, {
+            "POLYGON_EXECUTION_PRIVATE_KEY": private_key,
+            "KRATOS_CONTRACT_DEPLOYMENTS_ENABLED": "true",
+            "MORPHO_MAX_GAS_PRICE_WEI": "100000000000",
+        }, clear=True), patch.object(deployment, "_web3", return_value=FakePolygonWeb3()):
+            FakePolygonWeb3.eth.gas_price = 280_000_000_000
+            status = deployment.readiness("morpho")
+        self.assertFalse(status["ok"])
+        self.assertIn("Polygon gas price is within deployment cap", status["missing"])
+
+    def test_deployment_artifact_must_be_prebuilt(self):
+        self.assertEqual(deployment.TARGETS["morpho"]["artifact"],
+                         "out/KratosMorphoLiquidator.sol/KratosMorphoLiquidator.json")
+\n    def test_invalid_private_key_is_blocked_without_leaking_it(self):
         secret = "not-a-valid-private-key"
         with patch.dict(os.environ, {
             "POLYGON_EXECUTION_PRIVATE_KEY": secret,
