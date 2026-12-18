@@ -308,7 +308,9 @@ def execute_morpho_candidates(store, limit=5):
  with store.connect() as conn:
   with conn.cursor() as cur:
    cur.execute("""SELECT market_id,borrower_address
-    FROM morpho_liquidation_candidates c WHERE status='unhealthy_candidate'
+    FROM morpho_liquidation_candidates c
+    JOIN morpho_market_allowlist m ON m.market_id=c.market_id AND m.enabled=true
+    WHERE c.status='unhealthy_candidate'
     AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_attempts a
       WHERE a.market_id=c.market_id AND a.borrower_address=c.borrower_address
       AND a.created_at>now()-interval '5 minutes')
@@ -470,3 +472,25 @@ def morpho_profit_milestone(store) -> dict[str, Any]:
   cur.execute("SELECT count(*) FROM morpho_liquidation_attempts WHERE status='confirmed' AND net_profit_usd>0")
   count=int(cur.fetchone()[0])
  return {"profitable_confirmed_transactions":count,"target":10,"discord_unlocked":count>=10}
+
+def update_morpho_market_allowlist(store, market_ids: list[str], enabled: bool = True) -> dict[str, Any]:
+ if not market_ids or len(market_ids)>100: raise ValueError("Provide 1 to 100 market IDs")
+ normalized=[]
+ for raw in market_ids:
+  value=str(raw).lower()
+  if not value.startswith("0x") or len(value)!=66:
+   raise ValueError("Invalid Morpho market ID: "+value[:80])
+  try: bytes.fromhex(value[2:])
+  except ValueError: raise ValueError("Invalid Morpho market ID encoding")
+  normalized.append(value)
+ with store.connect() as conn:
+  for market_id in normalized:
+   conn.execute("""INSERT INTO morpho_market_allowlist(market_id,approved_at,approved_by,enabled)
+    VALUES(%s,now(),'operator',%s) ON CONFLICT(market_id) DO UPDATE SET
+    enabled=EXCLUDED.enabled,approved_at=now()""",(market_id,bool(enabled)))
+ return {"ok":True,"enabled":bool(enabled),"market_ids":normalized}
+
+def list_morpho_market_allowlist(store) -> list[dict[str, Any]]:
+ with store.connect() as conn, conn.cursor() as cur:
+  cur.execute("SELECT market_id,approved_at,approved_by,enabled FROM morpho_market_allowlist ORDER BY approved_at DESC")
+  return [{"market_id":r[0],"approved_at":r[1],"approved_by":r[2],"enabled":r[3]} for r in cur.fetchall()]
