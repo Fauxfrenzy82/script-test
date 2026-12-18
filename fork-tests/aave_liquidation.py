@@ -75,6 +75,14 @@ def _get_cursor(store) -> int | None:
         row = cur.fetchone()
         return int(row[0]) if row else None
 
+def _initial_scan_start(block: int, cursor: int | None, archive_configured: bool, recent_window: int):
+    if cursor is not None:
+        return cursor+1,"incremental"
+    if archive_configured:
+        return POLYGON_START_BLOCK,"full_archive"
+    window=max(1000,min(10000,int(recent_window)))
+    return max(POLYGON_START_BLOCK,block-window+1),"recent_window_then_live"
+
 def _set_cursor(store, block: int) -> None:
     with store.connect() as conn:
         conn.execute("""INSERT INTO aave_scan_state(cursor_key,cursor_block,updated_at)
@@ -238,7 +246,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
         if not w3.eth.get_code(address,block_identifier=block):
             raise RuntimeError("Aave/Uniswap dependency has no bytecode: "+address)
     cursor=_get_cursor(store)
-    start=cursor+1 if cursor is not None else int(os.getenv("AAVE_V3_POOL_START_BLOCK",str(POLYGON_START_BLOCK)))
+    start,coverage_mode=_initial_scan_start(block,cursor,bool(os.getenv("AAVE_ARCHIVE_RPC_URL")),int(os.getenv("AAVE_RECENT_WINDOW_BLOCKS","9000")))
     max_blocks=max(1000,min(100000,int(os.getenv("AAVE_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
     chunk=max(100,min(5000,int(os.getenv("AAVE_LOG_SCAN_CHUNK","1000"))))
