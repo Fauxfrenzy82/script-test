@@ -14,8 +14,8 @@ TARGETS={
     MORPHO:{"script":"script/DeployKratosMorphoLiquidator.s.sol:DeployKratosMorphoLiquidator",
             "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator"},
 }
-ADDRESS_RE=re.compile(r"Deployed to:\\s*(0x[a-fA-F0-9]{40})")
-TX_RE=re.compile(r"Transaction hash:\\s*(0x[a-fA-F0-9]{64})")
+ADDRESS_RE=re.compile(r"Deployed to:\s*(0x[a-fA-F0-9]{40})")
+TX_RE=re.compile(r"Transaction hash:\s*(0x[a-fA-F0-9]{64})")
 _DEPLOY_LOCK=threading.Lock()
 
 class DeploymentError(RuntimeError): pass
@@ -35,13 +35,15 @@ def _web3():
     if actual!=CHAIN_ID: raise DeploymentError(f"RPC chain mismatch: expected 137, got {actual}")
     return w3
 
-def _deployer_account(w3):
-    key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+def _account_from_key(w3,key):
     if not key: raise DeploymentError("POLYGON_EXECUTION_PRIVATE_KEY is not configured")
     try:
         return w3.eth.account.from_key(key)
     except Exception as exc:
         raise DeploymentError("POLYGON_EXECUTION_PRIVATE_KEY is invalid") from exc
+
+def _deployer_account(w3):
+    return _account_from_key(w3,os.getenv("POLYGON_EXECUTION_PRIVATE_KEY"))
 
 def readiness(kind):
     if kind not in TARGETS: raise DeploymentError("Unsupported contract target")
