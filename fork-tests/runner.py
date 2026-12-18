@@ -20,7 +20,7 @@ from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
 from morpho_liquidation import scan_morpho_liquidations
-from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone
+from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -596,6 +596,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200,json.dumps(morpho_execution_readiness(STORE),default=str))
             except Exception as exc:
                 self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
+        elif self.path=="/morpho/profit-milestone":
+            try:
+                self.respond(200,json.dumps({"ok":True,**morpho_profit_milestone(STORE)},default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/morpho/candidates":
             try:
                 with STORE.connect() as conn, conn.cursor() as cur:
@@ -647,6 +652,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200,json.dumps(result,default=str))
             except Exception as exc:
                 log("[contract-deploy] blocked/failed: "+safe_error(exc))
+                self.respond(400,json.dumps({"ok":False,"error":safe_error(exc)}))
+            return
+        if self.path=="/morpho/allowlist":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+                if length>8192: raise ValueError("request too large")
+                body=json.loads(self.rfile.read(length).decode("utf-8"))
+                assets=body.get("assets")
+                if not isinstance(assets,list): raise ValueError("assets must be a JSON array")
+                result=configure_morpho_allowlist(STORE,assets)
+                self.respond(200,json.dumps(result,default=str))
+            except Exception as exc:
                 self.respond(400,json.dumps({"ok":False,"error":safe_error(exc)}))
             return
         if self.path=="/network":
