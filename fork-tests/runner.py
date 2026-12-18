@@ -320,20 +320,20 @@ def _strategy_activation_layer(run_id, network=None):
         return {"ok":True,"status":"disabled_by_default","broadcast":False}
     from contract_deployment import readiness as deployment_readiness, deploy as deploy_contract
     outcomes=[]
-    for kind,flag in (("aave","KRATOS_AAVE_AUTO_DEPLOY"),("morpho_arbitrage","KRATOS_MORPHO_ARB_AUTO_DEPLOY")):
+    for kind,deploy_kind,flag in (("aave","AAVE","KRATOS_AAVE_AUTO_DEPLOY"),("morpho_arbitrage","MORPHO_ARB","KRATOS_MORPHO_ARB_AUTO_DEPLOY")):
         if os.getenv(flag,"false").strip().lower() not in ("1","true","yes","on"):
             outcomes.append({"contract":kind,"status":"not_authorized_by_flag"}); continue
         with STORE.connect() as conn,conn.cursor() as cur:
-            cur.execute("SELECT contract_address FROM contract_deployments WHERE contract_key=%s AND chain_id=137 AND status='verified' ORDER BY deployed_at DESC LIMIT 1",(kind,))
+            cur.execute("SELECT contract_address FROM contract_deployments WHERE contract_key=%s AND chain_id=137 AND status='verified' ORDER BY deployed_at DESC LIMIT 1",(deploy_kind,))
             row=cur.fetchone()
         if row:
             outcomes.append({"contract":kind,"status":"already_verified","address":row[0]}); continue
-        preflight=deployment_readiness(kind)
+        preflight=deployment_readiness(deploy_kind)
         if not preflight.get("ok"):
             outcomes.append({"contract":kind,"status":"blocked_preflight","missing":preflight.get("missing",[])})
             continue
         try:
-            deployed=deploy_contract(STORE,kind,"DEPLOY_POLYGON_MAINNET")
+            deployed=deploy_contract(STORE,deploy_kind,"DEPLOY_POLYGON_MAINNET")
             outcomes.append({"contract":kind,"status":"deployed","result":deployed})
         except Exception as exc:
             outcomes.append({"contract":kind,"status":"deployment_failed","error":safe_error(exc)})
