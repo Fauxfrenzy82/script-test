@@ -21,6 +21,7 @@ from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
 from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
 from aave_liquidation import scan_aave_liquidations
+from aave_execution import execute_aave_candidates, aave_execution_readiness
 from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist
 
 ROOT=Path(__file__).resolve().parent
@@ -313,9 +314,12 @@ def _startup_morpho_setup():
 def _aave_liquidation_layer(run_id, network=None):
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "Aave V3 adapter is Polygon-only", "broadcast": False}
-    # Discovery only. Execution stays locked until exact-plan fork simulation,
-    # verified executor deployment, token allowlists and wallet gas policy pass.
-    return scan_aave_liquidations(STORE, run_id)
+    discovery = scan_aave_liquidations(STORE, run_id)
+    if not discovery.get("ok"):
+        return {"ok": False, "discovery": discovery, "execution": {"enabled": False, "broadcast": False}}
+    execution = execute_aave_candidates(STORE, limit=int(os.getenv("AAVE_EXECUTION_BATCH_LIMIT", "2")))
+    return {"ok": True, "discovery": discovery, "execution": execution,
+            "readiness": aave_execution_readiness(STORE)}
 
 
 def _morpho_deployment_layer(run_id, network=None):
@@ -680,6 +684,22 @@ class Handler(BaseHTTPRequestHandler):
                 "opportunity_execution_enabled":False,"aave_liquidation_discovery_enabled":True,
                 "aave_liquidation_execution_enabled":False,"aave_scan_interval_seconds":SCHEDULE["aave_liquidations"]}))
 
+        elif self.path=="/aave/execution-readiness":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                self.respond(200,json.dumps(aave_execution_readiness(STORE),default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
+        elif self.path=="/aave/candidates":
+            try:
+                with STORE.connect() as conn, conn.cursor() as cur:
+                    cur.execute("SELECT borrower_address,debt_asset,collateral_asset,health_factor::text,estimated_net_profit_usd,verified_block,observed_at,status FROM aave_liquidation_candidates ORDER BY observed_at DESC LIMIT 100")
+                    rows=[dict(zip([x.name for x in cur.description],row)) for row in cur.fetchall()]
+                self.respond(200,json.dumps({"ok":True,"chain_id":137,"candidates":rows},default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/morpho/execution-readiness":
             token=os.getenv("CONTROL_TOKEN")
             if not token or self.headers.get("Authorization")!="Bearer "+token:
