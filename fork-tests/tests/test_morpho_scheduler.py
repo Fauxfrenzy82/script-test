@@ -1,0 +1,37 @@
+import unittest
+from unittest.mock import patch
+
+import runner
+
+
+class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
+    def test_advanced_research_has_a_slow_independent_schedule(self):
+        self.assertIn("advanced_research", runner.SCHEDULE)
+        self.assertGreaterEqual(runner.SCHEDULE["advanced_research"], 1800)
+
+    def test_startup_runs_advanced_research_after_primary_cycle(self):
+        calls = []
+        def cycle():
+            calls.append("cycle")
+            return {"status": "completed"}
+        def scheduled(layer, operation):
+            calls.append(layer)
+            return {"ok": True}
+
+        with patch.object(runner, "research_cycle", side_effect=cycle):
+            with patch.object(runner, "_scheduled_run", side_effect=scheduled):
+                result = runner.startup_research()
+
+        self.assertEqual(calls, ["cycle", "advanced_research"])
+        self.assertTrue(result["advanced_research"]["ok"])
+
+    def test_startup_does_not_overlap_an_already_running_cycle(self):
+        with patch.object(runner, "research_cycle", return_value={"started": False}):
+            with patch.object(runner, "_scheduled_run") as scheduled:
+                result = runner.startup_research()
+        self.assertFalse(result["started"])
+        scheduled.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

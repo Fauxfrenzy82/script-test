@@ -262,6 +262,17 @@ def research_cycle():
         RUN_LOCK.release()
 
 
+
+def startup_research():
+    """Run the normal startup cycle, then one independent advanced research pass."""
+    cycle_result=research_cycle()
+    if isinstance(cycle_result,dict) and cycle_result.get("started") is False:
+        return cycle_result
+    advanced_result=_scheduled_run("advanced_research",_advanced_research_layer)
+    log("[startup] advanced research: "+json.dumps(advanced_result,default=str)[:2200])
+    return {"cycle":cycle_result,"advanced_research":advanced_result}
+
+
 def _interval(name, default):
     try: return max(30, int(os.getenv(name, str(default))))
     except (TypeError, ValueError): return default
@@ -272,6 +283,7 @@ SCHEDULE = {
     "profitability": _interval("REWARD_PROFITABILITY_INTERVAL_SECONDS", 300),
     "wallet_diagnostic": _interval("WALLET_DIAGNOSTIC_INTERVAL_SECONDS", 600),
     "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
+    "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 21600),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
@@ -502,7 +514,7 @@ def continuous_block_stream():
 def scheduler():
     # The low-latency rewards and harvest lanes are driven by Polygon newHeads.
     # This fallback scheduler retains only slower RPC health sampling.
-    operations = {"rpc": _rpc_layer}
+    operations = {"rpc": _rpc_layer, "advanced_research": _advanced_research_layer}
     due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
 
     def execute_and_reschedule(name, operation):
@@ -622,7 +634,7 @@ if __name__=="__main__":
 
     if STATE.get("db")=="connected":
         # Run one complete evidence cycle immediately after boot; stagger independent clocks.
-        threading.Thread(target=research_cycle,daemon=True,name="startup-research-cycle").start()
+        threading.Thread(target=startup_research,daemon=True,name="startup-research-cycle").start()
         threading.Thread(target=scheduler,daemon=True,name="research-scheduler").start()
         threading.Thread(target=continuous_block_stream,daemon=True,name="polygon-block-stream").start()
     server.serve_forever()
