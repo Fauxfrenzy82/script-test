@@ -102,6 +102,23 @@ contract KratosMorphoArbitrage {
         if(router==address(0)||router.code.length==0||venuePlusOne>2)revert InvalidAddress();
         allowedRouterVenue[router]=venuePlusOne; emit RouterPermissionChanged(router,venuePlusOne);
     }
+
+    function setTokensAllowed(address[] calldata tokens,bool allowed) external onlyOwner {
+        if(tokens.length==0||tokens.length>20)revert InvalidPlan();
+        for(uint256 i;i<tokens.length;i++){
+            address token=tokens[i];
+            if(token==address(0)||token.code.length==0)revert InvalidAddress();
+            allowedToken[token]=allowed;emit TokenPermissionChanged(token,allowed);
+        }
+    }
+    function setRoutersAllowed(address[] calldata routers,uint8[] calldata venuePlusOne) external onlyOwner {
+        if(routers.length==0||routers.length>10||routers.length!=venuePlusOne.length)revert InvalidPlan();
+        for(uint256 i;i<routers.length;i++){
+            address router=routers[i];uint8 venue=venuePlusOne[i];
+            if(router==address(0)||router.code.length==0||venue>2)revert InvalidAddress();
+            allowedRouterVenue[router]=venue;emit RouterPermissionChanged(router,venue);
+        }
+    }
     function setPaused(bool value) external onlyOwner {paused=value;emit PauseChanged(value);}
     function transferOwnership(address nextOwner) external onlyOwner {
         if(nextOwner==address(0))revert InvalidAddress();
