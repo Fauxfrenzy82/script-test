@@ -38,6 +38,11 @@ PLAN_COMPONENTS = [
 EXECUTOR_ABI = [
  {"type":"function","name":"executeLiquidation","stateMutability":"nonpayable",
   "inputs":[{"name":"plan","type":"tuple","components":PLAN_COMPONENTS}],"outputs":[]},
+ {"type":"function","name":"owner","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
+ {"type":"function","name":"paused","stateMutability":"view","inputs":[],"outputs":[{"type":"bool"}]},
+ {"type":"function","name":"allowedAsset","stateMutability":"view","inputs":[{"name":"asset","type":"address"}],"outputs":[{"type":"bool"}]},
+ {"type":"function","name":"morpho","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
+ {"type":"function","name":"swapRouter","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
  {"type":"event","name":"LiquidationExecuted","anonymous":False,"inputs":[
   {"indexed":True,"name":"marketId","type":"bytes32"},{"indexed":True,"name":"borrower","type":"address"},
   {"indexed":True,"name":"loanToken","type":"address"},{"indexed":False,"name":"collateralToken","type":"address"},
@@ -146,6 +151,14 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  gas_price=int(w3.eth.gas_price)
  max_gas_price=int(os.getenv("MORPHO_MAX_GAS_PRICE_WEI","0"))
  if max_gas_price<=0 or gas_price>max_gas_price: return {"status":"skip","reason":"Polygon gas price exceeds configured cap"}
+ if executor.functions.owner().call().lower()!=account.address.lower():
+  return {"status":"skip","reason":"signer is not executor owner"}
+ if executor.functions.paused().call():
+  return {"status":"skip","reason":"executor is paused"}
+ if not executor.functions.allowedAsset(debt).call() or not executor.functions.allowedAsset(coll).call():
+  return {"status":"skip","reason":"loan/collateral token is not owner-allowlisted"}
+ if executor.functions.morpho().call().lower()!=MORPHO.lower():
+  raise RuntimeError("Executor Morpho address mismatch")
  tx={"from":account.address,"nonce":w3.eth.get_transaction_count(account.address,"pending"),
      "chainId":CHAIN_ID,"gasPrice":gas_price}
  call=executor.functions.executeLiquidation(provisional)
@@ -157,6 +170,8 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  max_gas_units=int(os.getenv("MORPHO_MAX_GAS_UNITS","900000"))
  if gas_limit>max_gas_units: return {"status":"skip","reason":"gas estimate exceeds configured cap"}
  gas_cost_native=gas_limit*gas_price
+ if w3.eth.get_balance(account.address) < gas_cost_native*2:
+  return {"status":"skip","reason":"insufficient POL balance for capped gas plus safety buffer"}
  if debt.lower()==WMATIC.lower():
   gas_cost_debt=gas_cost_native
  else:
@@ -185,10 +200,12 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   signed=w3.eth.account.sign_transaction(call.build_transaction(tx),private_key=raw)
   tx_hash=w3.eth.send_raw_transaction(signed.raw_transaction)
  tx_hex=tx_hash.hex()
+ if not tx_hex.startswith("0x"): tx_hex="0x"+tx_hex
  receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
  if int(receipt.status)!=1:
-  store.connect().execute("INSERT INTO morpho_liquidation_attempts(market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,evidence) VALUES(%s,%s,'reverted',%s,%s,%s,%s,%s::jsonb)",
-   (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(int(receipt.gasUsed)*int(receipt.effectiveGasPrice)),json.dumps({"gas_price":gas_price})))
+  with store.connect() as conn:
+   conn.execute("INSERT INTO morpho_liquidation_attempts(market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,evidence) VALUES(%s,%s,'reverted',%s,%s,%s,%s,%s::jsonb)",
+    (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(int(receipt.gasUsed)*int(receipt.effectiveGasPrice)),json.dumps({"gas_price":gas_price})))
   return {"status":"reverted","tx_hash":tx_hex}
  events=executor.events.LiquidationExecuted().process_receipt(receipt)
  if not events: raise RuntimeError("Successful receipt missing LiquidationExecuted event")
@@ -204,7 +221,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
    (market_id,borrower,"0x"+tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),str(gross),str(net_usd),
     json.dumps({"gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"debt_token":debt,
      "debt_token_decimals":debt_decimals,"native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd)})))
- return {"status":"confirmed","tx_hash":"0x"+tx_hex,"block_number":int(receipt.blockNumber),
+ return {"status":"confirmed","tx_hash":tx_hex,"block_number":int(receipt.blockNumber),
   "gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"realized_net_profit_usd":str(net_usd),
   "counts_toward_ten":net_usd>0}
 
@@ -224,8 +241,9 @@ def execute_morpho_candidates(store, limit=5):
  quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
  with store.connect() as conn:
   with conn.cursor() as cur:
-   cur.execute("""SELECT market_id,borrower_address FROM morpho_liquidation_candidates
-    WHERE status='unhealthy_candidate' ORDER BY observed_at DESC LIMIT %s""",(int(limit),))
+   cur.execute("""SELECT DISTINCT ON (market_id,borrower_address) market_id,borrower_address
+    FROM morpho_liquidation_candidates WHERE status='unhealthy_candidate'
+    ORDER BY market_id,borrower_address,verified_block DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
  results=[]
  for market_id,borrower in rows:
@@ -240,3 +258,10 @@ def execute_morpho_candidates(store, limit=5):
                    "error":type(exc).__name__,"message":str(exc)[:300]})
  return {"ok":True,"enabled":True,"broadcast":any(x.get("status") in ("confirmed","reverted") for x in results),
          "processed":len(results),"results":results}
+
+
+def morpho_profit_milestone(store) -> dict[str, Any]:
+ with store.connect() as conn, conn.cursor() as cur:
+  cur.execute("SELECT count(*) FROM morpho_liquidation_attempts WHERE status='confirmed' AND net_profit_usd>0")
+  count=int(cur.fetchone()[0])
+ return {"profitable_confirmed_transactions":count,"target":10,"discord_unlocked":count>=10}
