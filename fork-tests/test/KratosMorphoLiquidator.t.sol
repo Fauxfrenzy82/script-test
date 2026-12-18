@@ -135,16 +135,17 @@ contract KratosMorphoLiquidatorTest is Test {
         vm.prank(owner);
         executor.setAssetAllowed(address(collateral),false);
         vm.prank(owner);
-        vm.expectRevert(KratosMorphoLiquidator.AssetNotAllowed.selector);
+        vm.expectRevert(abi.encodeWithSelector(KratosMorphoLiquidator.AssetNotAllowed.selector,address(collateral)));
         executor.executeLiquidation(_plan());
     }
 
     function testRejectsInsufficientProfit() public {
         router.setRate(1);
         KratosMorphoLiquidator.LiquidationPlan memory p = _plan();
+        p.amountOutMinimum = 1;
         p.minProfit = 50;
         vm.prank(owner);
-        vm.expectRevert(KratosMorphoLiquidator.InsufficientProfit.selector);
+        vm.expectRevert(abi.encodeWithSelector(KratosMorphoLiquidator.InsufficientProfit.selector,uint256(20),uint256(50)));
         executor.executeLiquidation(p);
     }
 
@@ -159,7 +160,7 @@ contract KratosMorphoLiquidatorTest is Test {
     function testRejectsWrongChain() public {
         vm.chainId(1);
         vm.prank(owner);
-        vm.expectRevert(KratosMorphoLiquidator.UnsupportedChain.selector);
+        vm.expectRevert(abi.encodeWithSelector(KratosMorphoLiquidator.UnsupportedChain.selector,uint256(1)));
         executor.executeLiquidation(_plan());
     }
 
