@@ -94,14 +94,21 @@ def configure_polygon_strategy_allowlists(store:ResearchStore,confirmation:str):
     assets=[asset for asset in _select_curated_reserve_assets(reserves) if w3.eth.get_code(asset)]
     if not assets:return {"ok":False,"broadcast":False,"error":"No curated Aave reserve assets verified on Polygon"}
     results=[];blocked=[]
+    deployment_map={}
+    for required_key in ("aave","morpho","morpho_arbitrage"):
+        deployed_address,deployed_owner=_deployment(store,required_key)
+        if not deployed_address:
+            blocked.append({"strategy":required_key,"reason":"verified contract deployment missing"})
+        elif deployed_owner.lower()!=account.address.lower():
+            blocked.append({"strategy":required_key,"reason":"deployed owner differs from signer"})
+        else:
+            deployment_map[required_key]=(deployed_address,deployed_owner)
+    if blocked:
+        return {"ok":False,"broadcast":False,"signer":account.address,"verified_aave_reserve_assets":assets,"transactions":[],"blocked":blocked}
     targets=[("aave",AAVE_ADMIN_ABI,"allowedAsset","setAssetsAllowed"),
              ("morpho",MORPHO_ADMIN_ABI,"allowedAsset","setAssetsAllowed")]
     for strategy,abi,read_fn,set_fn in targets:
-        address,owner=_deployment(store,strategy)
-        if not address:
-            blocked.append({"strategy":strategy,"reason":"verified contract deployment missing"});continue
-        if owner.lower()!=account.address.lower():
-            blocked.append({"strategy":strategy,"reason":"deployed owner differs from signer"});continue
+        address,owner=deployment_map[strategy]
         contract=w3.eth.contract(address=address,abi=abi)
         read_method=getattr(contract.functions,read_fn)
         set_method=getattr(contract.functions,set_fn)
@@ -109,12 +116,8 @@ def configure_polygon_strategy_allowlists(store:ResearchStore,confirmation:str):
         if not missing:continue
         result=_send_admin(w3,account,key,strategy,"allow_assets",set_method(missing,True),store)
         result["assets"]=missing;results.append(result)
-    arb_address,arb_owner=_deployment(store,"morpho_arbitrage")
-    if not arb_address:
-        blocked.append({"strategy":"morpho_arbitrage","reason":"verified contract deployment missing"})
-    elif arb_owner.lower()!=account.address.lower():
-        blocked.append({"strategy":"morpho_arbitrage","reason":"deployed owner differs from signer"})
-    else:
+    arb_address,arb_owner=deployment_map["morpho_arbitrage"]
+    if arb_address:
         contract=w3.eth.contract(address=arb_address,abi=ARB_ADMIN_ABI)
         missing=[asset for asset in assets if not contract.functions.allowedToken(asset).call()]
         if missing:
