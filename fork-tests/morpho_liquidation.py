@@ -58,7 +58,7 @@ def _health_onchain(w3, morpho, market_id: bytes, params: tuple, position: tuple
     first = rate * elapsed
     second = first * first // (2 * 10**18)
     third = second * first // (3 * 10**18)
-    compounded = first + second + third
+    compounded = first + second + (first * first * first // (6 * 10**36))
     accrued_borrow_assets = total_borrow_assets + total_borrow_assets * compounded // 10**18
     borrowed_assets = (borrow_shares * accrued_borrow_assets + total_borrow_shares - 1) // total_borrow_shares
     oracle = w3.eth.contract(address=Web3.to_checksum_address(params[2]), abi=ORACLE_ABI)
