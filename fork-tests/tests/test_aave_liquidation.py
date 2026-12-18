@@ -1,6 +1,6 @@
 import unittest
 from web3 import Web3
-from aave_liquidation import _borrowers_from_logs, BORROW_TOPIC, POLYGON_START_BLOCK, POOL, DATA_PROVIDER, ORACLE, POLYGON_RPC_FALLBACKS
+from aave_liquidation import _borrowers_from_logs, BORROW_TOPIC, POLYGON_START_BLOCK, POOL, DATA_PROVIDER, ORACLE, POLYGON_RPC_FALLBACKS, _initial_scan_start
 
 class AaveDiscoveryTests(unittest.TestCase):
     def test_polygon_protocol_addresses_are_valid(self):
@@ -8,6 +8,21 @@ class AaveDiscoveryTests(unittest.TestCase):
         self.assertEqual(Web3.to_checksum_address(DATA_PROVIDER), DATA_PROVIDER)
         self.assertEqual(Web3.to_checksum_address(ORACLE), ORACLE)
         self.assertGreater(POLYGON_START_BLOCK, 20_000_000)
+
+    def test_recent_window_mode_avoids_unavailable_archive_history(self):
+        start,mode=_initial_scan_start(100000000,None,False,9000)
+        self.assertEqual(start,99991001)
+        self.assertEqual(mode,"recent_window_then_live")
+
+    def test_archive_mode_starts_at_aave_pool_creation(self):
+        start,mode=_initial_scan_start(100000000,None,True,9000)
+        self.assertEqual(start,POLYGON_START_BLOCK)
+        self.assertEqual(mode,"full_archive")
+
+    def test_incremental_mode_resumes_exactly_after_cursor(self):
+        start,mode=_initial_scan_start(100000000,99990000,False,9000)
+        self.assertEqual(start,99990001)
+        self.assertEqual(mode,"incremental")
 
     def test_archive_rpc_fallbacks_include_free_archive_capable_endpoint(self):
         self.assertIn("https://rpc-polygon.blockmachine.io", POLYGON_RPC_FALLBACKS)
