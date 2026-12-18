@@ -19,6 +19,15 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         source = inspect.getsource(runner.scheduler)
         self.assertIn('"opportunities": _opportunity_layer', source)
 
+    def test_aave_liquidation_discovery_has_independent_two_minute_schedule(self):
+        self.assertIn("aave_liquidations", runner.SCHEDULE)
+        self.assertEqual(runner.SCHEDULE["aave_liquidations"], 120)
+        self.assertIn("aave_liquidations", runner.LAYER_LOCKS)
+
+    def test_scheduler_wires_aave_discovery(self):
+        import inspect
+        self.assertIn('"aave_liquidations": _aave_liquidation_layer', inspect.getsource(runner.scheduler))
+
     def test_startup_runs_advanced_research_after_primary_cycle(self):
         calls = []
         def cycle():

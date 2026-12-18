@@ -173,3 +173,29 @@ After a confirmed claim, reward tokens remain in the execution wallet. No treasu
 Live execution is disabled unless `KRATOS_EXECUTION_ENABLED=true`. Required Render variable: `POLYGON_EXECUTION_PRIVATE_KEY`. `REWARD_WALLET_ADDRESS` is optional; the worker derives the public address internally from the key when absent, and validates equality when present. The key remains in Render's secret store and is never logged or returned. The scheduler checks every five minutes and shares a mutex with reward discovery to prevent overlapping reward operations.
 
 The executor fails closed on wrong chain ID, absent contract/token bytecode, malformed proof, unpriced/stale reward token, missing POL price, failed `eth_call`, excessive estimated gas, insufficient native gas balance, or insufficient net USD value. Claimed tokens stay in the execution wallet. Default economics controls are a $0.05 minimum estimated net claim value and a $0.10 maximum estimated claim gas cost. These are configurable, not promises of profit. The first adapter is Merkl on Polygon; no other protocol is considered executable merely because it appears in discovery data.
+
+
+## Aave V3 Polygon liquidation discovery
+
+- The Aave adapter indexes Pool `Borrow` events from the verified Polygon Pool creation block, persists its log cursor and borrower set, and rechecks a bounded queue of accounts every scan.
+- Each account is re-read through the Aave Pool and Protocol Data Provider at one pinned Polygon block. The scanner checks health factor, actual reserve balances, collateral-enabled flags, current reserve configuration, Aave oracle prices, available Pool flash liquidity, current flash-loan premium, and Uniswap V3 QuoterV2 output.
+- The scanner applies the Aave close-factor threshold as a conservative research estimate, calculates a collateral amount with the configured liquidation bonus, and subtracts estimated POL gas. Candidate rows are evidence, not execution permission.
+- Aave discovery runs independently every 120 seconds by default (`AAVE_SCAN_INTERVAL_SECONDS`). Historical event indexing is incremental and its cursor/backfill progress is exposed in the scheduler result.
+- Aave live execution remains disabled. The existing Aave executor has no automatic borrower/plan submission adapter yet; exact liquidation-call simulation, reserve/close-factor rounding validation, contract deployment, token allowlists, and wallet gas controls remain mandatory before enabling it.
+
+
+## Morpho flash-loan DEX arbitrage execution contract
+
+- `src/KratosMorphoArbitrage.sol` is a Polygon-only atomic cycle executor using Morpho Blue's native flash loan callback. It supports 2-4 hop closed cycles through explicitly owner-allowlisted Uniswap V2-compatible routers and Uniswap V3 exact-input-single routes.
+- The contract checks chain, deadline, route continuity, cycle closure, router/venue allowlists, token allowlists, fee tiers, exact token balance deltas, exact router output accounting, flash-loan repayment and a minimum debt-token profit. Existing token dust is preserved and only surplus is transferred to the owner.
+- It deliberately does not support arbitrary calls, bridges, sandwiching, oracle manipulation, or QuickSwap Algebra V3 routes yet. Those require a separately tested adapter; the read-only scanner may discover routes that this executor cannot execute.
+- Deployment target is `morpho_arbitrage` in the controlled contract deployment controller. It is not automatically deployed or enabled by this change. Router/token allowlists are configured only after the user authorizes the associated wallet gas spend.
+- A scanner-positive estimate is not an executable plan. KRATOS must still construct the exact route, encode the call, perform `eth_call` from the executor owner, estimate actual transaction gas, enforce the $5 net-profit floor and $1.50 gas ceiling, and re-quote immediately before any broadcast.
+
+
+## Execution adapters and wallet activation gates
+
+- The Aave discovery lane now feeds `aave_execution.py`. It rechecks account health, re-quotes collateral-to-debt output, estimates the exact Aave executor call, runs an owner-originated `eth_call`, and applies the configured gas-price, gas-cost and net-profit limits. Optional live signing is behind `KRATOS_AAVE_EXECUTION_ENABLED=false` by default.
+- The Polygon cycle scanner now feeds `arbitrage_execution.py`. It reconstructs fresh hop quotes from the stored route, checks Morpho flash-loan token liquidity, token/router allowlists, the executor owner, gas limits and the $5 net-profit floor, then simulates the exact contract call. Optional live signing is behind `KRATOS_ARBITRAGE_EXECUTION_ENABLED=false` by default.
+- The Morpho arbitrage contract currently supports QuickSwap V2, SushiSwap V2 and Uniswap V3. QuickSwap Algebra V3 observations remain research-only until a dedicated, tested router adapter is added. Unknown router families are rejected, not guessed.
+- Neither execution flag is enabled by this PR. The arbitrage contract and Aave/Morpho liquidator contracts must be deployed and their exact token/router allowlists configured before live execution. All deployment and allowlist transactions consume wallet POL and are deliberately deferred until the wallet gas budget is explicitly approved.

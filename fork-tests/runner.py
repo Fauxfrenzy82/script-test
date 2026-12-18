@@ -20,6 +20,9 @@ from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
 from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
+from aave_liquidation import scan_aave_liquidations
+from aave_execution import execute_aave_candidates, aave_execution_readiness
+from arbitrage_execution import execute_arbitrage_candidates, arbitrage_execution_readiness
 from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist
 
 ROOT=Path(__file__).resolve().parent
@@ -309,6 +312,17 @@ def _startup_morpho_setup():
         log("[morpho-setup] blocked/failed safely: "+safe_error(exc))
 
 
+def _aave_liquidation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Aave V3 adapter is Polygon-only", "broadcast": False}
+    discovery = scan_aave_liquidations(STORE, run_id)
+    if not discovery.get("ok"):
+        return {"ok": False, "discovery": discovery, "execution": {"enabled": False, "broadcast": False}}
+    execution = execute_aave_candidates(STORE, limit=int(os.getenv("AAVE_EXECUTION_BATCH_LIMIT", "2")))
+    return {"ok": True, "discovery": discovery, "execution": execution,
+            "readiness": aave_execution_readiness(STORE)}
+
+
 def _morpho_deployment_layer(run_id, network=None):
     """Retry the guarded Morpho executor deployment when gas and wallet gates permit."""
     if (network or "polygon").lower() != "polygon":
@@ -359,6 +373,7 @@ SCHEDULE = {
     "morpho_deployment": _interval("MORPHO_DEPLOY_RETRY_INTERVAL_SECONDS", 600),
     # Independent Polygon cross-DEX / triangular-cycle discovery. Read-only; no signer.
     "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 120),
+    "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 120),
 }
 STATE["schedule"] = dict(SCHEDULE)
 STATE["continuous_schedule_seconds"] = dict(CONTINUOUS_INTERVALS)
@@ -374,7 +389,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "aave_liquidations")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -513,7 +528,12 @@ def _base_market_layer(run_id, network=None):
     return collect_base_market_research(STORE,run_id)
 
 def _opportunity_layer(run_id, network=None):
-    return collect_opportunities(STORE,run_id,network)
+    discovery = collect_opportunities(STORE,run_id,network)
+    if not discovery.get("ok") or network != "polygon":
+        return discovery
+    execution = execute_arbitrage_candidates(STORE, limit=int(os.getenv("ARBITRAGE_EXECUTION_BATCH_LIMIT", "2")))
+    return {"ok": True, "discovery": discovery, "execution": execution,
+            "readiness": arbitrage_execution_readiness(STORE)}
 
 def _market_quote_layer(run_id, network=None):
     return collect_market_quotes(STORE,run_id,network)
@@ -606,8 +626,12 @@ def scheduler():
         "morpho_liquidations": _morpho_liquidation_layer,
         "morpho_deployment": _morpho_deployment_layer,
         "opportunities": _opportunity_layer,
+        "aave_liquidations": _aave_liquidation_layer,
     }
-    due = {name: time.monotonic() + SCHEDULE[name] for name in operations}
+    # Stagger the RPC-heavy Polygon research lanes to avoid bursty public RPC load.
+    offsets = {"morpho_liquidations": 0, "opportunities": 40, "aave_liquidations": 80}
+    now = time.monotonic()
+    due = {name: now + SCHEDULE[name] + offsets.get(name, 0) for name in operations}
 
     def execute_and_reschedule(name, operation):
         result = _scheduled_run(name, operation)
@@ -666,8 +690,35 @@ class Handler(BaseHTTPRequestHandler):
                 "rpc_configured":bool(os.getenv("POLYGON_RPC_URL")),
                 "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":True,
                 "opportunity_scanner":"polygon_cycle_arbitrage","opportunity_interval_seconds":SCHEDULE["opportunities"],
-                "opportunity_execution_enabled":False}))
+                "opportunity_execution_enabled":False,"aave_liquidation_discovery_enabled":True,
+                "aave_liquidation_execution_enabled":os.getenv("KRATOS_AAVE_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
+                "arbitrage_execution_enabled":os.getenv("KRATOS_ARBITRAGE_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
+                "aave_scan_interval_seconds":SCHEDULE["aave_liquidations"]}))
 
+        elif self.path=="/arbitrage/execution-readiness":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                self.respond(200,json.dumps(arbitrage_execution_readiness(STORE),default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
+        elif self.path=="/aave/execution-readiness":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                self.respond(200,json.dumps(aave_execution_readiness(STORE),default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
+        elif self.path=="/aave/candidates":
+            try:
+                with STORE.connect() as conn, conn.cursor() as cur:
+                    cur.execute("SELECT borrower_address,debt_asset,collateral_asset,health_factor::text,estimated_net_profit_usd,verified_block,observed_at,status FROM aave_liquidation_candidates ORDER BY observed_at DESC LIMIT 100")
+                    rows=[dict(zip([x.name for x in cur.description],row)) for row in cur.fetchall()]
+                self.respond(200,json.dumps({"ok":True,"chain_id":137,"candidates":rows},default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/morpho/execution-readiness":
             token=os.getenv("CONTROL_TOKEN")
             if not token or self.headers.get("Authorization")!="Bearer "+token:
@@ -708,7 +759,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 kind="morpho"
                 self.respond(200,json.dumps({"ok":True,"targets":{
-                    "aave":readiness("aave"),"morpho":readiness("morpho")}},default=str))
+                    "aave":readiness("aave"),"morpho":readiness("morpho"),"morpho_arbitrage":readiness("morpho_arbitrage")}},default=str))
             except Exception as exc:
                 self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/contracts/deployments":
