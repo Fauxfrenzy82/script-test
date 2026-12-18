@@ -191,6 +191,8 @@ def _scan_borrower_logs(start: int, end: int, chunk: int):
                 continue
             provider_block=int(candidate.eth.block_number)
             scan_end=min(end,provider_block)
+            if scan_end<start:
+                return candidate,set(),url,start-1,provider_block
             borrowers=set()
             for lo in range(start,scan_end+1,chunk):
                 hi=min(scan_end,lo+chunk-1)
