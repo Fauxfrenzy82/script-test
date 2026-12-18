@@ -92,7 +92,7 @@ def _borrowers_from_logs(logs: list[dict]) -> set[str]:
             found.add(address)
     return found
 
-def _candidate_pairs(data, oracle, pool, borrower, reserves, block, quoter, gas_price, pol_usd):
+def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, gas_price, pol_usd):
     account = pool.functions.getUserAccountData(borrower).call(block_identifier=block)
     health_factor=int(account[5])
     if health_factor >= 10**18 or int(account[1]) <= 0:
@@ -115,7 +115,7 @@ def _candidate_pairs(data, oracle, pool, borrower, reserves, block, quoter, gas_
     close_factor_bps=10_000 if health_factor < 95*10**16 else 5_000
     for debt in debts:
         debt_asset=Web3.to_checksum_address(debt["asset"])
-        debt_contract=pool.w3.eth.contract(address=debt_asset,abi=ERC20_ABI)
+        debt_contract=w3.eth.contract(address=debt_asset,abi=ERC20_ABI)
         debt_decimals=int(debt_contract.functions.decimals().call(block_identifier=block))
         debt_price=int(oracle.functions.getAssetPrice(debt_asset).call(block_identifier=block))
         pool_liquidity=int(debt_contract.functions.balanceOf(POOL).call(block_identifier=block))
@@ -225,7 +225,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     checked=[]
     for borrower in due_borrowers:
         try:
-            all_results.extend(_candidate_pairs(data,oracle,pool,borrower,reserves,block,quoter,gas_price,pol_usd))
+            all_results.extend(_candidate_pairs(w3,data,oracle,pool,borrower,reserves,block,quoter,gas_price,pol_usd))
             checked.append(borrower)
         except Exception:
             continue
