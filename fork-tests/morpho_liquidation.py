@@ -22,17 +22,54 @@ MORPHO_API = os.getenv("MORPHO_READ_API_URL", "https://api.morpho.org").rstrip("
 MORPHO_POLYGON = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
 CHAIN_ID = 137
 MORPHO_ABI = [
-    {"type":"function","name":"isHealthy","stateMutability":"view","inputs":[
-        {"name":"marketParams","type":"tuple","components":[
-            {"name":"loanToken","type":"address"},{"name":"collateralToken","type":"address"},
-            {"name":"oracle","type":"address"},{"name":"irm","type":"address"},{"name":"lltv","type":"uint256"}]},
-        {"name":"borrower","type":"address"}],"outputs":[{"name":"","type":"bool"}]},
+    {"type":"function","name":"market","stateMutability":"view","inputs":[{"name":"id","type":"bytes32"}],
+     "outputs":[{"name":"totalSupplyAssets","type":"uint128"},{"name":"totalSupplyShares","type":"uint128"},
+       {"name":"totalBorrowAssets","type":"uint128"},{"name":"totalBorrowShares","type":"uint128"},
+       {"name":"lastUpdate","type":"uint128"},{"name":"fee","type":"uint128"}]},
     {"type":"function","name":"idToMarketParams","stateMutability":"view","inputs":[{"name":"id","type":"bytes32"}],
      "outputs":[{"name":"loanToken","type":"address"},{"name":"collateralToken","type":"address"},
        {"name":"oracle","type":"address"},{"name":"irm","type":"address"},{"name":"lltv","type":"uint256"}]},
     {"type":"function","name":"position","stateMutability":"view","inputs":[{"name":"id","type":"bytes32"},{"name":"user","type":"address"}],
      "outputs":[{"name":"supplyShares","type":"uint256"},{"name":"borrowShares","type":"uint128"},{"name":"collateral","type":"uint128"}]},
 ]
+
+ORACLE_ABI = [{"type":"function","name":"price","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint256"}]}]
+IRM_ABI = [{"type":"function","name":"borrowRateView","stateMutability":"view","inputs":[
+    {"name":"marketParams","type":"tuple","components":[
+      {"name":"loanToken","type":"address"},{"name":"collateralToken","type":"address"},
+      {"name":"oracle","type":"address"},{"name":"irm","type":"address"},{"name":"lltv","type":"uint256"}]},
+    {"name":"market","type":"tuple","components":[
+      {"name":"totalSupplyAssets","type":"uint128"},{"name":"totalSupplyShares","type":"uint128"},
+      {"name":"totalBorrowAssets","type":"uint128"},{"name":"totalBorrowShares","type":"uint128"},
+      {"name":"lastUpdate","type":"uint128"},{"name":"fee","type":"uint128"}]}],
+    "outputs":[{"name":"","type":"uint256"}]}]
+
+def _health_onchain(w3, morpho, market_id: bytes, params: tuple, position: tuple) -> tuple[bool, dict]:
+    market = morpho.functions.market(market_id).call()
+    borrow_shares, collateral = int(position[1]), int(position[2])
+    if borrow_shares == 0:
+        return True, {"borrowed_assets": "0", "max_borrow_assets": "0", "reason": "no debt"}
+    total_borrow_assets, total_borrow_shares = int(market[2]), int(market[3])
+    elapsed = max(0, int(w3.eth.get_block("latest").timestamp) - int(market[4]))
+    rate = 0
+    if params[3].lower() != "0x0000000000000000000000000000000000000000" and elapsed:
+        irm = w3.eth.contract(address=Web3.to_checksum_address(params[3]), abi=IRM_ABI)
+        rate = int(irm.functions.borrowRateView(params, market).call())
+    first = rate * elapsed
+    second = first * first // (2 * 10**18)
+    third = second * first // (3 * 10**18)
+    compounded = first + second + third
+    accrued_borrow_assets = total_borrow_assets + total_borrow_assets * compounded // 10**18
+    borrowed_assets = (borrow_shares * accrued_borrow_assets + total_borrow_shares - 1) // total_borrow_shares
+    oracle = w3.eth.contract(address=Web3.to_checksum_address(params[2]), abi=ORACLE_ABI)
+    price = int(oracle.functions.price().call())
+    collateral_value = collateral * price // 10**36
+    max_borrow_assets = collateral_value * int(params[4]) // 10**18
+    return max_borrow_assets >= borrowed_assets, {
+        "borrowed_assets": str(borrowed_assets), "max_borrow_assets": str(max_borrow_assets),
+        "oracle_price_1e36": str(price), "accrued_borrow_assets": str(accrued_borrow_assets),
+        "market_last_update": int(market[4]), "elapsed_seconds": elapsed,
+        "borrow_rate_per_second_wad": str(rate), "lltv_wad": str(params[4])}
 
 DDL = """
 CREATE TABLE IF NOT EXISTS morpho_liquidation_candidates (
@@ -142,14 +179,16 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                 pos = morpho.functions.position(bytes.fromhex(market_id[2:]), address).call()
                 if int(pos[1]) <= 0:
                     continue
-                healthy = bool(morpho.functions.isHealthy(params, address).call())
+                healthy, health_evidence = _health_onchain(
+                    w3, morpho, bytes.fromhex(market_id[2:]), params, pos)
                 verified += 1
                 status = "healthy" if healthy else "unhealthy_candidate"
                 unhealthy += int(not healthy)
                 evidence = {"api_borrow_shares": str(shares), "api_collateral_assets": str(collateral),
                     "onchain_borrow_shares": str(int(pos[1])), "onchain_collateral_assets": str(int(pos[2])),
                     "api_indexed_block": indexed_block, "verified_block": block,
-                    "source": "Morpho public Read API + Polygon on-chain isHealthy"}
+                    "health": health_evidence,
+                    "source": "Morpho public Read API + Polygon on-chain position/market/IRM/oracle reads"}
                 with store.connect() as conn:
                     conn.execute("""INSERT INTO morpho_liquidation_candidates
                       (chain_id,market_id,borrower_address,borrow_shares,collateral_assets,
@@ -168,7 +207,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     return {"ok": errors == 0, "chain_id":137, "block_number":block, "markets_scanned":len(markets),
         "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
         "market_errors":errors, "execution_enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
-        "broadcast":False, "note":"Unhealthy candidates are discovery results only; exact sizing, swap quote, simulation and contract deployment are separate mandatory gates."}
+        "broadcast":False, "note":"Health reproduces Morpho Blue accrued-debt and oracle/LLTV math from current on-chain reads. Unhealthy candidates are discovery results only; exact sizing, swap quote, simulation and contract deployment remain mandatory gates."}
 
 def morpho_execution_readiness(store) -> dict[str, Any]:
     """Report every missing live-execution prerequisite; never broadcasts."""
