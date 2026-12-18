@@ -26,6 +26,12 @@ class WalletKeyResolutionTests(unittest.TestCase):
         self.assertEqual(key, VALID)
         self.assertEqual(source, "DEPLOYER_PRIVATE_KEY")
 
+    def test_generic_private_key_is_last_resort_alias(self):
+        with patch.dict("os.environ", {"PRIVATE_KEY": VALID}, clear=True):
+            key, source = resolve_polygon_execution_key()
+        self.assertEqual(key, VALID)
+        self.assertEqual(source, "PRIVATE_KEY")
+
     def test_no_key_returns_none_without_exposing_anything(self):
         with patch.dict("os.environ", {}, clear=True):
             self.assertEqual(resolve_polygon_execution_key(), (None, None))
