@@ -38,9 +38,13 @@ def _select_curated_reserve_assets(reserves):
     return sorted({Web3.to_checksum_address(address) for symbol,address in reserves
                    if str(symbol).upper() in ASSET_SYMBOLS})
 
+def _deployment_key(key):
+    return {"aave":"AAVE","morpho":"MORPHO","morpho_arbitrage":"MORPHO_ARB"}.get(str(key).lower(),str(key).upper())
+
 def _deployment(store,key):
+    contract_key=_deployment_key(key)
     with store.connect() as conn,conn.cursor() as cur:
-        cur.execute("SELECT contract_address,owner_address FROM contract_deployments WHERE contract_key=%s AND chain_id=137 AND status='verified' ORDER BY deployed_at DESC LIMIT 1",(key,))
+        cur.execute("SELECT contract_address,owner_address FROM contract_deployments WHERE contract_key=%s AND chain_id=137 AND status='verified' ORDER BY deployed_at DESC LIMIT 1",(contract_key,))
         row=cur.fetchone()
     return (Web3.to_checksum_address(row[0]),Web3.to_checksum_address(row[1])) if row else (None,None)
 
