@@ -53,6 +53,23 @@ contract KratosMorphoArbitrageTest is Test {
         p.hops[0]=KratosMorphoArbitrage.Hop(address(buy),address(a),address(b),0,0,190);
         p.hops[1]=KratosMorphoArbitrage.Hop(address(sell),address(b),address(a),0,0,110);
     }
+    function testOwnerCanBatchAllowlistTokensAndRouters() public {
+        vm.startPrank(owner);
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(a); tokens[1] = address(b);
+        executor.setTokensAllowed(tokens, true);
+        address[] memory routers = new address[](2);
+        uint8[] memory venues = new uint8[](2);
+        routers[0] = address(buy); routers[1] = address(sell);
+        venues[0] = 1; venues[1] = 1;
+        executor.setRoutersAllowed(routers, venues);
+        vm.stopPrank();
+        assertTrue(executor.allowedToken(address(a)));
+        assertTrue(executor.allowedToken(address(b)));
+        assertEq(executor.allowedRouterVenue(address(buy)), 1);
+        assertEq(executor.allowedRouterVenue(address(sell)), 1);
+    }
+
     function testProfitableCycleRepaysMorphoAndTransfersOnlyProfit() public {
         vm.prank(owner);executor.executeArbitrage(_plan(10));
         assertEq(a.balanceOf(owner),20);
