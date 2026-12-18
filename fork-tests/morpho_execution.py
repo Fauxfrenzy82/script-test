@@ -89,6 +89,11 @@ def seized_assets_for_repay(repay_assets: int, lif_wad: int, oracle_price: int) 
  if oracle_price <= 0: raise ValueError("oracle price must be positive")
  return (int(repay_assets)*int(lif_wad)//10**18)*10**36//int(oracle_price)
 
+def flash_loan_amount_with_buffer(repay_assets: int, buffer_bps: int = 10) -> int:
+ if repay_assets <= 0 or not 1 <= int(buffer_bps) <= 50:
+  raise ValueError("repay amount must be positive and flash buffer must be 1-50 bps")
+ return int(repay_assets) + max(2, int(repay_assets)*int(buffer_bps)//10000)
+
 def _price_usd(address: str) -> Decimal:
  address = address.lower()
  url = "https://coins.llama.fi/prices/current/polygon:" + address
@@ -174,7 +179,8 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  slippage_bps=max(10,min(500,int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","100"))))
  amount_out_min=collateral_quote*(10000-slippage_bps)//10000
  # Flash principal must cover Morpho's rounded-up repayment amount.
- flash_amount=repay_assets
+ flash_buffer_bps=max(1,min(50,int(os.getenv("MORPHO_FLASH_BUFFER_BPS","10"))))
+ flash_amount=flash_loan_amount_with_buffer(repay_assets,flash_buffer_bps)
  deadline=int(w3.eth.get_block("latest").timestamp)+90
  # Gas conversion: native POL is 1:1 with WMATIC units; quote to debt token.
  provisional={
@@ -295,6 +301,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
      "collateral_token":coll,"debt_token_decimals":debt_decimals,"collateral_token_decimals":coll_decimals,
      "native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd),"price_basis":price_basis,
      "uniswap_fee_tier":swap_fee,"quoted_output":str(collateral_quote),"amount_out_minimum":str(amount_out_min),
+     "flash_buffer_bps":flash_buffer_bps,
      "gas_price_wei":str(int(receipt.effectiveGasPrice)),"slippage_bps":slippage_bps})))
  _candidate_status(store,market_id,borrower,"executed")
  return {"status":"confirmed","tx_hash":tx_hex,"block_number":int(receipt.blockNumber),
@@ -360,6 +367,7 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
  if not os.getenv("MORPHO_MIN_NET_PROFIT_USD"): missing.append("explicit minimum net profit USD")
  if not os.getenv("MORPHO_MAX_SLIPPAGE_BPS"): missing.append("explicit maximum slippage")
  if not os.getenv("MORPHO_REPAY_BPS"): missing.append("explicit repayment fraction")
+ if not os.getenv("MORPHO_FLASH_BUFFER_BPS"): missing.append("explicit flash-loan interest buffer")
  for key in ("MORPHO_MAX_GAS_PRICE_WEI","MORPHO_MAX_GAS_UNITS"):
   try:
    if int(os.getenv(key,"0"))<=0: missing.append("positive "+key)
@@ -373,6 +381,7 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
  try:
   if not 10<=int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","0"))<=500: missing.append("slippage must be 10-500 bps")
   if not 100<=int(os.getenv("MORPHO_REPAY_BPS","0"))<=5000: missing.append("repay fraction must be 100-5000 bps")
+  if not 1<=int(os.getenv("MORPHO_FLASH_BUFFER_BPS","0"))<=50: missing.append("flash-loan buffer must be 1-50 bps")
  except ValueError:
   missing.append("numeric slippage/repay configuration")
  result={"ok":False,"chain_id":CHAIN_ID,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),

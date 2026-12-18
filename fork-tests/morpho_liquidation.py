@@ -41,6 +41,9 @@ MORPHO_ABI = [
 ]
 
 ORACLE_ABI = [{"type":"function","name":"price","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint256"}]}]
+ERC20_META_ABI = [
+ {"type":"function","name":"symbol","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"string"}]},
+ {"type":"function","name":"decimals","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint8"}]}]
 IRM_ABI = [{"type":"function","name":"borrowRateView","stateMutability":"view","inputs":[
     {"name":"marketParams","type":"tuple","components":[
       {"name":"loanToken","type":"address"},{"name":"collateralToken","type":"address"},
@@ -69,6 +72,14 @@ def _market_health_context(w3, morpho, market_id: bytes, params: tuple, block: i
         raise RuntimeError("Morpho market oracle returned a zero price")
     return {"market": market, "elapsed": elapsed, "rate": rate,
             "accrued_borrow_assets": accrued, "oracle_price": price, "block": block}
+
+def _token_metadata(w3, address: str, block: int) -> dict:
+    token = w3.eth.contract(address=Web3.to_checksum_address(address), abi=ERC20_META_ABI)
+    try: symbol = token.functions.symbol().call(block_identifier=block)
+    except Exception: symbol = None
+    try: decimals = int(token.functions.decimals().call(block_identifier=block))
+    except Exception: decimals = None
+    return {"address":Web3.to_checksum_address(address),"symbol":symbol,"decimals":decimals}
 
 def _health_from_context(context: dict, params: tuple, position: tuple) -> tuple[bool, dict]:
     borrow_shares, collateral = int(position[1]), int(position[2])
@@ -216,7 +227,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     markets, next_market_cursor = _markets(market_limit, market_cursor)
     _set_cursor(store, "markets", next_market_cursor)
     block = w3.eth.block_number
-    seen = verified = unhealthy = errors = 0
+    seen = verified = unhealthy = errors = market_skips = markets_processed = 0
     for market in markets:
         raw_market_id = str(market.get("market_id") or market.get("id") or market.get("uniqueKey") or "")
         # API variants may expose a chain-qualified selector; persist only the bytes32 id.
@@ -232,6 +243,9 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             market_bytes = bytes.fromhex(market_id[2:])
             params = _market_params(morpho.functions.idToMarketParams(market_bytes).call(block_identifier=block))
             health_context = _market_health_context(w3, morpho, market_bytes, params, block)
+            markets_processed += 1
+            loan_meta = _token_metadata(w3, params[0], block)
+            collateral_meta = _token_metadata(w3, params[1], block)
             addresses = [Web3.to_checksum_address(row["borrower_address"]) for row in borrowers]
             positions = _multicall_positions(w3, morpho, market_bytes, addresses, block)
             for borrower, address, pos in zip(borrowers, addresses, positions):
@@ -250,7 +264,10 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                     "onchain_borrow_shares": str(int(pos[1])), "onchain_collateral_assets": str(int(pos[2])),
                     "api_indexed_block": indexed_block, "verified_block": block,
                     "health": health_evidence,
-                    "source": "Morpho public Read API + Polygon on-chain position/market/IRM/oracle reads"}
+                    "market_params": {"loan_token":params[0],"collateral_token":params[1],
+                        "oracle":params[2],"irm":params[3],"lltv_wad":str(params[4])},
+                    "loan_token":loan_meta,"collateral_token":collateral_meta,
+                    "source": "Morpho public Read API + Polygon Multicall3/on-chain market, IRM, oracle and ERC20 reads"}
                 with store.connect() as conn:
                     conn.execute("""INSERT INTO morpho_liquidation_candidates
                       (chain_id,market_id,borrower_address,borrow_shares,collateral_assets,
@@ -262,12 +279,23 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                        status=EXCLUDED.status,evidence=EXCLUDED.evidence,observed_at=now()""",
                       (market_id,address,str(int(pos[1])),str(int(pos[2])),indexed_block,block,healthy,status,json.dumps(evidence)))
         except Exception as exc:
-            errors += 1
-            # Keep one bounded error per market; never turn partial API data into an executable candidate.
-            store.artifact(run_id, "morpho_scan_error", f"{market_id}.json",
-                           json.dumps({"market_id":market_id,"error":type(exc).__name__,"message":str(exc)[:500]}))
-    return {"ok": errors == 0, "chain_id":137, "block_number":block, "markets_scanned":len(markets),
+            message = str(exc)
+            lowered = message.lower()
+            is_market_skip = (type(exc).__name__ == "BadFunctionCallOutput" or
+                "price too old" in lowered or "stale price" in lowered or
+                "oracle returned a zero price" in lowered or "execution reverted" in lowered)
+            artifact_type = "morpho_market_skip" if is_market_skip else "morpho_scan_error"
+            if is_market_skip:
+                market_skips += 1
+            else:
+                errors += 1
+            # Market-specific stale/invalid oracle states are skips, not worker failures.
+            store.artifact(run_id, artifact_type, f"{market_id}.json",
+                           json.dumps({"market_id":market_id,"error":type(exc).__name__,"message":message[:500]}))
+    return {"ok": markets_processed > 0 or not markets, "chain_id":137, "block_number":block,
+        "markets_scanned":len(markets), "markets_processed":markets_processed,
         "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
-        "market_errors":errors, "execution_enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
+        "market_errors":errors, "market_skips":market_skips,
+        "execution_enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
         "broadcast":False, "note":"Discovery is read-only. The separate guarded executor rechecks health, sizes, quotes, simulates and enforces gas/profit gates before any broadcast."}
 
