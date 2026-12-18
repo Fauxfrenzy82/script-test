@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 import requests
 from web3 import Web3
+from web3.middleware import ExtraDataToPOAMiddleware
 
 MORPHO_API = os.getenv("MORPHO_READ_API_URL", "https://api.morpho.org").rstrip("/")
 MORPHO_POLYGON = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
@@ -203,6 +204,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho liquidation worker"}
     _ensure_schema(store)
     w3 = Web3(Web3.HTTPProvider(_rpc_url(), request_kwargs={"timeout": 15}))
+    w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
     if not w3.is_connected() or int(w3.eth.chain_id) != CHAIN_ID:
         raise RuntimeError("Polygon RPC unavailable or chain ID mismatch")
     morpho = w3.eth.contract(address=MORPHO_POLYGON, abi=MORPHO_ABI)
