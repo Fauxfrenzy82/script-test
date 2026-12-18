@@ -286,6 +286,34 @@ contract KratosAaveLiquidatorTest is Test {
         executor.executeOperation(address(debt), 100_000, 90, address(executor), bytes(""));
     }
 
+    function testConstructorRejectsWrongChain() public {
+        vm.chainId(1);
+        vm.expectRevert(
+            abi.encodeWithSelector(KratosAaveLiquidator.UnsupportedChain.selector, uint256(1))
+        );
+        new KratosAaveLiquidator(address(provider), address(router), owner);
+    }
+
+    function testConstructorRejectsProviderWithoutCode() public {
+        vm.expectRevert(KratosAaveLiquidator.InvalidConfiguration.selector);
+        new KratosAaveLiquidator(address(0x1234), address(router), owner);
+    }
+
+    function testConstructorRejectsRouterWithoutCode() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(KratosAaveLiquidator.InvalidRouter.selector, address(0x1234))
+        );
+        new KratosAaveLiquidator(address(provider), address(0x1234), owner);
+    }
+
+    function testConstructorRejectsPoolWithoutCode() public {
+        MockAaveProviderKratos invalidProvider = new MockAaveProviderKratos(address(0x1234));
+        vm.expectRevert(
+            abi.encodeWithSelector(KratosAaveLiquidator.InvalidPool.selector, address(0x1234))
+        );
+        new KratosAaveLiquidator(address(invalidProvider), address(router), owner);
+    }
+
     function testAaveReceiverInterfaceGetters() public {
         assertEq(address(executor.ADDRESSES_PROVIDER()), address(provider));
         assertEq(address(executor.POOL()), address(pool));
