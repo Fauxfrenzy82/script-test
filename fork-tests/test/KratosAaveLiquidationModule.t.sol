@@ -184,7 +184,7 @@ contract KratosAaveLiquidationModuleTest is Test {
     function testPartialAaveRepaymentReturnsUnusedFlashLoanPrincipal() public {
         pool.setActualDebtToRepay(50_000);
 
-        uint256 profit = _execute(_plan(100_000, 5_000));
+        uint256 profit = _execute(_plan(100_000, 100_000), 5_000);
 
         assertEq(profit, 59_910, "unused principal must return to executor");
         assertEq(debt.balanceOf(address(this)), 59_910);
@@ -226,7 +226,7 @@ contract KratosAaveLiquidationModuleTest is Test {
         router.setOutputAmount(90_000);
 
         vm.expectRevert(bytes("TooLittleReceived"));
-        _execute(_plan(100_000, 1));
+        _execute(_plan(100_000, 100_000), 1);
     }
 
     function testFuzzIntegratedProfitAfterVariableAavePremium(uint256 amount, uint256 premiumBps) public {
