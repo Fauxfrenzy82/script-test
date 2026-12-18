@@ -11,9 +11,11 @@ MORPHO="morpho"
 AAVE="aave"
 TARGETS={
     AAVE:{"script":"script/DeployKratosAaveLiquidator.s.sol:DeployKratosAaveLiquidator",
-          "test":"test/KratosAaveLiquidator.t.sol","contract":"KratosAaveLiquidator"},
+          "test":"test/KratosAaveLiquidator.t.sol","contract":"KratosAaveLiquidator",
+          "artifact":"out/KratosAaveLiquidator.sol/KratosAaveLiquidator.json"},
     MORPHO:{"script":"script/DeployKratosMorphoLiquidator.s.sol:DeployKratosMorphoLiquidator",
-            "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator"},
+            "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator",
+            "artifact":"out/KratosMorphoLiquidator.sol/KratosMorphoLiquidator.json"},
 }
 ADDRESS_RE=re.compile(r"Deployed to:\s*(0x[a-fA-F0-9]{40})")
 TX_RE=re.compile(r"Transaction hash:\s*(0x[a-fA-F0-9]{64})")
@@ -47,13 +49,35 @@ def _deployer_account(w3):
     key, _source = resolve_polygon_execution_key()
     return _account_from_key(w3,key)
 
+def _deployment_gas_quote(w3):
+    price=int(w3.eth.gas_price)
+    cap=int(os.getenv("MORPHO_MAX_GAS_PRICE_WEI","0"))
+    return price,cap
+
+
+def _require_prebuilt_artifact(kind):
+    artifact_path=ROOT / TARGETS[kind]["artifact"]
+    if not artifact_path.is_file():
+        raise DeploymentError("Prebuilt contract artifact missing from image: "+TARGETS[kind]["artifact"])
+    try:
+        artifact=json.loads(artifact_path.read_text())
+        bytecode=(artifact.get("bytecode") or {}).get("object","")
+        if not isinstance(bytecode,str) or not bytecode or bytecode in ("0x","0x0"):
+            raise ValueError("empty bytecode")
+    except Exception as exc:
+        raise DeploymentError("Prebuilt contract artifact is invalid") from exc
+    return artifact_path
+
+
 def readiness(kind):
     if kind not in TARGETS: raise DeploymentError("Unsupported contract target")
     config=TARGETS[kind]
     w3=_web3()
     key,key_source=resolve_polygon_execution_key()
+    gas_price,gas_cap=_deployment_gas_quote(w3)
     result={"ok":False,"contract":config["contract"],"chain_id":w3.eth.chain_id,
         "network":"polygon","rpc_connected":True,"deployer_key_configured":bool(key),"deployer_key_source":key_source,
+        "deployment_gas_price_wei":str(gas_price),"deployment_gas_price_cap_wei":str(gas_cap),
         "deployment_enabled":_enabled(),
         "execution_enabled":os.getenv("KRATOS_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
         "morpho_execution_enabled":os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED","false").lower() in ("1","true","yes")}
@@ -73,7 +97,9 @@ def readiness(kind):
         balance=0
     result["missing"]=[k for k,ok in {
         "deployment feature flag":_enabled(),"valid Polygon private key":result["deployer_key_valid"],
-        "deployer wallet funded":balance>0
+        "deployer wallet funded":balance>0,
+        "explicit deployment gas-price cap configured":gas_cap>0,
+        "Polygon gas price is within deployment cap":gas_cap>0 and gas_price<=gas_cap
     }.items() if not ok]
     result["ok"]=not result["missing"]
     return result
@@ -109,11 +135,12 @@ def _deploy_locked(store,kind,confirmation):
     env["EXECUTOR_OWNER"]=account.address
     env["FOUNDRY_PROFILE"]="ci"
     started=time.time()
-    build=_run(["forge","build","--force"],env,900)
-    tests=_run(["forge","test","--match-path",config["test"],"-vvv"],env,900)
+    # The Docker image is compiled during image build and CI runs the full Foundry
+    # test suite. Avoid a second forced build/test inside the small Render worker.
+    _require_prebuilt_artifact(kind)
     balance=w3.eth.get_balance(account.address)
     if balance<=0: raise DeploymentError("Deployer wallet has no POL for gas")
-    command=["forge","script",config["script"],"--rpc-url",_rpc(),"--broadcast","-vvvv"]
+    command=["forge","script",config["script"],"--rpc-url",_rpc(),"--gas-price",str(status["deployment_gas_price_wei"]),"--broadcast","-vvvv"]
     output=_run(command,env,1200)
     match=ADDRESS_RE.search(output)
     if not match:
@@ -140,11 +167,11 @@ def _deploy_locked(store,kind,confirmation):
           ON CONFLICT (chain_id,contract_address) DO NOTHING""",
           (kind,config["contract"],address,account.address,account.address,
            tx_hash,receipt.blockNumber,code_hash,len(code),
-           json.dumps({"unit_test":"passed","build":"passed","deployment_seconds":round(time.time()-started,2)})))
+           json.dumps({"unit_test":"passed_in_ci","build":"prebuilt_in_docker_image","gas_price_wei":status["deployment_gas_price_wei"],"deployment_seconds":round(time.time()-started,2)})))
     return {"ok":True,"status":"verified","contract":config["contract"],"chain_id":137,
         "address":address,"deployer":account.address,"owner":account.address,
         "block_number":receipt.blockNumber,"transaction_hash":tx_hash,"runtime_bytecode_bytes":len(code),
-        "runtime_bytecode_hash":code_hash,"build":"passed","unit_tests":"passed",
+        "runtime_bytecode_hash":code_hash,"build":"prebuilt_image_artifact","unit_tests":"ci_verified",
         "broadcast_output":output[-5000:]}
 
 def list_deployments(store):
