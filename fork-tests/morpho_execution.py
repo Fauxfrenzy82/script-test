@@ -410,6 +410,14 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
     if not ok: missing.append(label)
   except Exception as exc:
    missing.append("on-chain readiness check failed: "+type(exc).__name__)
+ try:
+  with store.connect() as conn, conn.cursor() as cur:
+   cur.execute("SELECT count(*) FROM morpho_market_allowlist WHERE enabled=true")
+   approved_markets=int(cur.fetchone()[0])
+  result["approved_markets"]=approved_markets
+  if approved_markets<=0: missing.append("no explicitly approved Morpho markets")
+ except Exception:
+  missing.append("Morpho market allowlist unavailable")
  result["missing"]=missing
  result["ok"]=not missing
  result["broadcast_enabled"]=bool(result["ok"] and _truth("KRATOS_MORPHO_EXECUTION_ENABLED"))
