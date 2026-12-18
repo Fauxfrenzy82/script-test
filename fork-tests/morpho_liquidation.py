@@ -207,7 +207,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                       ON CONFLICT (market_id,borrower_address) DO UPDATE SET
                        borrow_shares=EXCLUDED.borrow_shares, collateral_assets=EXCLUDED.collateral_assets,
                        api_indexed_block=EXCLUDED.api_indexed_block,is_healthy=EXCLUDED.is_healthy,
-                       status=EXCLUDED.status,evidence=EXCLUDED.evidence""",
+                       status=EXCLUDED.status,evidence=EXCLUDED.evidence,observed_at=now()""",
                       (market_id,address,str(int(pos[1])),str(int(pos[2])),indexed_block,block,healthy,status,json.dumps(evidence)))
         except Exception as exc:
             errors += 1
