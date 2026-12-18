@@ -38,6 +38,14 @@ jobs:
         run: |
           [ -d lib/forge-std ] || forge install foundry-rs/forge-std
           forge build
+      - name: Test KRATOS Solidity execution contracts
+        env:
+          POLYGON_RPC_URL: https://polygon-bor-rpc.publicnode.com
+        run: |
+          forge test --match-path 'test/KratosAaveLiquidator.t.sol' -vvv
+          forge test --match-path 'test/KratosMorphoLiquidator.t.sol' -vvv
+          forge test --match-path 'test/AavePolygonDeploymentFork.t.sol' -vvv
+          forge test --match-path 'test/MorphoPolygonDeploymentFork.t.sol' -vvv
 
   atlas:
     runs-on: ubuntu-latest

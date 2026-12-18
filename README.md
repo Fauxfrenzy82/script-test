@@ -90,3 +90,12 @@ Storage controls now defer full catalog snapshots near the Neon project limit an
 ## Continuous Polygon rewards stream
 
 The worker subscribes to Polygon eth_subscribe(newHeads) over POLYGON_WSS_RPC_URL (default public WebSocket endpoint). Every new block updates the stream heartbeat and drives independently debounced reward lanes: Merkl wallet/opportunity reconciliation every 15 seconds, claim profitability re-assessment every 30 seconds, Beefy permissionless-harvest re-assessment every 45 seconds, and wallet diagnostics every 5 minutes. If WebSocket connectivity is unavailable, the watcher falls back to POLYGON_RPC_URL eth_blockNumber checks every 2 seconds and reconnects with exponential backoff. This is continuous block-triggered processing, not a minute-based cron. Merkl itself publishes indexed reward roots on its own cadence, so KRATOS cannot force upstream Merkl data to change faster; it detects newly published data on the next reconciliation. The stream is read-only and does not sign or broadcast transactions.
+
+
+## Morpho Blue on Polygon
+
+The worker now includes public Morpho Blue market intelligence on Polygon (chain ID 137), separately from the existing Base market research. It verifies the official Polygon Morpho Blue core bytecode, samples market state/liquidity/realized APY and token valuation, and records indexer lag and quality flags. The public Morpho Read API does not expose market-wide borrower health lists without private API access, so this research lane does not claim complete borrower discovery or enable liquidation execution.
+
+A separate Polygon Morpho executor uses Morpho Blue's native zero-fee flash loan, validates market parameters against the core contract, liquidates by debt shares, swaps only the collateral balance delta through one Uniswap V3 hop, and enforces minimum output and minimum realised token profit. The worker still needs a persistent on-chain borrower event indexer, fresh accrued position/oracle reads, seize-exact sizing, route quotes, exact transaction simulation, and receipt reconciliation before it can submit a liquidation plan.
+
+See [fork-tests/KRATOS_MORPHO_POLYGON.md](fork-tests/KRATOS_MORPHO_POLYGON.md). The executor is not deployed, live execution remains gated off, and no Polygon transaction is broadcast by this integration.
