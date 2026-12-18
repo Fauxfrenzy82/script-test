@@ -34,7 +34,7 @@ The contract itself also checks Morpho market parameters, allowlisted assets, fl
 - `KRATOS_MORPHO_EXECUTION_ENABLED` (defaults false)
 - `MORPHO_MAX_GAS_PRICE_WEI`, `MORPHO_MAX_GAS_UNITS`, `MORPHO_MAX_GAS_USD`
 - `MORPHO_MIN_NET_PROFIT_USD` (defaults to $5 in the execution planner, but set explicitly for readiness)
-- `MORPHO_MAX_SLIPPAGE_BPS`, `MORPHO_REPAY_BPS`
+- `MORPHO_MAX_SLIPPAGE_BPS`, `MORPHO_REPAY_BPS`, `MORPHO_FLASH_BUFFER_BPS` (1-50 bps; default 10 bps to cover interest accrued between simulation and inclusion)
 - Each loan and collateral token must be owner-allowlisted using authenticated `POST /morpho/allowlist` with JSON `{"assets":["0x..."]}`.
 - Each market must be explicitly approved in the Neon market allowlist using authenticated `POST /morpho/market-allowlist` with JSON `{"market_ids":["0x..."],"enabled":true}`. Execution ignores all markets not explicitly approved.
 
