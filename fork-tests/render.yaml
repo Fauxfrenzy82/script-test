@@ -117,6 +117,12 @@ services:
         value: "300"
       - key: KRATOS_EXECUTION_ENABLED
         value: "false"
+      - key: KRATOS_CONTRACT_DEPLOYMENTS_ENABLED
+        value: "false"
+      - key: POLYGON_EXECUTION_PRIVATE_KEY
+        sync: false
+      - key: EXECUTOR_OWNER
+        sync: false
       - key: DISCOVERY_INTERVAL_SECONDS
         value: "600"
       - key: ECONOMICS_INTERVAL_SECONDS
