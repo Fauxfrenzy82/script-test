@@ -394,6 +394,7 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
    quoter_code=w3.eth.get_code(QUOTER_V2)
    if not quoter_code: raise RuntimeError("Uniswap V3 QuoterV2 has no Polygon bytecode")
    executor=w3.eth.contract(address=Web3.to_checksum_address(address),abi=EXECUTOR_ABI)
+   morpho_contract=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
    owner=executor.functions.owner().call()
    morpho=executor.functions.morpho().call()
    router=executor.functions.swapRouter().call()
@@ -428,6 +429,17 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
    approved_markets=int(cur.fetchone()[0])
   result["approved_markets"]=approved_markets
   if approved_markets<=0: missing.append("no explicitly approved Morpho markets")
+  elif rpc and address and "morpho_contract" in locals() and "executor" in locals():
+   with store.connect() as conn, conn.cursor() as cur:
+    cur.execute("SELECT market_id FROM morpho_market_allowlist WHERE enabled=true")
+    approved_ids=[row[0] for row in cur.fetchall()]
+   for market_id in approved_ids:
+    try:
+     market_params=morpho_contract.functions.idToMarketParams(bytes.fromhex(market_id[2:])).call()
+     if not executor.functions.allowedAsset(market_params[0]).call() or not executor.functions.allowedAsset(market_params[1]).call():
+      missing.append("market token assets not allowlisted: "+market_id)
+    except Exception:
+     missing.append("approved market is invalid or unreadable: "+market_id)
  except Exception:
   missing.append("Morpho market allowlist unavailable")
  result["missing"]=missing
