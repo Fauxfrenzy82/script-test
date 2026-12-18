@@ -14,8 +14,8 @@ TARGETS={
     MORPHO:{"script":"script/DeployKratosMorphoLiquidator.s.sol:DeployKratosMorphoLiquidator",
             "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator"},
 }
-ADDRESS_RE=re.compile(r"Deployed to:\s*(0x[a-fA-F0-9]{40})")
-TX_RE=re.compile(r"Transaction hash:\s*(0x[a-fA-F0-9]{64})")
+ADDRESS_RE=re.compile(r"Deployed to:\\s*(0x[a-fA-F0-9]{40})")
+TX_RE=re.compile(r"Transaction hash:\\s*(0x[a-fA-F0-9]{64})")
 _DEPLOY_LOCK=threading.Lock()
 
 class DeploymentError(RuntimeError): pass
@@ -35,32 +35,40 @@ def _web3():
     if actual!=CHAIN_ID: raise DeploymentError(f"RPC chain mismatch: expected 137, got {actual}")
     return w3
 
+def _deployer_account(w3):
+    key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
+    if not key: raise DeploymentError("POLYGON_EXECUTION_PRIVATE_KEY is not configured")
+    try:
+        return w3.eth.account.from_key(key)
+    except Exception as exc:
+        raise DeploymentError("POLYGON_EXECUTION_PRIVATE_KEY is invalid") from exc
+
 def readiness(kind):
     if kind not in TARGETS: raise DeploymentError("Unsupported contract target")
     config=TARGETS[kind]
     w3=_web3()
     key=os.getenv("POLYGON_EXECUTION_PRIVATE_KEY")
-    owner=os.getenv("EXECUTOR_OWNER")
     result={"ok":False,"contract":config["contract"],"chain_id":w3.eth.chain_id,
         "network":"polygon","rpc_connected":True,"deployer_key_configured":bool(key),
-        "executor_owner_configured":bool(owner),"deployment_enabled":_enabled(),
+        "deployment_enabled":_enabled(),
         "execution_enabled":os.getenv("KRATOS_EXECUTION_ENABLED","false").lower() in ("1","true","yes")}
-    if key:
-        try:
-            account=w3.eth.account.from_key(key)
-            result["deployer_address"]=account.address
-            result["deployer_native_balance_wei"]=str(w3.eth.get_balance(account.address))
-        except Exception:
-            result["deployer_key_valid"]=False
-        else: result["deployer_key_valid"]=True
-    else: result["deployer_key_valid"]=False
-    if owner:
-        result["executor_owner_valid"]=bool(Web3.is_address(owner) and int(owner,16)!=0)
-    else: result["executor_owner_valid"]=False
+    try:
+        account=_deployer_account(w3)
+        result["deployer_address"]=account.address
+        # The user-selected policy is to make the deployer key's derived address
+        # the executor owner. Never read an independently configured owner.
+        result["executor_owner_address"]=account.address
+        result["executor_owner_valid"]=True
+        balance=w3.eth.get_balance(account.address)
+        result["deployer_native_balance_wei"]=str(balance)
+        result["deployer_key_valid"]=True
+    except DeploymentError:
+        result["executor_owner_valid"]=False
+        result["deployer_key_valid"]=False
+        balance=0
     result["missing"]=[k for k,ok in {
-        "deployment feature flag":_enabled(),"Polygon private key":bool(key),
-        "valid EXECUTOR_OWNER":result["executor_owner_valid"],
-        "deployer wallet funded":int(result.get("deployer_native_balance_wei","0"))>0
+        "deployment feature flag":_enabled(),"valid Polygon private key":result["deployer_key_valid"],
+        "deployer wallet funded":balance>0
     }.items() if not ok]
     result["ok"]=not result["missing"]
     return result
@@ -88,15 +96,14 @@ def _deploy_locked(store,kind,confirmation):
     config=TARGETS[kind]
     env=os.environ.copy()
     env["DEPLOYER_PRIVATE_KEY"]=env["POLYGON_EXECUTION_PRIVATE_KEY"]
-    env["EXECUTOR_OWNER"]=env["EXECUTOR_OWNER"]
+    w3=_web3()
+    account=_deployer_account(w3)
+    # The same key that signs deployment is deliberately the contract owner.
+    env["EXECUTOR_OWNER"]=account.address
     env["FOUNDRY_PROFILE"]="ci"
     started=time.time()
-    # Recompile and rerun the relevant unit suite immediately before any broadcast.
     build=_run(["forge","build","--force"],env,900)
     tests=_run(["forge","test","--match-path",config["test"],"-vvv"],env,900)
-    w3=_web3()
-    key=env["DEPLOYER_PRIVATE_KEY"]
-    account=w3.eth.account.from_key(key)
     balance=w3.eth.get_balance(account.address)
     if balance<=0: raise DeploymentError("Deployer wallet has no POL for gas")
     command=["forge","script",config["script"],"--rpc-url",_rpc(),"--broadcast","-vvvv"]
@@ -124,12 +131,12 @@ def _deploy_locked(store,kind,confirmation):
            transaction_hash,block_number,bytecode_hash,bytecode_size,status,metadata)
           VALUES (%s,%s,'polygon',137,%s,%s,%s,%s,%s,%s,%s,'verified',%s)
           ON CONFLICT (chain_id,contract_address) DO NOTHING""",
-          (kind,config["contract"],address,account.address,Web3.to_checksum_address(env["EXECUTOR_OWNER"]),
-           tx_hash,receipt.blockNumber if receipt is not None else w3.eth.block_number,code_hash,len(code),
+          (kind,config["contract"],address,account.address,account.address,
+           tx_hash,receipt.blockNumber,code_hash,len(code),
            json.dumps({"unit_test":"passed","build":"passed","deployment_seconds":round(time.time()-started,2)})))
     return {"ok":True,"status":"verified","contract":config["contract"],"chain_id":137,
-        "address":address,"deployer":account.address,"owner":Web3.to_checksum_address(env["EXECUTOR_OWNER"]),
-        "block_number":receipt.blockNumber if receipt is not None else w3.eth.block_number,"transaction_hash":tx_hash,"runtime_bytecode_bytes":len(code),
+        "address":address,"deployer":account.address,"owner":account.address,
+        "block_number":receipt.blockNumber,"transaction_hash":tx_hash,"runtime_bytecode_bytes":len(code),
         "runtime_bytecode_hash":code_hash,"build":"passed","unit_tests":"passed",
         "broadcast_output":output[-5000:]}
 
