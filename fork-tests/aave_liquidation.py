@@ -180,8 +180,9 @@ POLYGON_RPC_FALLBACKS = (
 )
 
 def _scan_borrower_logs(start: int, end: int, chunk: int):
+    archive=os.getenv("AAVE_ARCHIVE_RPC_URL")
     configured=os.getenv("POLYGON_RPC_URL")
-    urls=([configured] if configured else [])+[u for u in POLYGON_RPC_FALLBACKS if u!=configured]
+    urls=[u for u in (archive,configured) if u]+[u for u in POLYGON_RPC_FALLBACKS if u not in (archive,configured)]
     errors=[]
     for url in urls:
         try:
@@ -210,7 +211,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
         return {"ok":True,"skipped":True,"reason":"Aave Polygon adapter is Polygon-only"}
     with store.connect() as conn:
         conn.execute(DDL)
-    block_rpc=os.getenv("POLYGON_RPC_URL")
+    block_rpc=os.getenv("AAVE_ARCHIVE_RPC_URL") or os.getenv("POLYGON_RPC_URL")
     if not block_rpc and not POLYGON_RPC_FALLBACKS:
         raise RuntimeError("No Polygon RPC configured or available")
     probe=Web3(Web3.HTTPProvider(block_rpc or POLYGON_RPC_FALLBACKS[0],request_kwargs={"timeout":20}))
@@ -305,5 +306,5 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
       "accounts_checked":len(checked),"indexed_borrower_total":len(due_borrowers),"candidate_pairs":len(all_results),
       "positive_estimates":sum(1 for x in all_results if x["status"]=="indicative_positive" and Decimal(x["net_profit_usd"])>=min_profit),
       "execution_enabled":False,"broadcast":False,"rpc_source":rpc_source,
-      "coverage":"incremental Borrow-event index; initial historical backfill may require repeated scans",
+      "coverage":coverage_mode,"historical_backfill_available":bool(os.getenv("AAVE_ARCHIVE_RPC_URL")),
       "min_net_profit_usd":str(min_profit)}
