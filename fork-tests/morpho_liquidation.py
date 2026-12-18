@@ -78,10 +78,13 @@ CREATE TABLE IF NOT EXISTS morpho_liquidation_candidates (
  borrow_shares numeric(78,0) NOT NULL, collateral_assets numeric(78,0) NOT NULL,
  api_indexed_block bigint, verified_block bigint NOT NULL, is_healthy boolean NOT NULL,
  status text NOT NULL, evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
- UNIQUE(market_id, borrower_address, verified_block)
+ UNIQUE(market_id, borrower_address)
 );
 CREATE INDEX IF NOT EXISTS morpho_candidates_status_idx
  ON morpho_liquidation_candidates(status, observed_at DESC);
+CREATE TABLE IF NOT EXISTS morpho_scan_cursors (
+ cursor_key text PRIMARY KEY, cursor_value text, updated_at timestamptz NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS morpho_liquidation_attempts (
  attempt_id bigserial PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
  market_id text NOT NULL, borrower_address text NOT NULL, status text NOT NULL,
@@ -109,36 +112,23 @@ def _api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         raise ValueError("Morpho API returned a non-object response")
     return data
 
-def _markets(limit: int) -> list[dict[str, Any]]:
-    found, cursor = [], None
-    while len(found) < limit:
-        params = {"chain_id": CHAIN_ID, "limit": min(100, limit-len(found))}
-        if cursor:
-            params["cursor"] = cursor
-        payload = _api_get("/v0/blue/markets", params)
-        page = payload.get("data") or []
-        found.extend(x for x in page if isinstance(x, dict))
-        cursor = payload.get("cursor")
-        if not cursor or not page:
-            break
-    return found[:limit]
+def _markets(limit: int, cursor: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+    params = {"chain_id": CHAIN_ID, "limit": min(1000, max(1, limit))}
+    if cursor:
+        params["cursor"] = cursor
+    payload = _api_get("/v0/blue/markets", params)
+    page = payload.get("data") or []
+    return [x for x in page if isinstance(x, dict)], payload.get("cursor")
 
-def _borrowers(market_id: str, limit: int) -> tuple[list[dict[str, Any]], int | None]:
-    found, cursor, indexed = [], None, None
+def _borrowers(market_id: str, limit: int, cursor: str | None = None) -> tuple[list[dict[str, Any]], int | None, str | None]:
+    params = {"limit": min(1000, max(1, limit))}
+    if cursor:
+        params["cursor"] = cursor
     selector = f"{CHAIN_ID}:{market_id}"
-    while len(found) < limit:
-        params = {"limit": min(1000, limit-len(found))}
-        if cursor:
-            params["cursor"] = cursor
-        payload = _api_get(f"/v0/blue/markets/{quote(selector, safe=':')}/borrow-positions", params)
-        if indexed is None and payload.get("last_indexed_block") is not None:
-            indexed = int(payload["last_indexed_block"])
-        page = payload.get("data") or []
-        found.extend(x for x in page if isinstance(x, dict))
-        cursor = payload.get("cursor")
-        if not cursor or not page:
-            break
-    return found[:limit], indexed
+    payload = _api_get(f"/v0/blue/markets/{quote(selector, safe=':')}/borrow-positions", params)
+    indexed = int(payload["last_indexed_block"]) if payload.get("last_indexed_block") is not None else None
+    page = payload.get("data") or []
+    return [x for x in page if isinstance(x, dict)], indexed, payload.get("cursor")
 
 def _market_params(raw: tuple) -> tuple:
     return (raw[0], raw[1], raw[2], raw[3], int(raw[4]))
@@ -146,6 +136,18 @@ def _market_params(raw: tuple) -> tuple:
 def _ensure_schema(store) -> None:
     with store.connect() as conn:
         conn.execute(DDL)
+
+def _get_cursor(store, key: str) -> str | None:
+    with store.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT cursor_value FROM morpho_scan_cursors WHERE cursor_key=%s", (key,))
+        row=cur.fetchone()
+        return row[0] if row else None
+
+def _set_cursor(store, key: str, value: str | None) -> None:
+    with store.connect() as conn:
+        conn.execute("""INSERT INTO morpho_scan_cursors(cursor_key,cursor_value,updated_at)
+          VALUES(%s,%s,now()) ON CONFLICT(cursor_key) DO UPDATE SET
+          cursor_value=EXCLUDED.cursor_value,updated_at=now()""", (key,value))
 
 def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     """Discover indexed borrowers and verify each position's current health on Polygon."""
@@ -158,7 +160,9 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     morpho = w3.eth.contract(address=MORPHO_POLYGON, abi=MORPHO_ABI)
     market_limit = max(1, min(100, int(os.getenv("MORPHO_SCAN_MARKET_LIMIT", "25"))))
     borrower_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_BORROWERS_PER_MARKET", "100"))))
-    markets = _markets(market_limit)
+    market_cursor = _get_cursor(store, "markets")
+    markets, next_market_cursor = _markets(market_limit, market_cursor)
+    _set_cursor(store, "markets", next_market_cursor)
     block = w3.eth.block_number
     seen = verified = unhealthy = errors = 0
     for market in markets:
@@ -170,7 +174,9 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         if not market_id:
             continue
         try:
-            borrowers, indexed_block = _borrowers(market_id, borrower_limit)
+            borrower_cursor = _get_cursor(store, "borrowers:" + market_id)
+            borrowers, indexed_block, next_borrower_cursor = _borrowers(market_id, borrower_limit, borrower_cursor)
+            _set_cursor(store, "borrowers:" + market_id, next_borrower_cursor)
             params = _market_params(morpho.functions.idToMarketParams(bytes.fromhex(market_id[2:])).call())
             for borrower in borrowers:
                 address = Web3.to_checksum_address(borrower["borrower_address"])
@@ -198,7 +204,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                       (chain_id,market_id,borrower_address,borrow_shares,collateral_assets,
                        api_indexed_block,verified_block,is_healthy,status,evidence)
                       VALUES (137,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
-                      ON CONFLICT (market_id,borrower_address,verified_block) DO UPDATE SET
+                      ON CONFLICT (market_id,borrower_address) DO UPDATE SET
                        borrow_shares=EXCLUDED.borrow_shares, collateral_assets=EXCLUDED.collateral_assets,
                        api_indexed_block=EXCLUDED.api_indexed_block,is_healthy=EXCLUDED.is_healthy,
                        status=EXCLUDED.status,evidence=EXCLUDED.evidence""",
