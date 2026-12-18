@@ -49,6 +49,13 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         self.assertEqual(runner.SCHEDULE["strategy_activation"], 600)
         self.assertIn("strategy_activation", runner.LAYER_LOCKS)
 
+    def test_strategy_activation_uses_contract_deployment_target_keys(self):
+        import inspect
+        source=inspect.getsource(runner._strategy_activation_layer)
+        self.assertIn('("aave","AAVE","KRATOS_AAVE_AUTO_DEPLOY")',source)
+        self.assertIn('("morpho_arbitrage","MORPHO_ARB","KRATOS_MORPHO_ARB_AUTO_DEPLOY")',source)
+        self.assertIn('deployment_readiness(deploy_kind)',source)
+
     def test_scheduler_wires_guarded_strategy_activation(self):
         import inspect
         source=inspect.getsource(runner.scheduler)
