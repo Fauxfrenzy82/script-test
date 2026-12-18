@@ -93,8 +93,11 @@ def _price_usd(address: str) -> Decimal:
  url = "https://coins.llama.fi/prices/current/polygon:" + address
  r = requests.get(url, timeout=(4,10), headers={"User-Agent":"KRATOS/1.0"})
  r.raise_for_status()
- p = r.json().get("coins",{}).get("polygon:"+address,{}).get("price")
- if p is None: raise RuntimeError("USD price unavailable for token "+address)
+ coin = r.json().get("coins",{}).get("polygon:"+address,{})
+ p = coin.get("price")
+ timestamp = int(coin.get("timestamp",0))
+ if p is None or timestamp < int(time.time())-600:
+  raise RuntimeError("USD price unavailable or stale for token "+address)
  return Decimal(str(p))
 
 def _best_quote(quoter, token_in: str, token_out: str, amount: int):
@@ -132,14 +135,19 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  state,borrow_assets=_accrued_market(w3,morpho,market_bytes,params)
  borrow_shares=int(position[1]); collateral=int(position[2])
  if borrow_shares<=0 or collateral<=0 or int(state[3])<=0: return {"status":"skip","reason":"empty position"}
+ # Recheck exact current health from fresh on-chain state; API candidates are not authority.
+ oracle=w3.eth.contract(address=Web3.to_checksum_address(params[2]),abi=ORACLE_ABI)
+ oracle_price=int(oracle.functions.price().call())
+ current_debt=shares_to_assets_up(borrow_shares,borrow_assets,int(state[3]))
+ current_max_borrow=(collateral*oracle_price//10**36)*int(params[4])//10**18
+ if current_max_borrow>=current_debt:
+  return {"status":"skip","reason":"position is healthy at current on-chain state"}
  # Start with a bounded 20% share liquidation; do not round to zero.
  bps=max(100,min(5000,int(os.getenv("MORPHO_REPAY_BPS","2000"))))
  repay_shares=max(1,borrow_shares*bps//10000)
  repay_shares=min(repay_shares,borrow_shares)
  repay_assets=shares_to_assets_up(repay_shares,borrow_assets,int(state[3]))
  if repay_assets<=0: return {"status":"skip","reason":"zero repay"}
- oracle=w3.eth.contract(address=Web3.to_checksum_address(params[2]),abi=ORACLE_ABI)
- oracle_price=int(oracle.functions.price().call())
  lltv=int(params[4])
  # Morpho Blue liquidation incentive: min(1.15, 1/(0.3*LLTV+0.7)).
  lif=liquidation_incentive_factor_wad(lltv)
@@ -293,6 +301,8 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
  if not os.getenv("MORPHO_MAX_GAS_UNITS"): missing.append("explicit maximum gas units")
  if not os.getenv("MORPHO_MAX_GAS_USD"): missing.append("explicit maximum gas USD")
  if not os.getenv("MORPHO_MIN_NET_PROFIT_USD"): missing.append("explicit minimum net profit USD")
+ if not os.getenv("MORPHO_MAX_SLIPPAGE_BPS"): missing.append("explicit maximum slippage")
+ if not os.getenv("MORPHO_REPAY_BPS"): missing.append("explicit repayment fraction")
  result={"ok":False,"chain_id":CHAIN_ID,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
          "broadcast_enabled":False,"missing":missing}
  if rpc and key and address:
@@ -302,6 +312,8 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
    account=w3.eth.account.from_key(key)
    code=w3.eth.get_code(Web3.to_checksum_address(address))
    if not code: raise RuntimeError("Executor has no runtime bytecode")
+   quoter_code=w3.eth.get_code(QUOTER_V2)
+   if not quoter_code: raise RuntimeError("Uniswap V3 QuoterV2 has no Polygon bytecode")
    executor=w3.eth.contract(address=Web3.to_checksum_address(address),abi=EXECUTOR_ABI)
    owner=executor.functions.owner().call()
    morpho=executor.functions.morpho().call()
@@ -310,7 +322,8 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
    result.update({"executor":Web3.to_checksum_address(address),"signer":account.address,
     "owner":owner,"owner_matches_signer":owner.lower()==account.address.lower(),
     "morpho_matches":morpho.lower()==MORPHO.lower(),"router_matches":router.lower()==SWAP_ROUTER.lower(),
-    "paused":bool(paused),"bytecode_bytes":len(code),"polygon_balance_wei":str(w3.eth.get_balance(account.address))})
+    "paused":bool(paused),"bytecode_bytes":len(code),"quoter_bytecode_bytes":len(quoter_code),
+    "polygon_balance_wei":str(w3.eth.get_balance(account.address))})
    for label,ok in (("executor owner mismatch",owner.lower()==account.address.lower()),
                     ("executor Morpho address mismatch",morpho.lower()==MORPHO.lower()),
                     ("executor Uniswap router mismatch",router.lower()==SWAP_ROUTER.lower()),
