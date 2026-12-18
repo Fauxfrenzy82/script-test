@@ -91,9 +91,10 @@ def _health_from_context(context: dict, params: tuple, position: tuple) -> tuple
 
 def _multicall_positions(w3, morpho, market_id: bytes, addresses: list[str], block: int) -> list[tuple | None]:
     multicall = w3.eth.contract(address=MULTICALL3, abi=MULTICALL_ABI)
-    calls = [(MORPHO_POLYGON, True,
-              morpho.functions.position(market_id, Web3.to_checksum_address(address))._encode_transaction_data())
-             for address in addresses]
+    calls = []
+    for address in addresses:
+        calldata = morpho.functions.position(market_id, Web3.to_checksum_address(address))._encode_transaction_data()
+        calls.append((MORPHO_POLYGON, True, bytes.fromhex(calldata[2:])))
     results = []
     for start in range(0, len(calls), 200):
         page = multicall.functions.aggregate3(calls[start:start+200]).call(block_identifier=block)
