@@ -104,7 +104,7 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
         uint256 debtToCover;
         uint24 uniswapFee;
         uint256 amountOutMinimum;
-        uint256 minProfit;
+        uint256 minProfit; // Debt-token units after flash-loan repayment; excludes transaction gas.
         uint256 deadline;
     }
 
@@ -226,7 +226,7 @@ contract KratosAaveLiquidator is IFlashLoanSimpleReceiverKratos {
     }
 
     /// @notice Execute one atomic Aave liquidation using an Aave V3 simple flash loan.
-    /// @param plan All execution constraints, including minimum swap output and minimum profit.
+    /// @param plan All execution constraints. minProfit is the required debt-token surplus after Aave repayment, before transaction gas.
     /// @return realisedProfit Debt-asset units transferred to the owner after flash-loan repayment.
     function executeLiquidation(LiquidationPlan calldata plan)
         external
