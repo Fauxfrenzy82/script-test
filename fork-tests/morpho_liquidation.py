@@ -175,6 +175,9 @@ def _ensure_schema(store) -> None:
     with store.connect() as conn:
         conn.execute(DDL)
 
+def ensure_morpho_schema(store) -> None:
+    _ensure_schema(store)
+
 def _get_cursor(store, key: str) -> str | None:
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT cursor_value FROM morpho_scan_cursors WHERE cursor_key=%s", (key,))
