@@ -182,3 +182,12 @@ The executor fails closed on wrong chain ID, absent contract/token bytecode, mal
 - The scanner applies the Aave close-factor threshold as a conservative research estimate, calculates a collateral amount with the configured liquidation bonus, and subtracts estimated POL gas. Candidate rows are evidence, not execution permission.
 - Aave discovery runs independently every 120 seconds by default (`AAVE_SCAN_INTERVAL_SECONDS`). Historical event indexing is incremental and its cursor/backfill progress is exposed in the scheduler result.
 - Aave live execution remains disabled. The existing Aave executor has no automatic borrower/plan submission adapter yet; exact liquidation-call simulation, reserve/close-factor rounding validation, contract deployment, token allowlists, and wallet gas controls remain mandatory before enabling it.
+
+
+## Morpho flash-loan DEX arbitrage execution contract
+
+- `src/KratosMorphoArbitrage.sol` is a Polygon-only atomic cycle executor using Morpho Blue's native flash loan callback. It supports 2-4 hop closed cycles through explicitly owner-allowlisted Uniswap V2-compatible routers and Uniswap V3 exact-input-single routes.
+- The contract checks chain, deadline, route continuity, cycle closure, router/venue allowlists, token allowlists, fee tiers, exact token balance deltas, exact router output accounting, flash-loan repayment and a minimum debt-token profit. Existing token dust is preserved and only surplus is transferred to the owner.
+- It deliberately does not support arbitrary calls, bridges, sandwiching, oracle manipulation, or QuickSwap Algebra V3 routes yet. Those require a separately tested adapter; the read-only scanner may discover routes that this executor cannot execute.
+- Deployment target is `morpho_arbitrage` in the controlled contract deployment controller. It is not automatically deployed or enabled by this change. Router/token allowlists are configured only after the user authorizes the associated wallet gas spend.
+- A scanner-positive estimate is not an executable plan. KRATOS must still construct the exact route, encode the call, perform `eth_call` from the executor owner, estimate actual transaction gas, enforce the $5 net-profit floor and $1.50 gas ceiling, and re-quote immediately before any broadcast.
