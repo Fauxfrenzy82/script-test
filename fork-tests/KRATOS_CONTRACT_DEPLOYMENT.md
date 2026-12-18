@@ -2,31 +2,30 @@
 
 ## Purpose
 
-KRATOS can deploy its own reviewed execution contracts through an authenticated control endpoint. The first supported targets are the Polygon Aave V3 executor and Polygon Morpho Blue executor. This controller is deliberately separate from the research loop: research cycles never deploy contracts.
+KRATOS can deploy its reviewed Polygon Aave V3 and Morpho Blue execution contracts through an authenticated control endpoint. Deployment is deliberately separate from the research loop.
 
 ## Runtime configuration
 
-Set these values on the Render worker:
-
 - `POLYGON_RPC_URL`: Polygon RPC endpoint (chain ID must be 137).
-- `POLYGON_EXECUTION_PRIVATE_KEY`: dedicated deployer EOA key. Keep it in Render secrets only; never commit it.
-- `EXECUTOR_OWNER`: reviewed owner address for the deployed executor. Prefer a hardware-backed multisig; do not point this at an ephemeral worker address.
+- `POLYGON_EXECUTION_PRIVATE_KEY`: deployer EOA key. Keep it in Render secrets only; never commit it.
 - `CONTROL_TOKEN`: strong secret protecting control endpoints.
-- `KRATOS_CONTRACT_DEPLOYMENTS_ENABLED=true`: explicit deployment feature switch. The blueprint default is false.
+- `KRATOS_CONTRACT_DEPLOYMENTS_ENABLED=true`: explicit deployment feature switch. It defaults to false.
 - `KRATOS_EXECUTION_ENABLED` remains a separate switch and must stay false until the liquidation pipeline is fully integrated and audited.
 
-The deployer EOA must hold enough POL for deployment gas. Deployment readiness reports the wallet address and native balance, never the key.
+**Owner policy:** KRATOS derives the public address from `POLYGON_EXECUTION_PRIVATE_KEY` at runtime and uses that same address as `EXECUTOR_OWNER`. No separate owner variable or manually supplied address is needed. The private key itself is never returned or logged by the readiness endpoint.
+
+This makes the deployer wallet the contract's privileged owner. Anyone who obtains that key can control the contract's owner-only functions and any assets recoverable by them. A dedicated deployer/owner wallet limits exposure; a multisig is safer but is not the current configured policy. The wallet must hold enough POL for deployment gas.
 
 ## Endpoints
 
-All control endpoints require `Authorization: Bearer $CONTROL_TOKEN`.
+Control endpoints require `Authorization: Bearer $CONTROL_TOKEN`.
 
-- `GET /contracts/deployment-readiness`: RPC, chain, deployer, owner, funding and feature-flag checks for both supported contracts.
+- `GET /contracts/deployment-readiness`: RPC, chain, derived owner/deployer address, funding and feature-flag checks.
 - `GET /contracts/deployments`: verified contract registry.
-- `POST /contracts/deploy` with `{"contract":"morpho","mode":"preflight"}`: read-only preflight; does not compile or broadcast.
-- `POST /contracts/deploy` with `{"contract":"morpho","confirmation":"DEPLOY_POLYGON_MAINNET"}`: compiles, reruns the target unit tests, verifies Polygon chain ID, broadcasts the deployment, checks the receipt and deployed runtime bytecode, then registers the address and bytecode hash in Neon. Use `"aave"` for the Aave executor.
+- `POST /contracts/deploy` with `{"contract":"morpho","mode":"preflight"}`: read-only preflight.
+- `POST /contracts/deploy` with `{"contract":"morpho","confirmation":"DEPLOY_POLYGON_MAINNET"}`: rebuilds, reruns target unit tests, broadcasts, verifies receipt and runtime bytecode, then records the deployment in Neon. Use `"aave"` for Aave.
 
-The exact confirmation phrase, feature switch, authenticated request, funded deployer, valid owner, and Polygon chain check are all mandatory. A process-local lock prevents two simultaneous deployment requests.
+The deployment feature flag, exact confirmation phrase, authenticated request, funded deployer, and Polygon chain check are mandatory. A process-local lock prevents simultaneous deployment requests.
 
 ## Safety boundaries
 
@@ -34,5 +33,4 @@ The exact confirmation phrase, feature switch, authenticated request, funded dep
 - Render starts with deployments disabled.
 - Research does not autonomously deploy or execute liquidations.
 - Deploying an executor is not the same as enabling it to trade. `KRATOS_EXECUTION_ENABLED=false` remains independent.
-- Contract deployment is a real Polygon transaction and spends POL. Do not enable the deployment switch or send the confirmation request until the owner, wallet, bytecode, tests and gas budget have been reviewed.
-- This is a guarded first deployment controller, not a timelocked on-chain governance system or an audited custody solution.
+- Deployment is a real Polygon transaction and spends POL. This controller is not a timelocked governance system or an audited custody solution.
