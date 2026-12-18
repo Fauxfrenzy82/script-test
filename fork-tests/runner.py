@@ -283,7 +283,7 @@ def _startup_morpho_setup():
             from contract_deployment import deploy, readiness
             preflight=readiness("morpho")
             safe_preflight={k:preflight.get(k) for k in (
-                "ok","deployment_enabled","deployer_key_configured","deployer_key_valid",
+                "ok","deployment_enabled","deployer_key_configured","deployer_key_valid","deployer_key_source",
                 "deployer_address","deployer_native_balance_wei","missing")}
             log("[morpho-setup] deployment preflight: "+json.dumps(safe_preflight,default=str))
             if not preflight.get("ok"):
