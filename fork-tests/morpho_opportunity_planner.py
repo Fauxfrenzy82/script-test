@@ -79,7 +79,6 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
           ORDER BY c.observed_at DESC LIMIT %s""", (max(0, block-5000), candidate_limit))
         candidates = cur.fetchall()
     plans = []
-    markets_auto_approved = []
     errors = []
     for raw_market_id, raw_borrower in candidates:
         market_id = str(raw_market_id).lower()
@@ -181,15 +180,6 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                                      "estimated_net_profit_usd":str(net_usd),"evidence":evidence})
             if market_plans:
                 best = max(market_plans,key=lambda x:Decimal(x["estimated_net_profit_usd"]))
-                if best["status"]=="profitable_estimate":
-                    with store.connect() as conn:
-                        conn.execute("""INSERT INTO morpho_market_allowlist
-                          (market_id,approved_by,enabled)
-                          VALUES(%s,'kratos_positive_net_plan',true)
-                          ON CONFLICT(market_id) DO UPDATE SET
-                           enabled=true,approved_at=now(),approved_by='kratos_positive_net_plan'""",
-                          (market_id,))
-                    markets_auto_approved.append(market_id)
                 plans.append({"market_id":market_id,"borrower":borrower,"best_size":best,
                               "sizes_tested":len(market_plans)})
         except Exception as exc:
@@ -199,7 +189,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
     result = {"ok":True,"chain_id":137,"block_number":block,"rpc_source":"configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
               "candidates_considered":len(candidates),"plans_created":sum(x["sizes_tested"] for x in plans),
               "profitable_candidates":sum(1 for x in plans if x["best_size"]["status"]=="profitable_estimate"),
-              "top_opportunities":plans[:10],"markets_auto_approved":sorted(set(markets_auto_approved)),
+              "top_opportunities":plans[:10],
               "errors":errors,"gas_price_wei":gas_price,
               "gas_price_cap_wei":gas_cap,"gas_limit_estimate":gas_limit,
               "gas_estimate_is_exact":False,"execution_authorized":False,"broadcast":False}
