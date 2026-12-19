@@ -14,7 +14,7 @@ from typing import Any
 from web3 import Web3
 from polygon_rpc import connect_polygon_web3, max_gas_price_wei
 from morpho_execution import (
-    MORPHO, QUOTER_V2, WMATIC, MORPHO_ABI, QUOTER_ABI,
+    MORPHO, QUOTER_V2, WMATIC, MULTICALL3, MORPHO_ABI, QUOTER_ABI,
     _accrued_market, _best_route_quote, _price_usd, _token_decimals,
     liquidation_incentive_factor_wad, shares_to_assets_up,
     seized_assets_for_repay, flash_loan_amount,
@@ -134,7 +134,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 if seized <= 0 or seized > collateral:
                     continue
                 quoted, swap_path, route_fees, quote_gas, route_tokens = _best_route_quote(
-                    quoter, collateral_token, debt, seized
+                    w3, quoter, collateral_token, debt, seized
                 )
                 amount_out_min = quoted * (10_000 - slippage_bps) // 10_000
                 flash_amount = flash_loan_amount(repay_assets)
