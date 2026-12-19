@@ -307,7 +307,7 @@ def _strategy_activation_layer(run_id, network=None):
         return {"ok":True,"status":"disabled_by_default","broadcast":False}
     from contract_deployment import readiness as deployment_readiness, deploy as deploy_contract
     outcomes=[]
-    for kind,deploy_kind,flag in (("aave","AAVE","KRATOS_AAVE_AUTO_DEPLOY"),("morpho_arbitrage","MORPHO_ARB","KRATOS_MORPHO_ARB_AUTO_DEPLOY")):
+    for kind,deploy_kind,flag in (("aave","AAVE","KRATOS_AAVE_AUTO_DEPLOY"),):
         if os.getenv(flag,"false").strip().lower() not in ("1","true","yes","on"):
             outcomes.append({"contract":kind,"status":"not_authorized_by_flag"}); continue
         with STORE.connect() as conn,conn.cursor() as cur:
