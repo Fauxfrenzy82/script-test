@@ -112,7 +112,16 @@ contract KratosMorphoLiquidatorTest is Test {
         vm.startPrank(owner);
         executor.setAssetAllowed(address(loan),true);
         executor.setAssetAllowed(address(collateral),true);
+        executor.setMarketAllowed(_marketId(),true);
         vm.stopPrank();
+    }
+
+    function _marketId() internal view returns(bytes32) {
+        IMorphoBlueKratos.MarketParams memory params = IMorphoBlueKratos.MarketParams({
+            loanToken:address(loan),collateralToken:address(collateral),
+            oracle:address(0x1111),irm:address(0x2222),lltv:0.86e18
+        });
+        return keccak256(abi.encode(params));
     }
 
     function _plan() internal view returns(KratosMorphoLiquidator.LiquidationPlan memory p) {
@@ -137,6 +146,21 @@ contract KratosMorphoLiquidatorTest is Test {
         executor.setAssetsAllowed(assets,true);
         assertTrue(executor.allowedAsset(address(loan)));
         assertTrue(executor.allowedAsset(address(extra)));
+    }
+
+    function testMarketMustBeExplicitlyAllowlisted() public {
+        vm.prank(owner);
+        executor.setMarketAllowed(_marketId(),false);
+        vm.prank(owner);
+        vm.expectRevert(KratosMorphoLiquidator.InvalidMarket.selector);
+        executor.executeLiquidation(_plan());
+    }
+
+    function testOwnerCanAllowlistOnlyAResolvedMorphoMarket() public {
+        bytes32 unknownMarket = bytes32(uint256(123));
+        vm.prank(owner);
+        vm.expectRevert(KratosMorphoLiquidator.InvalidMarket.selector);
+        executor.setMarketAllowed(unknownMarket,true);
     }
 
     function testExecutesMorphoFlashLoanLiquidationAndRepaysPrincipal() public {
