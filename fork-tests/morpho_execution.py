@@ -273,6 +273,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   gas_cost_debt,gas_cost_path,gas_cost_fees,gas_quote_gas,gas_cost_route_tokens=_best_route_quote(
    quoter,WMATIC,debt,gas_cost_native
   )
+ gas_cost_debt=(int(gas_cost_debt)*10000 + (10000-slippage_bps)-1)//(10000-slippage_bps)
  gas_cost_usd=(Decimal(gas_cost_native)/Decimal(10**18))*native_usd
  # Morpho Blue native flash loans are fee-free. Require only estimated gas coverage
  # plus one debt-token base unit, not an arbitrary USD profit floor or multiplier.
