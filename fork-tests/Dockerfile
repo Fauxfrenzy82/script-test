@@ -12,7 +12,7 @@ ENV PATH="/opt/venv/bin:${PATH}"
 RUN pip install --no-cache-dir "psycopg[binary]>=3.2,<4" "boto3>=1.35,<2" "web3>=7,<8" "websocket-client>=1.8,<2"
 
 RUN [ -d lib/forge-std ] || git clone --depth 1 https://github.com/foundry-rs/forge-std lib/forge-std
-RUN python3 -m py_compile runner.py wallet_keys.py research_store.py collectors.py market_discovery.py opportunity_engine.py advanced_research.py reward_intelligence.py reward_execution.py contract_deployment.py chain_registry.py gas_intelligence.py capital_intelligence.py storage_archive.py archive_existing.py opportunity_simulation.py permissionless_harvest.py continuous_scanner.py morpho_liquidation.py morpho_execution.py aave_liquidation.py aave_execution.py arbitrage_execution.py private_tx.py wallet_diagnostic.py polygon_rpc.py execution_policy.py security_utils.py
+RUN python3 -m py_compile runner.py wallet_keys.py research_store.py collectors.py market_discovery.py opportunity_engine.py advanced_research.py reward_intelligence.py reward_execution.py contract_deployment.py chain_registry.py gas_intelligence.py capital_intelligence.py storage_archive.py archive_existing.py opportunity_simulation.py permissionless_harvest.py continuous_scanner.py morpho_liquidation.py morpho_execution.py morpho_opportunity_planner.py aave_liquidation.py aave_execution.py arbitrage_execution.py private_tx.py wallet_diagnostic.py polygon_rpc.py execution_policy.py security_utils.py
 RUN python3 -m unittest discover -s tests -v
 RUN FOUNDRY_PROFILE=ci forge build
 RUN mkdir -p logs
