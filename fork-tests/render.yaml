@@ -119,6 +119,28 @@ services:
         value: "false"
       - key: KRATOS_CONTRACT_DEPLOYMENTS_ENABLED
         value: "false"
+      - key: KRATOS_MORPHO_EXECUTION_ENABLED
+        value: "false"
+      - key: KRATOS_MORPHO_AUTO_DEPLOY
+        value: "false"
+      - key: MORPHO_MAX_GAS_PRICE_WEI
+        value: "300000000000"
+      - key: MORPHO_MAX_GAS_UNITS
+        value: "900000"
+      - key: MORPHO_MAX_SLIPPAGE_BPS
+        value: "100"
+      - key: MORPHO_REPAY_BPS
+        value: "2000"
+      - key: MORPHO_SCAN_MARKET_LIMIT
+        value: "100"
+      - key: MORPHO_SCAN_BORROWERS_PER_MARKET
+        value: "250"
+      - key: MORPHO_EXECUTION_BATCH_LIMIT
+        value: "50"
+      - key: CONTINUOUS_MORPHO_REFRESH_SECONDS
+        value: "15"
+      - key: AAVE_MAX_ACCOUNTS_PER_SCAN
+        value: "10"
       - key: POLYGON_EXECUTION_PRIVATE_KEY
         sync: false
       - key: DISCOVERY_INTERVAL_SECONDS
