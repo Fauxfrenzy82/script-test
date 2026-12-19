@@ -778,7 +778,7 @@ def configure_morpho_allowlist(store, assets: list[str], allowed: bool = True) -
   with _NONCE_LOCK:
    tx["nonce"]=w3.eth.get_transaction_count(account.address,"pending")
    signed=w3.eth.account.sign_transaction(fn.build_transaction(tx),private_key=key)
-   tx_hash=w3.eth.send_raw_transaction(signed.raw_transaction)
+   tx_hash=send_polygon_raw_transaction(signed.raw_transaction,w3)
   receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
   if int(receipt.status)!=1: raise RuntimeError("Allowlist transaction reverted for "+token)
   txid=tx_hash.hex()
