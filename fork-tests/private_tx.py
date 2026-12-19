@@ -58,7 +58,7 @@ def _send_public_fallback(raw_transaction, web3=None):
             return provider.eth.send_raw_transaction(raw_transaction)
         except Exception as exc:
             message=str(exc).lower()
-            if "already known" in message or "known transaction" in message or "nonce too low" in message:
+            if "already known" in message or "known transaction" in message:
                 return expected_hash
             errors.append(type(exc).__name__)
     raise RuntimeError("Polygon public transaction submission failed across verified endpoints: "+",".join(errors[-8:]))
