@@ -5,6 +5,7 @@ as leads: every account health factor, reserve balance, collateral flag, oracle 
 pool liquidity and Uniswap quote is re-read at one pinned block. Read-only; never signs.
 """
 from __future__ import annotations
+from security_utils import redact_secrets
 
 import json
 import os
@@ -204,7 +205,7 @@ def _scan_borrower_logs(start: int, end: int, chunk: int):
                 time.sleep(0.05)
             return candidate,borrowers,url,scan_end,provider_block
         except Exception as exc:
-            errors.append(url+": "+type(exc).__name__+": "+str(exc)[:160])
+            errors.append(url+": "+type(exc).__name__+": "+redact_secrets(exc)[:160])
     raise RuntimeError("Aave Polygon Borrow-event scan failed across RPC failovers: "+" | ".join(errors[-8:]))
 
 def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
