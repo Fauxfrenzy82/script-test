@@ -392,11 +392,8 @@ SCHEDULE = {
     "wallet_diagnostic": _interval("WALLET_DIAGNOSTIC_INTERVAL_SECONDS", 600),
     "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 21600),
-    "morpho_liquidations": _interval("MORPHO_SCAN_INTERVAL_SECONDS", 120),
     "morpho_deployment": _interval("MORPHO_DEPLOY_RETRY_INTERVAL_SECONDS", 600),
-    # Independent Polygon cross-DEX / triangular-cycle discovery. Read-only; no signer.
     "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 300),
-    # Public pool discovery refreshes evidence consumed by the faster cycle scanner.
     "strategy_activation": _interval("KRATOS_STRATEGY_ACTIVATION_INTERVAL_SECONDS", 600),
 }
 STATE["schedule"] = dict(SCHEDULE)
@@ -596,7 +593,6 @@ def _continuous_block_received(block_number, block_hash, mode):
         "profitability": _reward_profitability_layer,
         "wallet_diagnostic": _wallet_diagnostic_layer,
         "harvest": _permissionless_harvest_layer,
-        "morpho_liquidations": _morpho_liquidation_layer,
     }
     for name, operation in operations.items():
         with CONTINUOUS_TRIGGER_LOCK:
@@ -629,7 +625,7 @@ def continuous_block_stream():
 
 
 def scheduler():
-    # Polygon newHeads drive rewards, harvest and Morpho discovery; this loop is a slow fallback.
+    # Polygon newHeads plus HTTP polling drive fast lanes; this loop schedules only slow maintenance.
     operations = {
         "rpc": _rpc_layer,
         "advanced_research": _advanced_research_layer,
@@ -639,7 +635,7 @@ def scheduler():
         "strategy_activation": _strategy_activation_layer,
     }
     # Stagger Polygon-only Morpho/Aave work and keep deployment/activation behind explicit flags.
-    offsets = {"morpho_liquidations": 30,
+    offsets = {
                "aave_liquidations": 180, "strategy_activation": 300}
     now = time.monotonic()
     due = {name: now + offsets.get(name, SCHEDULE[name]) for name in operations}
