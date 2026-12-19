@@ -130,7 +130,8 @@ contract KratosMorphoLiquidatorTest is Test {
     function testExecutesMorphoFlashLoanLiquidationAndRepaysPrincipal() public {
         vm.prank(owner);
         executor.executeLiquidation(_plan());
-        assertEq(loan.balanceOf(address(executor)),80);
+        assertEq(loan.balanceOf(address(executor)),0);
+        assertEq(loan.balanceOf(owner),80);
         assertEq(collateral.balanceOf(address(executor)),0);
         assertEq(loan.allowance(address(executor),address(morpho)),0);
         assertEq(collateral.allowance(address(executor),address(router)),0);
