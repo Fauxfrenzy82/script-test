@@ -308,6 +308,16 @@ class ResearchStore:
             row=cur.fetchone()
             return int(row[0]) if row else 0
 
+    def require_neon_storage_headroom(self, operation: str):
+        threshold=max(1,int(os.getenv("KRATOS_NEON_WRITE_LIMIT_BYTES","900000000")))
+        current=self.database_size_bytes()
+        if current>=threshold:
+            raise RuntimeError(
+                f"Neon storage safety gate blocked {operation}: database size "
+                f"{current} bytes is at/above write threshold {threshold} bytes; "
+                "enable the external evidence archive or archive legacy evidence first"
+            )
+
     def artifact(self, run_id: str, artifact_type: str, name: str, content: str) -> int:
         # Preserve complete evidence in object storage; PostgreSQL keeps searchable metadata and a preview.
         original_content=content
@@ -326,6 +336,7 @@ class ResearchStore:
                 storage_backend=stored["backend"]
                 object_key=stored["object_key"]
             else:
+                self.require_neon_storage_headroom("database-only raw artifact write")
                 max_bytes=max(32768,int(os.getenv("RAW_ARTIFACT_MAX_BYTES","262144")))
                 if len(encoded)>max_bytes:
                     original_content="[TRUNCATED FOR STORAGE BUDGET; original_bytes="+str(len(encoded))+"]\\n"+encoded[-max_bytes:].decode("utf-8","replace")
