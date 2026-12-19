@@ -12,7 +12,8 @@ import requests
 from web3 import Web3
 from wallet_keys import resolve_polygon_execution_key
 from private_tx import private_submission_status, send_private_raw_transaction
-from polygon_rpc import connect_polygon_web3, max_gas_price_wei
+from polygon_rpc import connect_polygon_web3
+from security_utils import redact_secrets, max_gas_price_wei
 from web3.middleware import ExtraDataToPOAMiddleware
 
 CHAIN_ID = 137
@@ -356,7 +357,7 @@ def execute_morpho_candidates(store, limit=50):
                                borrower,position))
   except Exception as exc:
    results.append({"status":"error","market_id":str(market_id),"borrower":str(borrower),
-                   "error":type(exc).__name__,"message":str(exc)[:300]})
+                   "error":type(exc).__name__,"message":redact_secrets(exc)[:300]})
  return {"ok":True,"enabled":True,"broadcast":any(x.get("status") in ("confirmed","reverted") for x in results),
          "processed":len(results),"results":results}
 
