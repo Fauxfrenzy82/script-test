@@ -139,6 +139,10 @@ services:
         value: "50"
       - key: MORPHO_PLANNER_CANDIDATE_LIMIT
         value: "5"
+      - key: MORPHO_EVENT_MARKET_LIMIT
+        value: "5"
+      - key: MORPHO_EVENT_PAGE_SIZE
+        value: "500"
       - key: MORPHO_REPAY_BPS_OPTIONS
         value: "1000,2500,5000,7500,10000"
       - key: MORPHO_ESTIMATED_GAS_UNITS
