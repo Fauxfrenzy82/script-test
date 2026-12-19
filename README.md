@@ -43,7 +43,7 @@ The 300 Gwei ceiling is not a recommendation to pay 300 Gwei. KRATOS uses the cu
 - **Render:** long-lived Polygon worker; WebSocket new-head stream where configured, with HTTP polling fallback.
 - **Neon PostgreSQL:** research runs, market/borrower cursors, event evidence, candidate states, opportunity plans, execution attempts, deployment registry and realised-profit accounting.
 - **Polygon RPC:** configured endpoint preferred; keyless public Polygon endpoints are used as fallback. No paid RPC key is required for read-only discovery.
-- **Transaction submission:** configured private endpoint preferred. Public RPC submission fallback is enabled behind the separate execution flags; public fallback exposes the signed transaction to the public mempool and can increase liquidation competition/front-running risk.
+- **Transaction submission:** a configured private Polygon endpoint is required by default. Public RPC submission fallback is disabled unless `KRATOS_ALLOW_PUBLIC_TX_FALLBACK=true` is explicitly set; opting in exposes signed liquidations to the public mempool and increases competition/front-running risk.
 - **GitHub Actions:** CI and one Render keepalive workflow. Keepalive is not evidence that research lanes are healthy.
 - **Research Atlas:** dashboard/observation layer; it is not the source of truth for execution or realised profit.
 
@@ -70,10 +70,12 @@ Current safety gates include:
 
 - `KRATOS_CONTRACT_DEPLOYMENTS_ENABLED=false`
 - `KRATOS_MORPHO_AUTO_DEPLOY=false`
+- `KRATOS_ALLOW_PUBLIC_TX_FALLBACK=false`
+- Morpho executor starts paused and requires a separate authenticated unpause after all readiness gates pass.
 - `KRATOS_MORPHO_EXECUTION_ENABLED=false`
 - `KRATOS_AAVE_EXECUTION_ENABLED=false`
 - owner derived from the configured Polygon execution key and checked against the deployed contract;
-- market allowlisting only after a positive net Morpho plan (off-chain), with explicit token/router controls on the executor;
+- markets are never auto-approved by a positive estimate; an operator must explicitly approve each verified market on-chain after its loan/collateral assets are allowlisted;
 - final calldata simulation and gas-price/units checks;
 - immediate persistence of every transaction hash as `broadcast_pending`;
 - receipt reconciliation before another live transaction is submitted;
