@@ -128,10 +128,13 @@ def readiness(kind):
     except DeploymentError:
         result["executor_owner_valid"]=False
         result["deployer_key_valid"]=False
+    max_deployment_units=max(1,int(os.getenv("KRATOS_MAX_DEPLOYMENT_GAS_UNITS","2000000")))
+    result["deployment_gas_units_cap"]=max_deployment_units
     checks={
         "deployment feature flag":_enabled(),
         "valid Polygon private key":result["deployer_key_valid"],
         "prebuilt contract artifact and gas estimate":estimate_ok,
+        "deployment gas estimate is within hard unit cap":estimate_ok and int(result.get("deployment_gas_limit",0))<=max_deployment_units,
         "deployer wallet covers estimated deployment gas":estimate_ok and balance>=int(result.get("deployment_cost_wei","0")),
         "explicit deployment gas-price cap configured":gas_cap>0,
         "Polygon gas price is within deployment cap":gas_cap>0 and gas_price<=gas_cap,
