@@ -142,7 +142,7 @@ def _encode_v3_path(tokens, fees):
   path+=int(fee).to_bytes(3,"big")+bytes.fromhex(token[2:])
  return path
 
-def _best_route_quote(quoter, token_in: str, token_out: str, amount: int):
+def _best_route_quote(quoter, token_in: str, token_out: str, amount: int, allow_three_hop: bool = True):
  token_in=Web3.to_checksum_address(token_in); token_out=Web3.to_checksum_address(token_out)
  if int(amount)<=0: raise ValueError("quote amount must be positive")
  best=None
@@ -168,7 +168,7 @@ def _best_route_quote(quoter, token_in: str, token_out: str, amount: int):
      if candidate[0]>0 and (best is None or candidate[0]>best[0]): best=candidate
     except Exception:
      continue
- if os.getenv("MORPHO_ROUTE_THREE_HOP_ENABLED","false").strip().lower() in ("1","true","yes","on"):
+ if allow_three_hop and os.getenv("MORPHO_ROUTE_THREE_HOP_ENABLED","false").strip().lower() in ("1","true","yes","on"):
   raw_three=os.getenv("MORPHO_THREE_HOP_INTERMEDIATES",
    "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359,0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270")
   three_tokens=[]
@@ -296,7 +296,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   gas_cost_path=b""
  else:
   gas_cost_debt,gas_cost_path,gas_cost_fees,gas_quote_gas,gas_cost_route_tokens=_best_route_quote(
-   quoter,WMATIC,debt,gas_cost_native
+   quoter,WMATIC,debt,gas_cost_native,allow_three_hop=False
   )
  if debt.lower()!=WMATIC.lower():
   gas_cost_debt=(int(gas_cost_debt)*10000 + (10000-slippage_bps)-1)//(10000-slippage_bps)
