@@ -356,7 +356,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   "pretrade_native_usd":str(native_usd),"gas_price_wei":str(gas_price),
   "gas_limit":gas_limit,"estimated_net_profit_usd":str(estimated_net_profit_usd),
   "repay_bps":bps,"swap_path":"0x"+swap_path.hex(),"swap_tokens":swap_tokens,
-  "swap_fees":swap_fees,"submission_mode":private_submission_status().get("mode")}
+  "swap_fees":swap_fees,"submission_policy":private_submission_status()}
  with store.connect() as conn:
   conn.execute("""INSERT INTO morpho_liquidation_attempts
    (market_id,borrower_address,status,tx_hash,contract_address,repay_shares,repay_assets,
