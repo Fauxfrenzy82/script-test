@@ -105,7 +105,7 @@ contract KratosMorphoLiquidatorTest is Test {
 
         morpho.setMarket(MockMorphoBlue.MarketParams({
             loanToken:address(loan), collateralToken:address(collateral),
-            oracle:address(0x1111), irm:address(0x2222), lltv:0.86e18
+            oracle:address(oracle), irm:address(irm), lltv:0.86e18
         }));
         loan.mint(address(morpho),1_000_000);
         collateral.mint(address(morpho),1_000_000);
@@ -119,7 +119,7 @@ contract KratosMorphoLiquidatorTest is Test {
     function _marketId() internal view returns(bytes32) {
         IMorphoBlueKratos.MarketParams memory params = IMorphoBlueKratos.MarketParams({
             loanToken:address(loan),collateralToken:address(collateral),
-            oracle:address(0x1111),irm:address(0x2222),lltv:0.86e18
+            oracle:address(oracle),irm:address(irm),lltv:0.86e18
         });
         return keccak256(abi.encode(params));
     }
