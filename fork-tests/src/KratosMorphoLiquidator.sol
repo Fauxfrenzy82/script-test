@@ -123,6 +123,7 @@ contract KratosMorphoLiquidator {
     error TokenCallFailed(address token, bytes4 selector);
     error InvalidAddress();
     error ProfitTransferMismatch();
+    error GasPriceTooHigh();
 
     event LiquidationExecuted(
         bytes32 indexed marketId,
