@@ -56,6 +56,7 @@ EXECUTOR_ABI = [
   "inputs":[{"name":"plan","type":"tuple","components":PLAN_COMPONENTS}],"outputs":[]},
  {"type":"function","name":"owner","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
  {"type":"function","name":"paused","stateMutability":"view","inputs":[],"outputs":[{"type":"bool"}]},
+ {"type":"function","name":"setPaused","stateMutability":"nonpayable","inputs":[{"name":"value","type":"bool"}],"outputs":[]},
  {"type":"function","name":"allowedAsset","stateMutability":"view","inputs":[{"name":"asset","type":"address"}],"outputs":[{"type":"bool"}]},
  {"type":"function","name":"allowedMarket","stateMutability":"view","inputs":[{"name":"marketId","type":"bytes32"}],"outputs":[{"type":"bool"}]},
  {"type":"function","name":"setMarketAllowed","stateMutability":"nonpayable","inputs":[{"name":"marketId","type":"bytes32"},{"name":"allowed","type":"bool"}],"outputs":[]},
@@ -758,7 +759,7 @@ def morpho_execution_readiness(store,require_execution_enabled=True,require_priv
 def configure_morpho_allowlist(store, assets: list[str], allowed: bool = True) -> dict[str, Any]:
  if not assets or len(assets)>50: raise ValueError("Provide 1 to 50 explicit token addresses")
  key,_key_source=resolve_polygon_execution_key()
- address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
+ address=_resolve_executor_address(store)
  if not key or not address: raise RuntimeError("Missing Polygon signer or executor")
  w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER,MULTICALL3))
  account=w3.eth.account.from_key(key)
@@ -805,6 +806,52 @@ def configure_morpho_allowlist(store, assets: list[str], allowed: bool = True) -
      json.dumps({"executor":address,"owner":account.address})))
  return {"ok":True,"executor":address,"owner":account.address,"allowed":bool(allowed),"results":results}
 
+
+def set_morpho_executor_paused(store, paused: bool) -> dict[str, Any]:
+ if not isinstance(paused,bool): raise ValueError("paused must be a boolean")
+ key,_key_source=resolve_polygon_execution_key()
+ address=_resolve_executor_address(store)
+ if not key or not address: raise RuntimeError("Missing Polygon signer or verified Morpho executor")
+ w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER,MULTICALL3))
+ account=w3.eth.account.from_key(key)
+ executor=w3.eth.contract(address=address,abi=EXECUTOR_ABI)
+ if executor.functions.owner().call().lower()!=account.address.lower():
+  raise RuntimeError("Signer is not executor owner")
+ current=bool(executor.functions.paused().call())
+ if current==paused:
+  return {"ok":True,"status":"already_paused" if paused else "already_unpaused",
+          "executor":address,"owner":account.address,"paused":current,"transaction_hash":None}
+ if not paused:
+  preflight=morpho_execution_readiness(store,require_execution_enabled=False,require_private_submission=True)
+  blockers=[x for x in preflight.get("missing",[]) if x not in ("executor paused","dedicated Morpho execution flag is disabled")]
+  if blockers:
+   raise RuntimeError("Cannot unpause Morpho executor until prerequisites pass: "+", ".join(blockers))
+ fn_call=executor.functions.setPaused(paused)
+ gas_price=int(w3.eth.gas_price); gas_cap=max_gas_price_wei()
+ if gas_cap<=0 or gas_price>gas_cap:
+  raise RuntimeError("Pause-control transaction blocked by 300 Gwei Polygon gas-price ceiling")
+ tx={"from":account.address,"chainId":CHAIN_ID,
+     "nonce":w3.eth.get_transaction_count(account.address,"pending"),"gasPrice":gas_price}
+ gas=int(fn_call.estimate_gas(tx))*6//5
+ max_units=int(os.getenv("MORPHO_ADMIN_MAX_GAS_UNITS","150000"))
+ if gas>max_units: raise RuntimeError("Pause-control transaction exceeds configured gas-unit cap")
+ tx["gas"]=gas
+ if w3.eth.get_balance(account.address)<gas*gas_price:
+  raise RuntimeError("Insufficient POL for pause-control transaction gas")
+ fn_call.call(tx)
+ with _NONCE_LOCK:
+  tx["nonce"]=w3.eth.get_transaction_count(account.address,"pending")
+  signed=w3.eth.account.sign_transaction(fn_call.build_transaction(tx),private_key=key)
+  tx_hash=send_polygon_raw_transaction(signed.raw_transaction,w3)
+ receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
+ if int(receipt.status)!=1: raise RuntimeError("Morpho pause-control transaction reverted")
+ verified=bool(executor.functions.paused().call())
+ if verified!=paused: raise RuntimeError("Morpho pause state failed on-chain verification")
+ txid=tx_hash.hex()
+ if not txid.startswith("0x"): txid="0x"+txid
+ return {"ok":True,"status":"paused" if paused else "unpaused","executor":address,
+         "owner":account.address,"paused":verified,"transaction_hash":txid,
+         "block_number":int(receipt.blockNumber),"gas_used":int(receipt.gasUsed)}
 
 def morpho_profit_milestone(store) -> dict[str, Any]:
  with store.connect() as conn, conn.cursor() as cur:
