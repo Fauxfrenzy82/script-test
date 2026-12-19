@@ -31,7 +31,7 @@ jobs:
       - name: Install worker dependencies
         run: python -m pip install --disable-pip-version-check "psycopg[binary]>=3.2,<4" "boto3>=1.35,<2" "web3>=7,<8" "websocket-client>=1.8,<2"
       - name: Compile Python
-        run: python -m py_compile runner.py research_store.py collectors.py market_discovery.py opportunity_engine.py advanced_research.py reward_intelligence.py reward_execution.py contract_deployment.py wallet_diagnostic.py chain_registry.py gas_intelligence.py polygon_rpc.py execution_policy.py security_utils.py capital_intelligence.py storage_archive.py archive_existing.py opportunity_simulation.py permissionless_harvest.py continuous_scanner.py morpho_liquidation.py morpho_execution.py morpho_opportunity_planner.py morpho_event_indexer.py aave_liquidation.py aave_execution.py arbitrage_execution.py private_tx.py strategy_admin.py
+        run: python -m py_compile *.py
       - name: Run collector and schema tests
         run: python -m unittest discover -s tests -v
       - name: Build Foundry suites
