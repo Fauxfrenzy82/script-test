@@ -324,7 +324,9 @@ def execute_morpho_candidates(store, limit=50):
  enabled=_truth("KRATOS_MORPHO_EXECUTION_ENABLED")
  readiness=morpho_execution_readiness(store,require_execution_enabled=enabled,require_private_submission=enabled)
  if not readiness.get("ok"):
-  return {"ok":False,"enabled":enabled,"broadcast":False,"reason":"Morpho planning/execution readiness failed","missing":readiness.get("missing",[])}
+  return {"ok":not enabled,"enabled":enabled,"broadcast":False,
+          "status":"simulation_blocked_until_executor_ready" if not enabled else "execution_blocked",
+          "reason":"Morpho executor prerequisites are not complete","missing":readiness.get("missing",[])}
  key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not key or not address: raise RuntimeError("Missing Polygon signer or deployed Morpho executor")
