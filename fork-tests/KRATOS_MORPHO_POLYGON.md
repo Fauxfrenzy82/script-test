@@ -13,7 +13,7 @@ This adapter targets Morpho Blue on Polygon PoS (chain ID 137), not Morpho Midni
 3. Morpho transfers the debt asset and invokes `onMorphoFlashLoan`.
 4. The callback authenticates Morpho, the active callback payload, loan asset and amount.
 5. The executor liquidates by debt shares, swaps only the collateral balance delta through one Uniswap V3 hop, and enforces minimum output and minimum net token profit.
-6. Morpho pulls back the flash-loan principal after the callback. Any remaining loan-token balance is the executor's realised token profit.
+6. Morpho pulls back the flash-loan principal after the callback. Any remaining loan-token balance is transferred to the configured executor owner after repayment. This is gross token surplus; the worker separately deducts actual receipt gas cost to calculate realised net USD profit.
 
 The contract never discovers borrowers, computes health, quotes routes, estimates USD gas, or decides whether a trade is economically attractive. Those are worker responsibilities. Morpho's on-chain `liquidate` remains the final eligibility check.
 
@@ -21,7 +21,7 @@ The contract never discovers borrowers, computes health, quotes routes, estimate
 
 Morpho's public Read API supports Polygon market listing and market/token/oracle reads without an API key. The public docs state that market-wide positions health is private-API-only. KRATOS therefore must not treat a small market sample or indexed position snapshot as complete borrower coverage. A production no-key liquidator needs a persistent Polygon event indexer for borrower discovery, then fresh on-chain market/position/oracle reads and an exact final transaction simulation before submitting any plan.
 
-The first deployment stage is detection and simulation only. No wallet key is required for that stage and no transaction is broadcast.
+The first deployment stage is detection and read-only economic planning. The planner tests multiple repayment sizes, quotes direct and two-hop routes, applies slippage, and records a gas estimate explicitly labelled as non-exact until an executor is deployed and exact eth_estimateGas/eth_call checks can run. No wallet key is required for this planner and it never broadcasts.
 
 ## Safety
 
