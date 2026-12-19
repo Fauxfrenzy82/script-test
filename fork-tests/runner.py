@@ -282,7 +282,7 @@ STATE["continuous_scan"] = {
     "last_merkl_scan_at": None, "last_beefy_scan_at": None,
     "last_profitability_at": None, "last_morpho_scan_at": None, "last_error": None,
 }
-LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
+LAYER_LOCKS = {name: threading.Lock() for name in set(SCHEDULE) | set(CONTINUOUS_INTERVALS)}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
@@ -425,6 +425,7 @@ def _continuous_block_received(block_number, block_hash, mode):
         "profitability": _reward_profitability_layer,
         "wallet_diagnostic": _wallet_diagnostic_layer,
         "harvest": _permissionless_harvest_layer,
+        "morpho_liquidations": _morpho_liquidation_layer,
     }
     for name, operation in operations.items():
         with CONTINUOUS_TRIGGER_LOCK:
@@ -461,7 +462,6 @@ def scheduler():
     operations = {
         "rpc": _rpc_layer,
         "advanced_research": _advanced_research_layer,
-        "morpho_liquidations": _morpho_liquidation_layer,
         "morpho_deployment": _morpho_deployment_layer,
         "aave_liquidations": _aave_liquidation_layer,
         "strategy_activation": _strategy_activation_layer,
