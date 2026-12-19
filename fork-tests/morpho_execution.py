@@ -514,6 +514,10 @@ def execute_morpho_candidates(store, limit=50):
  executor=w3.eth.contract(address=executor_address,abi=EXECUTOR_ABI)
  morpho=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
  quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
+ reconciliation=reconcile_pending_morpho_attempts(store,w3)
+ if enabled and reconciliation.get("pending_remaining",0)>0:
+  return {"ok":True,"enabled":True,"broadcast":False,"status":"waiting_for_pending_transactions",
+          "reconciliation":reconciliation,"readiness":readiness}
  with store.connect() as conn:
   with conn.cursor() as cur:
    cur.execute("""SELECT c.market_id,c.borrower_address
@@ -522,7 +526,7 @@ def execute_morpho_candidates(store, limit=50):
     WHERE c.status='unhealthy_candidate'
     AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_attempts a
       WHERE a.market_id=c.market_id AND a.borrower_address=c.borrower_address
-      AND a.created_at>now()-interval '5 minutes')
+      AND (a.status='broadcast_pending' OR a.created_at>now()-interval '5 minutes'))
     ORDER BY c.observed_at DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
  results=[]
@@ -573,17 +577,17 @@ def execute_morpho_candidates(store, limit=50):
                    "error":type(exc).__name__,"message":redact_secrets(exc)[:300]})
  if best_context is None:
   return {"ok":True,"enabled":enabled,"broadcast":False,"processed":len(results),
-          "profitable_simulations":0,"results":results,"readiness":readiness}
+          "profitable_simulations":0,"results":results,"reconciliation":reconciliation,"readiness":readiness}
  if enabled:
   market_id,borrower,position,bps=best_context
   final=_execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,
                      position,repay_bps=bps,allow_broadcast=True)
   return {"ok":final.get("status") not in ("error","reverted"),"enabled":True,
-          "broadcast":bool(final.get("status")=="confirmed"),"best_simulation":best,
+          "broadcast":final.get("status") in ("confirmed","confirmed_unprofitable","reverted","confirmed_unverified"),"best_simulation":best,
           "execution":final,"processed":len(results),"results":results,"readiness":readiness}
  return {"ok":True,"enabled":False,"broadcast":False,"best_simulation":best,
          "processed":len(results),"profitable_simulations":sum(1 for x in results if x.get("status")=="profitable_simulation"),
-         "results":results,"readiness":readiness}
+         "results":results,"reconciliation":reconciliation,"readiness":readiness}
 
 
 def morpho_execution_readiness(store,require_execution_enabled=True,require_private_submission=True) -> dict[str, Any]:
