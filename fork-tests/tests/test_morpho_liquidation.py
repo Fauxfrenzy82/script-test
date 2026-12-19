@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from morpho_liquidation import _truth, _market_params, CHAIN_ID, MORPHO_POLYGON
-from morpho_execution import liquidation_incentive_factor_wad, shares_to_assets_up, seized_assets_for_repay, flash_loan_amount_with_buffer
+from morpho_execution import liquidation_incentive_factor_wad, shares_to_assets_up, seized_assets_for_repay, flash_loan_amount
 
 class MorphoLiquidationTests(unittest.TestCase):
     def test_polygon_constants(self):
@@ -29,11 +29,10 @@ class MorphoLiquidationTests(unittest.TestCase):
         result = seized_assets_for_repay(100, 1040000000000000000, 10**36)
         self.assertEqual(result, 104)
 
-    def test_flash_loan_buffer_covers_inclusion_block_accrual(self):
-        self.assertGreater(flash_loan_amount_with_buffer(1000000, 10), 1000000)
-        self.assertEqual(flash_loan_amount_with_buffer(1000000, 10), 1001000)
+    def test_morpho_native_flash_loan_uses_exact_repayment_without_buffer(self):
+        self.assertEqual(flash_loan_amount(1000000), 1000000)
         with self.assertRaises(ValueError):
-            flash_loan_amount_with_buffer(1000000, 0)
+            flash_loan_amount(0)
 
     def test_execution_flag_defaults_off(self):
         with patch.dict(os.environ, {}, clear=True):
