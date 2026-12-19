@@ -10,7 +10,7 @@ contract DeployKratosMorphoLiquidator is Script {
 
     function run() external returns (KratosMorphoLiquidator deployed) {
         require(block.chainid == 137, "Polygon only");
-        uint256 deployerKey = vm.envUint("DEPLOYER_PRIVATE_KEY");
+        uint256 deployerKey = uint256(vm.envBytes32("DEPLOYER_PRIVATE_KEY"));
         address executorOwner = vm.envAddress("EXECUTOR_OWNER");
         address morphoAddress = vm.envOr("MORPHO_POLYGON_ADDRESS", MORPHO_POLYGON);
         address routerAddress = vm.envOr("UNISWAP_V3_ROUTER_POLYGON", UNISWAP_V3_ROUTER_POLYGON);
