@@ -10,6 +10,7 @@ import urllib.parse
 import urllib.request
 from decimal import Decimal
 from datetime import datetime, timezone
+from polygon_rpc import connect_polygon_web3
 
 BASE_RPC_FALLBACK = "https://mainnet.base.org"
 POLYGON_RPC_FALLBACK = "https://polygon-bor-rpc.publicnode.com"
@@ -427,21 +428,19 @@ def collect_morpho_base_readiness(store, run_id):
 
 
 def collect_morpho_polygon_readiness(store, run_id):
-    rpc_url=os.getenv("POLYGON_RPC_URL") or POLYGON_RPC_FALLBACK
-    chain_id=None; block=None; code=None; errors=[]
+    chain_id=None; block=None; code=None; errors=[]; rpc_source=None
     try:
-        chain_id=int(_rpc(rpc_url,"eth_chainId"),16)
-        if chain_id==137:
-            block=int(_rpc(rpc_url,"eth_blockNumber"),16)
-            code=_rpc(rpc_url,"eth_getCode",[MORPHO_BLUE_POLYGON,"latest"])
-        else:
-            errors.append("RPC chain ID mismatch")
+        w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO_BLUE_POLYGON,))
+        chain_id=int(w3.eth.chain_id)
+        block=int(w3.eth.block_number)
+        code=w3.eth.get_code(MORPHO_BLUE_POLYGON).hex()
     except Exception as exc:
-        errors.append("rpc:"+type(exc).__name__+":"+str(exc)[:160])
-    code_ok=isinstance(code,str) and code.startswith("0x") and len(code)>2
+        errors.append("rpc:"+type(exc).__name__)
+    code_ok=isinstance(code,str) and code not in ("0x","0x0","")
     payload={
         "status":"verified_code" if code_ok else "no_code_or_unavailable",
         "chain_id":chain_id,"block_number":block,"address":MORPHO_BLUE_POLYGON,
+        "rpc_source":"configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
         "bytecode_bytes":max(0,(len(code)-2)//2) if code_ok else None,
         "bytecode_sha256":hashlib.sha256(bytes.fromhex(code[2:])).hexdigest() if code_ok else None,
         "official_registry":MORPHO_ADDRESSES_SOURCE,
@@ -721,22 +720,18 @@ def collect_solver_readiness(store, run_id):
     store.artifact(run_id,"solver_readiness_summary","solver-readiness.json",json.dumps(summary,sort_keys=True,default=str))
     return summary
 
-def collect_advanced_research(store, run_id, include_base_markets=True):
-    results={}
-    sources=[("0x",collect_0x_research)]
-    if include_base_markets:
-        sources.append(("base_markets",collect_base_market_research))
-    else:
-        results["base_markets"]={"ok":True,"skipped":True,"reason":"Base pool discovery runs on its independent hourly clock"}
-    sources.extend((("morpho_base",collect_morpho_base_readiness),("morpho_markets",collect_morpho_base_markets),
-                    ("morpho_polygon_readiness",collect_morpho_polygon_readiness),
-                    ("morpho_polygon_markets",collect_morpho_polygon_markets),
-                    ("solver_readiness",collect_solver_readiness)))
+def collect_advanced_research(store, run_id, include_base_markets=False):
+    # KRATOS is intentionally Polygon-only: no Base, cross-chain 0x or multi-chain solver scans.
+    results={"scope":{"chain":"polygon","chain_id":137,"cross_chain":False,"cross_dex":False},
+             "base_markets":{"ok":True,"skipped":True,"reason":"Removed from KRATOS execution scope"},
+             "cross_chain_0x":{"ok":True,"skipped":True,"reason":"Removed from KRATOS execution scope"},
+             "multi_chain_solver":{"ok":True,"skipped":True,"reason":"Removed from KRATOS execution scope"}}
+    sources=[("morpho_polygon_readiness",collect_morpho_polygon_readiness)]
     for name,fn in sources:
         try:
             results[name]=fn(store,run_id)
         except Exception as exc:
             results[name]={"ok":False,"error_class":type(exc).__name__,"error":str(exc)[:600]}
-    results["ok"]=all(isinstance(v,dict) and (v.get("ok",False) or v.get("skipped",False)) for v in results.values())
+    results["ok"]=all(isinstance(v,dict) and (v.get("ok",False) or v.get("skipped",False)) for k,v in results.items() if k!="scope")
     store.artifact(run_id,"advanced_research_summary","advanced-research.json",json.dumps(results,sort_keys=True,default=str))
     return results
