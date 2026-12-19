@@ -72,6 +72,28 @@ def _require_prebuilt_artifact(kind):
     return artifact_path
 
 
+def _constructor_args(kind, owner):
+    router=Web3.to_checksum_address("0xE592427A0AEce92De3Edee1F18E0157C05861564")
+    if kind==MORPHO:
+        return (Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67"),router,owner)
+    if kind==AAVE:
+        return (Web3.to_checksum_address("0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb"),router,owner)
+    raise DeploymentError("Unsupported contract constructor")
+
+
+def _estimate_deployment(w3, kind, owner, gas_price):
+    artifact_path=_require_prebuilt_artifact(kind)
+    artifact=json.loads(artifact_path.read_text())
+    bytecode=(artifact.get("bytecode") or {}).get("object","")
+    if not bytecode.startswith("0x"):
+        bytecode="0x"+bytecode
+    factory=w3.eth.contract(abi=artifact.get("abi",[]),bytecode=bytecode)
+    constructor=factory.constructor(*_constructor_args(kind,owner))
+    estimated=int(w3.eth.estimate_gas({"from":owner,"data":constructor.data_in_transaction}))
+    gas_limit=(estimated*120+99)//100
+    return estimated,gas_limit,gas_limit*int(gas_price)
+
+
 def readiness(kind):
     if kind not in TARGETS: raise DeploymentError("Unsupported contract target")
     config=TARGETS[kind]
@@ -84,27 +106,39 @@ def readiness(kind):
         "deployment_enabled":_enabled(),
         "execution_enabled":os.getenv("KRATOS_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
         "morpho_execution_enabled":os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED","false").lower() in ("1","true","yes")}
+    missing=[]
+    balance=0
+    estimate_ok=False
     try:
         account=_deployer_account(w3)
         result["deployer_address"]=account.address
-        # The user-selected policy is to make the deployer key's derived address
-        # the executor owner. Never read an independently configured owner.
+        # The deployer key is also the executor owner; no separate owner secret exists.
         result["executor_owner_address"]=account.address
         result["executor_owner_valid"]=True
-        balance=w3.eth.get_balance(account.address)
+        balance=int(w3.eth.get_balance(account.address))
         result["deployer_native_balance_wei"]=str(balance)
         result["deployer_key_valid"]=True
+        try:
+            gas_estimate,gas_limit,cost=_estimate_deployment(w3,kind,account.address,gas_price)
+            result.update({"deployment_gas_estimate":gas_estimate,"deployment_gas_limit":gas_limit,
+                           "deployment_cost_wei":str(cost),"deployment_cost_pol":str(Web3.from_wei(cost,"ether"))})
+            estimate_ok=True
+        except Exception as estimate_exc:
+            result["deployment_estimate_error"]=type(estimate_exc).__name__
     except DeploymentError:
         result["executor_owner_valid"]=False
         result["deployer_key_valid"]=False
-        balance=0
-    result["missing"]=[k for k,ok in {
-        "deployment feature flag":_enabled(),"valid Polygon private key":result["deployer_key_valid"],
-        "deployer wallet funded":balance>0,
+    checks={
+        "deployment feature flag":_enabled(),
+        "valid Polygon private key":result["deployer_key_valid"],
+        "prebuilt contract artifact and gas estimate":estimate_ok,
+        "deployer wallet covers estimated deployment gas":estimate_ok and balance>=int(result.get("deployment_cost_wei","0")),
         "explicit deployment gas-price cap configured":gas_cap>0,
-        "Polygon gas price is within deployment cap":gas_cap>0 and gas_price<=gas_cap
-    }.items() if not ok]
-    result["ok"]=not result["missing"]
+        "Polygon gas price is within deployment cap":gas_cap>0 and gas_price<=gas_cap,
+    }
+    missing.extend(k for k,ok in checks.items() if not ok)
+    result["missing"]=missing
+    result["ok"]=not missing
     return result
 
 
@@ -213,7 +247,8 @@ def _deploy_locked(store,kind,confirmation):
     _require_prebuilt_artifact(kind)
     balance=w3.eth.get_balance(account.address)
     if balance<=0: raise DeploymentError("Deployer wallet has no POL for gas")
-    command=["forge","script",config["script"],"--rpc-url",_rpc(),"--gas-price",str(status["deployment_gas_price_wei"]),"--broadcast","-vvvv"]
+    command=["forge","script",config["script"],"--rpc-url",_rpc(),"--gas-price",str(status["deployment_gas_price_wei"]),
+             "--gas-limit",str(status["deployment_gas_limit"]),"--broadcast","-vvvv"]
     output=_run(command,env,1200)
     address,tx_hash=_extract_deployment(kind,output,started)
     receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
