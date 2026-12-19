@@ -119,7 +119,7 @@ contract KratosMorphoLiquidator {
         uint256 assetsRepaid,
         uint256 collateralSeized,
         uint256 swapOutput,
-        uint256 netProfit
+        uint256 grossProfit
     );
     event AssetPermissionChanged(address indexed asset, bool allowed);
     event PauseChanged(bool paused);
@@ -213,6 +213,10 @@ contract KratosMorphoLiquidator {
         _activeBaselineDebt = 0;
         _activeBaselineCollateral = 0;
         _executionNonce++;
+
+        // Pay the realised loan-token surplus to the configured owner. The operator
+        // pays Polygon gas separately; this event amount is gross of transaction gas.
+        _safeTransfer(debt, owner, profit);
 
         bytes32 marketId = keccak256(abi.encode(plan.market));
         emit LiquidationExecuted(
