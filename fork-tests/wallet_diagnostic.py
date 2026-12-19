@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 
 from web3 import Web3
 from wallet_keys import resolve_polygon_execution_key
+from polygon_rpc import connect_polygon_web3
 
 MERKL_API = "https://api.merkl.xyz/v4"
 PRICE_API = "https://coins.llama.fi/prices/current"
@@ -102,18 +103,7 @@ def _claimable_summary(rows):
 
 
 def _connect_polygon():
-    failures = []
-    configured = (os.getenv("POLYGON_RPC_URL") or "").strip()
-    endpoints = ([configured] if configured else []) + list(POLYGON_RPCS)
-    for endpoint in dict.fromkeys(endpoints):
-        try:
-            web3 = Web3(Web3.HTTPProvider(endpoint, request_kwargs={"timeout": 12}))
-            if web3.is_connected() and int(web3.eth.chain_id) == POLYGON_CHAIN_ID:
-                return web3, endpoint
-            failures.append("endpoint_unavailable_or_wrong_chain")
-        except Exception as exc:
-            failures.append(type(exc).__name__)
-    raise ConnectionError("No public Polygon RPC succeeded: " + ",".join(failures))
+    return connect_polygon_web3(timeout=12)
 
 
 def _price_map(addresses):
@@ -206,9 +196,17 @@ def run_polygon_wallet_diagnostic(*, store=None, run_id=None):
                                "price_usd": str(pol_price) if pol_price is not None else None,
                                "value_usd": str(native_usd) if native_usd is not None else None},
             "token_balances": token_balances,
+            "token_balance_scope": "claimable_reward_tokens_only; this is not a complete ERC20 wallet inventory",
             "merkl": {"records_returned": len(rewards), "claimable_records": len(claimables),
                       "claimables": priced_claimables, "error": merkl_error},
-            "execution_enabled": False,
+            "execution_enabled": any(os.getenv(flag,"false").strip().lower() in ("1","true","yes","on")
+                for flag in ("KRATOS_MORPHO_EXECUTION_ENABLED","KRATOS_AAVE_EXECUTION_ENABLED","KRATOS_ARBITRAGE_EXECUTION_ENABLED")),
+            "execution_flags": {
+                "morpho_liquidation": os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED","false").strip().lower() in ("1","true","yes","on"),
+                "aave_liquidation": os.getenv("KRATOS_AAVE_EXECUTION_ENABLED","false").strip().lower() in ("1","true","yes","on"),
+                "morpho_arbitrage": os.getenv("KRATOS_ARBITRAGE_EXECUTION_ENABLED","false").strip().lower() in ("1","true","yes","on"),
+                "contract_deployment": os.getenv("KRATOS_CONTRACT_DEPLOYMENTS_ENABLED","false").strip().lower() in ("1","true","yes","on")
+            },
             "private_key_exposed": False,
         }
         if store is not None and run_id:
