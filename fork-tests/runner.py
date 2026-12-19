@@ -21,6 +21,7 @@ from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
 from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
+from morpho_opportunity_planner import plan_morpho_liquidations
 from aave_liquidation import scan_aave_liquidations
 from aave_execution import execute_aave_candidates, aave_execution_readiness
 from arbitrage_execution import execute_arbitrage_candidates, arbitrage_execution_readiness
@@ -525,10 +526,18 @@ def _morpho_liquidation_layer(run_id, network=None):
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho liquidation worker", "broadcast": False}
     discovery = scan_morpho_liquidations(STORE, run_id)
     if not discovery.get("ok"):
-        return {"ok": False, "discovery": discovery, "execution": {"enabled": False, "broadcast": False},
+        return {"ok": False, "discovery": discovery, "planner": {"ok": False},
+                "execution": {"enabled": False, "broadcast": False},
                 "profit_milestone": morpho_profit_milestone(STORE)}
+    planner = plan_morpho_liquidations(
+        STORE, run_id, limit=int(os.getenv("MORPHO_PLANNER_CANDIDATE_LIMIT", "5"))
+    )
     execution = execute_morpho_candidates(STORE, limit=int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "50")))
-    return {"ok": execution.get("ok") is not False, "discovery": discovery, "execution": execution,
+    execution_ok = execution.get("ok") is not False
+    if not os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED", "false").lower() in ("1","true","yes","on"):
+        execution_ok = True
+    return {"ok": planner.get("ok") is not False and execution_ok,
+            "discovery": discovery, "planner": planner, "execution": execution,
             "profit_milestone": morpho_profit_milestone(STORE)}
 
 def _rpc_layer(run_id, network=None):
