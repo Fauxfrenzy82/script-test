@@ -259,6 +259,27 @@ def _deploy_locked(store,kind,confirmation):
     code=w3.eth.get_code(address)
     if not code:
         raise DeploymentError("Deployment address has no runtime bytecode; not registering as deployed")
+    artifact=json.loads(_require_prebuilt_artifact(kind).read_text())
+    deployed_contract=w3.eth.contract(address=address,abi=artifact.get("abi",[]))
+    onchain_owner=Web3.to_checksum_address(deployed_contract.functions.owner().call())
+    if onchain_owner.lower()!=account.address.lower():
+        raise DeploymentError("Deployed contract owner does not match the key-derived executor owner")
+    onchain_router=Web3.to_checksum_address(deployed_contract.functions.swapRouter().call())
+    expected_router=Web3.to_checksum_address("0xE592427A0AEce92De3Edee1F18E0157C05861564")
+    if onchain_router.lower()!=expected_router.lower():
+        raise DeploymentError("Deployed contract router does not match the reviewed Polygon Uniswap router")
+    if kind==MORPHO:
+        onchain_morpho=Web3.to_checksum_address(deployed_contract.functions.morpho().call())
+        expected_morpho=Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
+        if onchain_morpho.lower()!=expected_morpho.lower():
+            raise DeploymentError("Deployed contract Morpho Blue address mismatch")
+        if not bool(deployed_contract.functions.paused().call()):
+            raise DeploymentError("New Morpho executor did not start paused")
+    elif kind==AAVE:
+        onchain_provider=Web3.to_checksum_address(deployed_contract.functions.addressesProvider().call())
+        expected_provider=Web3.to_checksum_address("0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb")
+        if onchain_provider.lower()!=expected_provider.lower():
+            raise DeploymentError("Deployed contract Aave provider address mismatch")
     code_hash=Web3.keccak(code).hex()
     with store.connect() as conn:
         conn.execute("""INSERT INTO contract_deployments
@@ -268,9 +289,11 @@ def _deploy_locked(store,kind,confirmation):
           ON CONFLICT (chain_id,contract_address) DO NOTHING""",
           (kind,config["contract"],address,account.address,account.address,
            tx_hash,receipt.blockNumber,code_hash,len(code),
-           json.dumps({"unit_test":"passed_in_ci","build":"prebuilt_in_docker_image","gas_price_wei":status["deployment_gas_price_wei"],"deployment_seconds":round(time.time()-started,2)})))
+           json.dumps({"unit_test":"passed_in_ci","build":"prebuilt_in_docker_image","gas_price_wei":status["deployment_gas_price_wei"],
+            "deployment_gas_limit":status.get("deployment_gas_limit"),"onchain_owner":onchain_owner,
+            "onchain_router":onchain_router,"deployment_seconds":round(time.time()-started,2)})))
     return {"ok":True,"status":"verified","contract":config["contract"],"chain_id":137,
-        "address":address,"deployer":account.address,"owner":account.address,
+        "address":address,"deployer":account.address,"owner":onchain_owner,"paused":bool(deployed_contract.functions.paused().call()) if kind==MORPHO else None,
         "block_number":receipt.blockNumber,"transaction_hash":tx_hash,"runtime_bytecode_bytes":len(code),
         "runtime_bytecode_hash":code_hash,"build":"prebuilt_image_artifact","unit_tests":"ci_verified",
         "broadcast_output":output[-5000:]}
