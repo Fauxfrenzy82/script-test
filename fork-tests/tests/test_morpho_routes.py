@@ -7,6 +7,7 @@ from morpho_execution import _best_route_quote
 
 class FakeCall:
     def __init__(self,path): self.path=path
+    def _encode_transaction_data(self): return b"quote:"+self.path
     def call(self): return (len(self.path),[],[],1)
 
 class FakeFunctions:
