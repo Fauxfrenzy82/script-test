@@ -194,8 +194,9 @@ def _best_route_quote(w3,quoter,token_in: str,token_out: str,amount: int,allow_t
    success,return_data=response
    if not success: continue
    try:
-    amount_out=int(w3.codec.decode(["uint256","uint160[]","uint32[]","uint256"],return_data)[0])
-    if amount_out>0: quotes.append((amount_out,item[0],item[1],0,item[2]))
+    decoded=w3.codec.decode(["uint256","uint160[]","uint32[]","uint256"],return_data)
+    amount_out=int(decoded[0]); gas_estimate=int(decoded[3])
+    if amount_out>0: quotes.append((amount_out,item[0],item[1],gas_estimate,item[2]))
    except Exception:
     continue
  except Exception:
