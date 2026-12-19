@@ -132,13 +132,13 @@ services:
       - key: MORPHO_REPAY_BPS
         value: "2000"
       - key: MORPHO_SCAN_MARKET_LIMIT
-        value: "100"
+        value: "50"
       - key: MORPHO_SCAN_BORROWERS_PER_MARKET
-        value: "250"
+        value: "100"
       - key: MORPHO_EXECUTION_BATCH_LIMIT
         value: "50"
       - key: MORPHO_PLANNER_CANDIDATE_LIMIT
-        value: "5"
+        value: "2"
       - key: MORPHO_EVENT_MARKET_LIMIT
         value: "5"
       - key: MORPHO_EVENT_PAGE_SIZE
@@ -152,7 +152,7 @@ services:
       - key: MORPHO_GAS_ESTIMATE_MARGIN_BPS
         value: "12000"
       - key: CONTINUOUS_MORPHO_REFRESH_SECONDS
-        value: "15"
+        value: "30"
       - key: AAVE_MAX_ACCOUNTS_PER_SCAN
         value: "10"
       - key: POLYGON_EXECUTION_PRIVATE_KEY
