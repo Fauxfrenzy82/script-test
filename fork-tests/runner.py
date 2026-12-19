@@ -7,17 +7,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from research_store import ResearchStore
 from security_utils import redact_secrets
-from market_discovery import collect_market_discovery, collect_market_quotes
-from opportunity_engine import collect_opportunities
 from advanced_research import collect_advanced_research
-from gas_intelligence import collect_gas_intelligence
-from capital_intelligence import collect_capital_universe, collect_capital_allocation
-from storage_archive import EvidenceArchive
-from collectors import collect_rpc, collect_beefy_catalog, collect_defillama_protocols, collect_beefy_economics, beefy_config, discover_beefy_fork_target
+from collectors import collect_rpc, collect_beefy_economics, beefy_config, discover_beefy_fork_target
 from reward_intelligence import collect_reward_intelligence
 from reward_execution import run_polygon_merkl_claim
 from wallet_diagnostic import run_polygon_wallet_diagnostic
-from opportunity_simulation import collect_opportunity_simulations
 from permissionless_harvest import scan_polygon_beefy_harvests
 from continuous_scanner import PolygonBlockWatcher
 from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
@@ -90,15 +84,7 @@ def safe_error(exc):
     return redact_secrets(type(exc).__name__ + ": " + str(exc))[:1500]
 
 
-def _storage_guard():
-    limit_mb=max(128,int(os.getenv("DB_STORAGE_SOFT_LIMIT_MB","900")))
-    size=STORE.database_size_bytes()
-    limit=limit_mb*1024*1024
-    archive_status=EvidenceArchive().usage_status()
-    archive_allowed=(not archive_status.get("enabled") or archive_status.get("writes_allowed",False))
-    return {"database_bytes":size,"database_mb":round(size/1024/1024,2),
-            "soft_limit_mb":limit_mb,"archive_storage":archive_status,
-            "catalog_writes_allowed":size<limit and archive_allowed}
+# Full multi-chain catalog and cross-DEX discovery were removed from the active KRATOS worker scope.
 
 def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_price=None, network=None):
     network = network or STATE.get("active_chain", "polygon")
@@ -547,50 +533,19 @@ def _rpc_layer(run_id, network=None):
 _LAST_DISCOVERY_FINGERPRINT = None
 
 def _discovery_layer(run_id, network=None):
-    global _LAST_DISCOVERY_FINGERPRINT
-    storage_guard=_storage_guard()
-    markets=collect_market_discovery(STORE,run_id,network)
-    if not storage_guard["catalog_writes_allowed"]:
-        reason=("archive storage hard limit reached; new full catalog snapshots deferred"
-                if storage_guard.get("archive_storage", {}).get("enabled")
-                and not storage_guard["archive_storage"].get("writes_allowed", False)
-                else "database storage soft limit reached; full catalog snapshots deferred")
-        return {"ok":markets.get("ok",False),"active_chain":network,
-            "beefy":{"ok":True,"skipped":True,"reason":reason},
-            "defillama":{"ok":True,"skipped":True,"reason":reason},
-            "markets":markets,"catalogue_changed":None,"storage_guard":storage_guard,
-            "next_interval_seconds":21600}
-    beefy=collect_beefy_catalog(STORE,run_id)
-    defi=collect_defillama_protocols(STORE,run_id)
-    ok=beefy.get("ok",False) and defi.get("ok",False) and markets.get("ok",False)
-    fingerprints={"beefy":beefy.get("content_hashes"),"defillama":defi.get("content_hash"),"markets":markets.get("endpoints")}
-    changed=None
-    if ok:
-        fingerprint=json.dumps(fingerprints,sort_keys=True)
-        changed=_LAST_DISCOVERY_FINGERPRINT is not None and fingerprint!=_LAST_DISCOVERY_FINGERPRINT
-        _LAST_DISCOVERY_FINGERPRINT=fingerprint
-    next_interval=21600 if changed is None or not changed else 3600
-    return {"ok":ok,"active_chain":network,"beefy":beefy,"defillama":defi,
-        "markets":markets,"catalogue_changed":changed,"storage_guard":storage_guard,
-        "next_interval_seconds":next_interval}
+    return {"ok":True,"status":"disabled_by_scope","reason":"Full multi-chain cataloguing is not part of Polygon Morpho execution."}
 
 def _market_discovery_layer(run_id, network=None):
-    return collect_market_discovery(STORE,run_id,network)
+    return {"ok":True,"status":"disabled_by_scope","reason":"Cross-DEX pool discovery is disabled; Morpho route quotes use QuoterV2 directly."}
 
 def _base_market_layer(run_id, network=None):
-    from advanced_research import collect_base_market_research
-    return collect_base_market_research(STORE,run_id)
+    return {"ok":True,"status":"disabled_by_scope","reason":"Base chain was removed from KRATOS scope."}
 
 def _opportunity_layer(run_id, network=None):
-    discovery = collect_opportunities(STORE,run_id,network)
-    if not discovery.get("ok") or network != "polygon":
-        return discovery
-    execution = execute_arbitrage_candidates(STORE, limit=int(os.getenv("ARBITRAGE_EXECUTION_BATCH_LIMIT", "2")))
-    return {"ok": True, "discovery": discovery, "execution": execution,
-            "readiness": arbitrage_execution_readiness(STORE)}
+    return {"ok":True,"status":"disabled_by_scope","reason":"Generic cross-DEX cycle arbitrage is disabled; Morpho liquidation is the primary strategy."}
 
 def _market_quote_layer(run_id, network=None):
-    return collect_market_quotes(STORE,run_id,network)
+    return {"ok":True,"status":"disabled_by_scope","reason":"Cross-DEX market quote cataloguing is no longer scheduled."}
 
 def _advanced_research_layer(run_id, network=None):
     return collect_advanced_research(STORE,run_id,include_base_markets=False)
