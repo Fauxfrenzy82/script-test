@@ -42,7 +42,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 "execution_authorized": False, "broadcast": False}
     with store.connect() as conn:
         conn.execute(DDL)
-    w3, rpc_source = connect_polygon_web3(timeout=15, require_code=(MORPHO, QUOTER_V2))
+    w3, rpc_source = connect_polygon_web3(timeout=15, require_code=(MORPHO, QUOTER_V2, MULTICALL3))
     block = int(w3.eth.block_number)
     gas_price = int(w3.eth.gas_price)
     gas_cap = max_gas_price_wei()
@@ -119,7 +119,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 gas_cost_debt = gas_native
             else:
                 gas_cost_debt, gas_path, gas_fees, gas_quote_gas, gas_route_tokens = _best_route_quote(
-                    quoter, WMATIC, debt, gas_native, allow_three_hop=False
+                    w3, quoter, WMATIC, debt, gas_native, allow_three_hop=False
                 )
                 gas_cost_debt=(int(gas_cost_debt)*10_000 + (10_000-slippage_bps)-1)//(10_000-slippage_bps)
             lif = liquidation_incentive_factor_wad(int(params[4]))
