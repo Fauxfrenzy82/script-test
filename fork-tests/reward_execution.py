@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from polygon_rpc import connect_polygon_web3, max_gas_price_wei
 
 MERKL_API = "https://api.merkl.xyz/v4"
 PRICE_API = "https://coins.llama.fi/prices/current"
@@ -170,12 +171,7 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broa
                       "claimable_count": 0, "broadcast": False, "wallet": wallet}
             return result
 
-        rpc_url = (os.getenv("POLYGON_RPC_URL") or "").strip()
-        if not rpc_url:
-            raise ValueError("POLYGON_RPC_URL is required for transaction simulation")
-        web3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 20}))
-        if not web3.is_connected():
-            raise ConnectionError("Polygon RPC unavailable")
+        web3, rpc_source = connect_polygon_web3(timeout=20, require_code=(MERKL_DISTRIBUTOR,))
         chain_id = int(web3.eth.chain_id)
         if chain_id != POLYGON_CHAIN_ID:
             raise ValueError(f"RPC chain ID mismatch: expected 137, received {chain_id}")
@@ -215,13 +211,20 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broa
         gas_limit = int(function.estimate_gas({"from": call_from}) * Decimal("1.20"))
         latest = web3.eth.get_block("latest")
         base_fee = latest.get("baseFeePerGas")
+        gas_price_cap = max_gas_price_wei()
+        if gas_price_cap <= 0:
+            raise ValueError("Polygon gas-price ceiling is disabled")
         if base_fee is not None:
-            priority = int(os.getenv("KRATOS_MAX_PRIORITY_FEE_WEI", "30000000000"))
-            max_fee = max(int(base_fee) * 2 + priority, priority)
-            fee_fields = {"maxPriorityFeePerGas": priority, "maxFeePerGas": max_fee}
-            max_fee_per_gas = max_fee
+            priority = min(int(os.getenv("KRATOS_MAX_PRIORITY_FEE_WEI", "30000000000")), gas_price_cap)
+            required_max_fee = max(int(base_fee) * 2 + priority, priority)
+            if required_max_fee > gas_price_cap:
+                raise ValueError("Polygon EIP-1559 max fee exceeds the 300 Gwei hard ceiling")
+            fee_fields = {"maxPriorityFeePerGas": priority, "maxFeePerGas": required_max_fee}
+            max_fee_per_gas = required_max_fee
         else:
             gas_price = int(web3.eth.gas_price)
+            if gas_price > gas_price_cap:
+                raise ValueError("Polygon gas price exceeds the 300 Gwei hard ceiling")
             fee_fields = {"gasPrice": gas_price}
             max_fee_per_gas = gas_price
         # Reward tokens remain in the execution wallet. No treasury transfer is made.
