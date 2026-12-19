@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_CEILING
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
 from wallet_keys import resolve_polygon_execution_key
-from private_tx import private_submission_status, send_private_raw_transaction
+from private_tx import private_submission_status, send_polygon_raw_transaction
 from polygon_rpc import connect_polygon_web3, max_gas_price_wei
 from security_utils import redact_secrets
 
