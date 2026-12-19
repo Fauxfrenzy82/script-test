@@ -254,6 +254,16 @@ def _deploy_locked(store,kind,confirmation):
     receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
     if int(receipt.status) != 1:
         raise DeploymentError("Deployment transaction receipt reports failure")
+    confirmations=max(1,min(12,int(os.getenv("KRATOS_DEPLOY_CONFIRMATIONS","3"))))
+    deadline=time.time()+180
+    while int(w3.eth.block_number)<int(receipt.blockNumber)+confirmations-1:
+        if time.time()>deadline:
+            raise DeploymentError("Deployment did not reach the required confirmation threshold")
+        time.sleep(2)
+    canonical=w3.eth.get_transaction_receipt(tx_hash)
+    if canonical is None or canonical.blockHash!=receipt.blockHash:
+        raise DeploymentError("Deployment receipt was reorganized before confirmation")
+    receipt=canonical
     if not receipt.contractAddress or Web3.to_checksum_address(receipt.contractAddress)!=address:
         raise DeploymentError("Receipt contract address does not match Foundry deployment record")
     code=w3.eth.get_code(address)
