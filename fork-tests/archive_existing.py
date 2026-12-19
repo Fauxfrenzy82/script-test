@@ -50,6 +50,7 @@ def run_legacy_archive(store):
         # upload cannot be lost by the final TRUNCATE. Reads remain available.
         conn.execute("SET LOCAL idle_in_transaction_session_timeout = 0")
         conn.execute("SET LOCAL statement_timeout = 0")
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('kratos-legacy-evidence-archive'))")
         conn.execute("LOCK TABLE raw_artifacts, protocol_observations IN SHARE ROW EXCLUSIVE MODE")
 
         # Archive each raw artifact to an addressable object. Deterministic keys make retries safe.
