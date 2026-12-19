@@ -120,6 +120,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 gas_cost_debt, gas_path, gas_fees, gas_quote_gas, gas_route_tokens = _best_route_quote(
                     quoter, WMATIC, debt, gas_native
                 )
+                gas_cost_debt=(int(gas_cost_debt)*10_000 + (10_000-slippage_bps)-1)//(10_000-slippage_bps)
             lif = liquidation_incentive_factor_wad(int(params[4]))
             market_plans = []
             for repay_bps in size_options:
