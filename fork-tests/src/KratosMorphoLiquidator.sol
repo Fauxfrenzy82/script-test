@@ -122,6 +122,7 @@ contract KratosMorphoLiquidator {
     error InsufficientProfit(uint256 actual, uint256 minimum);
     error TokenCallFailed(address token, bytes4 selector);
     error InvalidAddress();
+    error ProfitTransferMismatch();
 
     event LiquidationExecuted(
         bytes32 indexed marketId,
@@ -155,7 +156,9 @@ contract KratosMorphoLiquidator {
         morpho = IMorphoBlueKratos(morphoAddress);
         swapRouter = IUniswapV3RouterMorphoKratos(routerAddress);
         owner = initialOwner;
+        paused = true;
         emit OwnershipTransferred(address(0), initialOwner);
+        emit PauseChanged(true);
     }
 
     function setAssetAllowed(address asset, bool allowed) external onlyOwner {
@@ -246,9 +249,16 @@ contract KratosMorphoLiquidator {
         _activeBaselineCollateral = 0;
         _executionNonce++;
 
-        // Pay the realised loan-token surplus to the configured owner. The operator
-        // pays Polygon gas separately; this event amount is gross of transaction gas.
+        // Reject fee-on-transfer or otherwise non-standard debt tokens: the owner must
+        // receive the exact measured surplus and the executor must retain only its baseline.
+        uint256 ownerBalanceBefore = IERC20MorphoKratos(debt).balanceOf(owner);
         _safeTransfer(debt, owner, profit);
+        uint256 ownerBalanceAfter = IERC20MorphoKratos(debt).balanceOf(owner);
+        if (
+            ownerBalanceAfter < ownerBalanceBefore ||
+            ownerBalanceAfter - ownerBalanceBefore != profit ||
+            IERC20MorphoKratos(debt).balanceOf(address(this)) != baselineDebt
+        ) revert ProfitTransferMismatch();
 
         bytes32 marketId = keccak256(abi.encode(plan.market));
         emit LiquidationExecuted(
