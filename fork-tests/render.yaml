@@ -12,19 +12,7 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: OBJECT_STORAGE_BACKEND
-        value: "neon-object-storage"
-      - key: OBJECT_STORAGE_ENDPOINT
-        sync: false
-      - key: OBJECT_STORAGE_REGION
-        value: "us-east-1"
-      - key: OBJECT_STORAGE_ACCESS_KEY_ID
-        sync: false
-      - key: OBJECT_STORAGE_SECRET_ACCESS_KEY
-        sync: false
-      - key: OBJECT_STORAGE_BUCKET
-        value: "kratos-research-archive"
-      - key: OBJECT_STORAGE_PREFIX
-        value: "kratos"
+        value: "cloudflare-r2"
       - key: R2_ACCOUNT_ID
         sync: false
       - key: R2_ENDPOINT
@@ -44,53 +32,15 @@ services:
       - key: OBJECT_STORAGE_WARN_BYTES
         value: "8000000000"
       - key: KRATOS_ARCHIVE_LEGACY
-        value: "1"
-      - key: KRATOS_ARCHIVE_BATCH_ID
-        value: "initial-2026-12"
-      - key: MAINNET_RPC_URL
-        sync: false
-      - key: BEEFY_RPC_URL
-        sync: false
-      - key: BEEFY_STRATEGY
-        value: "0x3b7434ecaedD847fE2eF872dAf18094F4f386031"
-      - key: BEEFY_STRATEGY_POLYGON
-        sync: false
-      - key: BEEFY_VAULT_ID_POLYGON
-        sync: false
-      - key: ARBITRUM_RPC_URL
-        sync: false
-      - key: BASE_RPC_URL
-        sync: false
-      - key: ZEROX_API_KEY
-        sync: false
-      - key: ZEROX_RESEARCH_TAKER
-        sync: false
+        value: "0"
+      - key: KRATOS_ENABLE_EXTERNAL_ARCHIVE
+        value: "false"
       - key: ADVANCED_RESEARCH_INTERVAL_SECONDS
         value: "900"
-      - key: GAS_INTELLIGENCE_INTERVAL_SECONDS
-        value: "900"
-      - key: CAPITAL_UNIVERSE_INTERVAL_SECONDS
-        value: "21600"
-      - key: CAPITAL_ALLOCATION_INTERVAL_SECONDS
-        value: "1800"
       - key: RAW_ARTIFACT_MAX_BYTES
         value: "262144"
-      - key: BASE_POOL_CODE_CHECKS
-        value: "15"
-      - key: BASE_DISCOVERY_PAGES
-        value: "1"
-      - key: MORPHO_BASE_MARKET_LIMIT
-        value: "5"
       - key: DB_STORAGE_SOFT_LIMIT_MB
         value: "900"
-      - key: DISCOVERY_INTERVAL_SECONDS
-        value: "21600"
-      - key: MARKET_DISCOVERY_INTERVAL_SECONDS
-        value: "1800"
-      - key: BASE_MARKET_DISCOVERY_INTERVAL_SECONDS
-        value: "3600"
-      - key: OPTIMISM_RPC_URL
-        sync: false
       - key: POLYGON_RPC_URL
         sync: false
       - key: POLYGON_WSS_RPC_URL
@@ -105,16 +55,8 @@ services:
         value: "45"
       - key: CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS
         value: "300"
-      - key: SIM_GAS_PRICE_WEI
-        sync: false
       - key: RPC_INTERVAL_SECONDS
         value: "120"
-      - key: REWARD_INTELLIGENCE_INTERVAL_SECONDS
-        value: "120"
-      - key: WALLET_DIAGNOSTIC_INTERVAL_SECONDS
-        value: "600"
-      - key: REWARD_PROFITABILITY_INTERVAL_SECONDS
-        value: "300"
       - key: KRATOS_EXECUTION_ENABLED
         value: "false"
       - key: KRATOS_CONTRACT_DEPLOYMENTS_ENABLED
@@ -163,13 +105,5 @@ services:
         value: "10"
       - key: POLYGON_EXECUTION_PRIVATE_KEY
         sync: false
-      - key: DISCOVERY_INTERVAL_SECONDS
-        value: "600"
-      - key: ECONOMICS_INTERVAL_SECONDS
-        value: "900"
-      - key: DEEP_VERIFICATION_INTERVAL_SECONDS
-        value: "1200"
-      - key: FORGE_TIMEOUT_SECONDS
-        value: "1800"
       - key: CONTROL_TOKEN
         sync: false
