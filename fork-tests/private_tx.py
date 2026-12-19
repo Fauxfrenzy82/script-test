@@ -12,7 +12,7 @@ from polygon_rpc import polygon_rpc_urls
 CHAIN_ID=137
 
 def _allow_public_fallback() -> bool:
-    return os.getenv("KRATOS_ALLOW_PUBLIC_TX_FALLBACK","true").strip().lower() in ("1","true","yes","on")
+    return os.getenv("KRATOS_ALLOW_PUBLIC_TX_FALLBACK","false").strip().lower() in ("1","true","yes","on")
 
 def private_submission_status():
     url=(os.getenv("POLYGON_PRIVATE_TX_RPC_URL") or "").strip()
