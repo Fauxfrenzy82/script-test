@@ -23,15 +23,19 @@ class ContinuousScannerTests(unittest.TestCase):
 
     def test_http_block_fallback_uses_eth_block_number(self):
         class Response:
+            def __init__(self, payload): self.payload=payload
             def __enter__(self): return self
             def __exit__(self, *args): return False
-            def read(self):
-                return b'{"jsonrpc":"2.0","id":1,"result":"0x5f5e100"}'
-        with patch("continuous_scanner.urllib.request.urlopen", return_value=Response()) as opened:
+            def read(self): return self.payload
+        responses=[
+            Response(b'{"jsonrpc":"2.0","id":1,"result":"0x89"}'),
+            Response(b'{"jsonrpc":"2.0","id":2,"result":"0x5f5e100"}')
+        ]
+        with patch("continuous_scanner.urllib.request.urlopen", side_effect=responses) as opened:
             number, _ = _rpc_http_block_number("https://polygon-rpc.example")
         self.assertEqual(number, 100000000)
-        request = opened.call_args.args[0]
-        self.assertEqual(json.loads(request.data)["method"], "eth_blockNumber")
+        methods=[json.loads(call.args[0].data)["method"] for call in opened.call_args_list]
+        self.assertEqual(methods, ["eth_chainId","eth_blockNumber"])
 
 
 if __name__ == "__main__":
