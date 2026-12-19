@@ -18,7 +18,7 @@ from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
 from morpho_opportunity_planner import plan_morpho_liquidations
 from aave_liquidation import scan_aave_liquidations
 from aave_execution import execute_aave_candidates, aave_execution_readiness
-from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist
+from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist, set_morpho_executor_paused
 
 ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
@@ -631,6 +631,23 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(200,json.dumps(result,default=str))
             except Exception as exc:
                 log("[contract-deploy] blocked/failed: "+safe_error(exc))
+                self.respond(400,json.dumps({"ok":False,"error":safe_error(exc)}))
+            return
+        if self.path=="/morpho/executor-pause":
+            token=os.getenv("CONTROL_TOKEN")
+            if not token or self.headers.get("Authorization")!="Bearer "+token:
+                self.respond(401,json.dumps({"error":"unauthorized"})); return
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+                if length>8192: raise ValueError("request too large")
+                body=json.loads(self.rfile.read(length).decode("utf-8"))
+                paused=body.get("paused")
+                if not isinstance(paused,bool): raise ValueError("paused must be a JSON boolean")
+                result=set_morpho_executor_paused(STORE,paused)
+                log("[morpho-pause] "+json.dumps(result,default=str))
+                self.respond(200,json.dumps(result,default=str))
+            except Exception as exc:
+                log("[morpho-pause] blocked/failed: "+safe_error(exc))
                 self.respond(400,json.dumps({"ok":False,"error":safe_error(exc)}))
             return
         if self.path=="/morpho/market-allowlist":
