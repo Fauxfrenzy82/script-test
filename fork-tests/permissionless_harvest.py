@@ -326,7 +326,6 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
         limit = max(1, min(150, int(os.getenv("POLYGON_BEEFY_SCAN_LIMIT", "80"))))
         candidates = candidates[:limit]
         min_net = _decimal(os.getenv("KRATOS_MIN_HARVEST_NET_USD", "0.05")) or Decimal("0.05")
-        min_multiple = _decimal(os.getenv("KRATOS_MIN_HARVEST_NET_GAS_MULTIPLE", "1.5")) or Decimal("1.5")
         assessments = []
         errors = []
         if databarn_error:
@@ -383,12 +382,12 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
                         row["gas_cost_usd"] = str(economics["gas_cost_usd"])
                         row["expected_net_usd"] = str(economics["net_usd"])
                         multiple = economics["gross_usd"] / economics["gas_cost_usd"] if economics["gas_cost_usd"] else Decimal("0")
-                        if economics["net_usd"] >= min_net and multiple >= min_multiple:
+                        if economics["net_usd"] > 0 and economics["net_usd"] >= min_net:
                             row["verdict"] = "candidate"
-                            row["reason"] = "positive conservative caller-fee estimate"
+                            row["reason"] = "positive conservative caller-fee estimate after gas"
                         else:
                             row["verdict"] = "uneconomic"
-                            row["reason"] = "caller fee does not clear net-value and gross/gas thresholds"
+                            row["reason"] = "caller fee does not clear the positive net-value threshold after gas"
                         row["evidence"]["gross_to_gas_multiple"] = str(multiple)
                     else:
                         row["simulation_status"] = "unpriced"
