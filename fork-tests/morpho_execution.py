@@ -539,6 +539,17 @@ def reconcile_pending_morpho_attempts(store,w3,limit=25):
  return {"checked":len(pending),"reconciled":reconciled,"pending_remaining":remaining}
 
 
+def _resolve_executor_address(store):
+ address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS") or store.get_setting("morpho_executor_address")
+ if not address:
+  with store.connect() as conn, conn.cursor() as cur:
+   cur.execute("""SELECT contract_address FROM contract_deployments
+    WHERE contract_key='morpho' AND chain_id=137 AND status='verified'
+    ORDER BY deployed_at DESC LIMIT 1""")
+   row=cur.fetchone()
+  address=row[0] if row else None
+ return Web3.to_checksum_address(address) if address else None
+
 def execute_morpho_candidates(store, limit=50):
  enabled=_truth("KRATOS_MORPHO_EXECUTION_ENABLED")
  reconciliation={"checked":0,"reconciled":[],"pending_remaining":0}
@@ -560,7 +571,7 @@ def execute_morpho_candidates(store, limit=50):
           "reason":"Morpho executor prerequisites are not complete","missing":readiness.get("missing",[]),
           "reconciliation":reconciliation}
  key,_key_source=resolve_polygon_execution_key()
- address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
+ address=_resolve_executor_address(store)
  if not key or not address: raise RuntimeError("Missing Polygon signer or deployed Morpho executor")
  w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER,MULTICALL3))
  account=w3.eth.account.from_key(key)
@@ -644,7 +655,7 @@ def execute_morpho_candidates(store, limit=50):
 def morpho_execution_readiness(store,require_execution_enabled=True,require_private_submission=True) -> dict[str, Any]:
  missing=[]
  key,_key_source=resolve_polygon_execution_key()
- address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
+ address=_resolve_executor_address(store)
  w3=None
  rpc_source=None
  try:
