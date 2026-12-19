@@ -527,7 +527,6 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK: self.respond(200,json.dumps(STATE,default=str))
         elif self.path=="/network":
             network=STATE.get("active_chain","polygon")
-            cfg=beefy_config(network)
             self.respond(200,json.dumps({"ok":True,"active_chain":"polygon","chain_id":137,
                 "supported_chains":{"polygon":137},"network_lock":"polygon_only",
                 "rpc_configured":bool(os.getenv("POLYGON_RPC_URL")),
