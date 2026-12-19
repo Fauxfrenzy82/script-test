@@ -12,6 +12,8 @@ Deployment is separate from research and separate from live execution.
 - `CONTROL_TOKEN`: protects deployment and control endpoints.
 - `KRATOS_CONTRACT_DEPLOYMENTS_ENABLED=false`: deployment feature switch; defaults off.
 - `KRATOS_MORPHO_AUTO_DEPLOY=false`: automatic Morpho deployment remains off.
+- `POLYGON_PRIVATE_TX_RPC_URL` plus `POLYGON_PRIVATE_TX_CHAIN_ID=137`: required for default live liquidation submission.
+- `KRATOS_ALLOW_PUBLIC_TX_FALLBACK=false`: public-mempool fallback is disabled by default.
 - `KRATOS_MORPHO_EXECUTION_ENABLED=false`: Morpho live execution remains a separate switch.
 - `KRATOS_AAVE_EXECUTION_ENABLED=false`: Aave live execution remains separately gated.
 - Hard transaction gas-price ceiling: 300 Gwei.
@@ -27,7 +29,7 @@ Control endpoints require `Authorization: Bearer $CONTROL_TOKEN`.
 - `GET /contracts/deployment-readiness`: RPC, chain, derived owner/deployer address, funding and feature-flag checks.
 - `GET /contracts/deployments`: verified deployment registry.
 - `POST /contracts/deploy` with `{"contract":"morpho","mode":"preflight"}`: read-only preflight.
-- `POST /contracts/deploy` with `{"contract":"morpho","confirmation":"DEPLOY_POLYGON_MAINNET"}`: rebuilds, reruns target tests, broadcasts, verifies receipt and runtime bytecode, then records the deployment in Neon.
+- `POST /contracts/deploy` with `{"contract":"morpho","confirmation":"DEPLOY_POLYGON_MAINNET"}`: uses the prebuilt CI artifact, estimates deployment gas, checks wallet balance and gas ceiling, broadcasts, parses Foundry's broadcast record, waits for canonical confirmations, verifies runtime bytecode/owner/router/Morpho address, then records the deployment in Neon.
 - Use `"aave"` for the Aave V3 liquidation executor.
 
 The deployment feature flag, exact confirmation phrase, authenticated request, funded deployer and Polygon chain check are mandatory. A process-local lock prevents simultaneous deployment requests.
@@ -37,9 +39,11 @@ The deployment feature flag, exact confirmation phrase, authenticated request, f
 1. Run the read-only Morpho event indexer and borrower discovery.
 2. Require positive net liquidation plans.
 3. Deploy the Morpho liquidation executor only after source review, CI, fork tests and owner verification.
-4. Configure loan, collateral and route-token allowlists.
-5. Confirm market allowlisting and executor owner/paused state.
-6. Run exact `eth_estimateGas` and final `eth_call` simulations.
+4. Configure loan, collateral and route-token allowlists on-chain.
+5. Explicitly approve each Morpho market on-chain after its market ID and both assets are verified.
+6. Keep the executor paused until the private submission endpoint, market/token allowlists and signer checks pass; then use `POST /morpho/executor-pause` with `{"paused":false}` to unpause.
+7. Enable `KRATOS_MORPHO_EXECUTION_ENABLED=true` only after readiness is green.
+8. Run exact `eth_estimateGas` and final `eth_call` simulations.
 7. Only then consider enabling `KRATOS_MORPHO_EXECUTION_ENABLED`.
 
 The 300 Gwei ceiling is a hard maximum, not a target gas price. Morpho's native flash loan has no protocol fee, but transaction gas is paid in POL.
@@ -51,5 +55,5 @@ The 300 Gwei ceiling is a hard maximum, not a target gas price. Morpho's native 
 - Research does not autonomously deploy or execute liquidations.
 - Deploying an executor does not enable trading.
 - Every live transaction must be tracked from broadcast hash through canonical receipt reconciliation.
-- Public RPC submission fallback is available if a private endpoint is not configured. It exposes signed transactions to the public mempool and may increase front-running risk.
+- Public RPC submission fallback is disabled by default. It can be explicitly enabled, but exposes signed transactions to the public mempool and may increase front-running risk.
 - Deployment and execution are real Polygon actions and spend POL. This controller is not a timelocked governance system or audited custody solution.
