@@ -10,7 +10,6 @@ ROOT=Path(__file__).resolve().parent
 CHAIN_ID=137
 MORPHO="morpho"
 AAVE="aave"
-MORPHO_ARB="morpho_arbitrage"
 TARGETS={
     AAVE:{"script":"script/DeployKratosAaveLiquidator.s.sol:DeployKratosAaveLiquidator",
           "test":"test/KratosAaveLiquidator.t.sol","contract":"KratosAaveLiquidator",
@@ -18,9 +17,6 @@ TARGETS={
     MORPHO:{"script":"script/DeployKratosMorphoLiquidator.s.sol:DeployKratosMorphoLiquidator",
             "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator",
             "artifact":"out/KratosMorphoLiquidator.sol/KratosMorphoLiquidator.json"},
-    MORPHO_ARB:{"script":"script/DeployKratosMorphoArbitrage.s.sol:DeployKratosMorphoArbitrage",
-            "test":"test/KratosMorphoArbitrage.t.sol","contract":"KratosMorphoArbitrage",
-            "artifact":"out/KratosMorphoArbitrage.sol/KratosMorphoArbitrage.json"},
 }
 ADDRESS_RE=re.compile(r"Deployed to:\s*(0x[a-fA-F0-9]{40})")
 TX_RE=re.compile(r"Transaction hash:\s*(0x[a-fA-F0-9]{64})")
