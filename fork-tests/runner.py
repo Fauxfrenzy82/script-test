@@ -29,7 +29,8 @@ ROOT=Path(__file__).resolve().parent
 LOG_DIR=ROOT/"logs"; LOG_DIR.mkdir(exist_ok=True)
 OUTPUT_LOG=LOG_DIR/"research-runner.log"
 STATE={"status":"starting","started_at":None,"finished_at":None,"last_run_id":None,
-       "last_error":None,"db":"unknown","active_chain":os.getenv("ACTIVE_CHAIN","polygon").lower(),"next_interval_seconds":int(os.getenv("RUN_INTERVAL_SECONDS","21600"))}
+       "last_error":None,"db":"unknown","active_chain":os.getenv("ACTIVE_CHAIN","polygon").lower(),"next_interval_seconds":int(os.getenv("RUN_INTERVAL_SECONDS","21600")),
+       "layers":{},"scheduler_last_tick":None}
 LOCK=threading.Lock()
 RUN_LOCK=threading.Lock()
 REWARD_LOCK=threading.Lock()
@@ -47,6 +48,7 @@ CONTINUOUS_INTERVALS = {
     "profitability": _continuous_interval("CONTINUOUS_PROFITABILITY_REFRESH_SECONDS", 30, 10),
     "wallet_diagnostic": _continuous_interval("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", 300, 60),
     "harvest": _continuous_interval("CONTINUOUS_BEEFY_REFRESH_SECONDS", 45, 15),
+    "morpho_liquidations": _continuous_interval("CONTINUOUS_MORPHO_REFRESH_SECONDS", 15, 5),
 }
 _continuous_start = time.monotonic()
 CONTINUOUS_LAST_RUN = {
@@ -54,6 +56,7 @@ CONTINUOUS_LAST_RUN = {
     "harvest": _continuous_start - CONTINUOUS_INTERVALS["harvest"],
     "profitability": _continuous_start - max(0, CONTINUOUS_INTERVALS["profitability"] - 15),
     "wallet_diagnostic": _continuous_start - max(0, CONTINUOUS_INTERVALS["wallet_diagnostic"] - 30),
+    "morpho_liquidations": _continuous_start - CONTINUOUS_INTERVALS["morpho_liquidations"],
 }
 CONTINUOUS_TRIGGER_LOCK = threading.Lock()
 
@@ -423,7 +426,7 @@ STATE["continuous_scan"] = {
     "mode": "starting", "chain_id": 137, "latest_block": None,
     "latest_block_hash": None, "last_block_at": None,
     "last_merkl_scan_at": None, "last_beefy_scan_at": None,
-    "last_profitability_at": None, "last_error": None,
+    "last_profitability_at": None, "last_morpho_scan_at": None, "last_error": None,
 }
 LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
@@ -443,6 +446,7 @@ def _scheduled_run(layer, operation):
     with LOCK:
         STATE.update({"status": "running:" + layer, "started_at": utc(),
                       "last_run_id": run_id, "last_error": None})
+        STATE.setdefault("layers", {})[layer] = {"status":"running","started_at":utc(),"run_id":run_id,"last_error":None}
     network = STATE.get("active_chain", "polygon")
     try:
         run_config=dict(os.environ); run_config["ACTIVE_CHAIN"]=network; run_config["RESEARCH_LAYER"]=layer
@@ -455,8 +459,12 @@ def _scheduled_run(layer, operation):
                        json.dumps({"layer": layer, "result": result}, sort_keys=True, default=str))
         STORE.finish_run(run_id, status, result.get("error") if failed else None)
         with LOCK:
-            STATE.update({"status": status + ":" + layer, "finished_at": utc(),
+            finished_at=utc()
+            STATE.update({"status": status + ":" + layer, "finished_at": finished_at,
                           "last_error": result.get("error") if failed else None})
+            STATE.setdefault("layers", {})[layer] = {"status":status,"started_at":STATE["layers"].get(layer,{}).get("started_at"),
+                "finished_at":finished_at,"run_id":run_id,"last_error":result.get("error") if failed else None,
+                "summary":{k:result.get(k) for k in ("ok","status","markets_scanned","unhealthy_candidates","processed","broadcast") if isinstance(result,dict) and k in result}}
         log(f"[scheduler:{layer}] finished duration={time.monotonic()-started:.2f}s result={json.dumps(result,default=str)[:1800]}")
         return result if not failed else None
     except Exception as exc:
@@ -466,7 +474,9 @@ def _scheduled_run(layer, operation):
             STORE.finish_run(run_id, "failed", err)
         except Exception: pass
         with LOCK:
-            STATE.update({"status": "failed:" + layer, "finished_at": utc(), "last_error": err})
+            finished_at=utc()
+            STATE.update({"status": "failed:" + layer, "finished_at": finished_at, "last_error": err})
+            STATE.setdefault("layers", {})[layer] = {"status":"failed","finished_at":finished_at,"run_id":run_id,"last_error":err}
         log(f"[scheduler:{layer}] ERROR {err}")
         return None
     finally:
@@ -520,8 +530,8 @@ def _morpho_liquidation_layer(run_id, network=None):
     if not discovery.get("ok"):
         return {"ok": False, "discovery": discovery, "execution": {"enabled": False, "broadcast": False},
                 "profit_milestone": morpho_profit_milestone(STORE)}
-    execution = execute_morpho_candidates(STORE, limit=int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "3")))
-    return {"ok": True, "discovery": discovery, "execution": execution,
+    execution = execute_morpho_candidates(STORE, limit=int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "50")))
+    return {"ok": execution.get("ok") is not False, "discovery": discovery, "execution": execution,
             "profit_milestone": morpho_profit_milestone(STORE)}
 
 def _rpc_layer(run_id, network=None):
@@ -628,6 +638,7 @@ def _continuous_block_received(block_number, block_hash, mode):
         "profitability": _reward_profitability_layer,
         "wallet_diagnostic": _wallet_diagnostic_layer,
         "harvest": _permissionless_harvest_layer,
+        "morpho_liquidations": _morpho_liquidation_layer,
     }
     for name, operation in operations.items():
         with CONTINUOUS_TRIGGER_LOCK:
@@ -645,6 +656,8 @@ def _continuous_block_received(block_number, block_hash, mode):
                         scan["last_beefy_scan_at"] = utc()
                     elif layer == "profitability":
                         scan["last_profitability_at"] = utc()
+                    elif layer == "morpho_liquidations":
+                        scan["last_morpho_scan_at"] = utc()
                     if result.get("ok") is False:
                         scan["last_error"] = str(result.get("error") or result.get("status") or "scan_failed")[:300]
         threading.Thread(target=launch, daemon=True, name="continuous-" + name).start()
@@ -683,6 +696,8 @@ def scheduler():
 
     while True:
         now = time.monotonic()
+        with LOCK:
+            STATE["scheduler_last_tick"] = utc()
         for name, operation in operations.items():
             if now >= due[name]:
                 due[name] = now + SCHEDULE[name]
@@ -721,7 +736,9 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc: db="error: "+safe_error(exc)
             with LOCK:
                 STATE["db"]="connected" if db=="connected" else "error"
-                payload={"ok":db=="connected","service":"script-test-research","status":STATE["status"],"db":STATE["db"]}
+                payload={"ok":db=="connected","service":"script-test-research","status":STATE["status"],"db":STATE["db"],
+                         "scheduler_last_tick":STATE.get("scheduler_last_tick"),
+                         "layers":STATE.get("layers",{}),"continuous_scan":STATE.get("continuous_scan",{})}
             self.respond(200 if payload["ok"] else 503,json.dumps(payload))
         elif self.path=="/status":
             with LOCK: self.respond(200,json.dumps(STATE,default=str))
