@@ -137,6 +137,14 @@ services:
         value: "250"
       - key: MORPHO_EXECUTION_BATCH_LIMIT
         value: "50"
+      - key: MORPHO_PLANNER_CANDIDATE_LIMIT
+        value: "5"
+      - key: MORPHO_REPAY_BPS_OPTIONS
+        value: "1000,2500,5000,7500,10000"
+      - key: MORPHO_ESTIMATED_GAS_UNITS
+        value: "750000"
+      - key: MORPHO_GAS_ESTIMATE_MARGIN_BPS
+        value: "12000"
       - key: CONTINUOUS_MORPHO_REFRESH_SECONDS
         value: "15"
       - key: AAVE_MAX_ACCOUNTS_PER_SCAN
