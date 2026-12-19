@@ -1,4 +1,4 @@
-"""Advanced KRATOS research adapters: 0x, Base markets, Morpho Bundles, Merkl rewards and latency."""
+"""Polygon-only Morpho core readiness research; legacy cross-chain adapters are dormant."""
 from __future__ import annotations
 import hashlib
 import json
