@@ -1,7 +1,21 @@
 import unittest
-from advanced_research import _p95, _safe_float, _gecko_pool_rows, _campaign_evidence, _morpho_market_metrics, _morpho_market_flags, ZEROX_PAIRS, MORPHO_BLUE_BASE, MORPHO_BLUE_BUNDLES_BASE
+from unittest.mock import patch
+from advanced_research import (_p95, _safe_float, _gecko_pool_rows, _campaign_evidence,
+    _morpho_market_metrics, _morpho_market_flags, collect_advanced_research)
 
 class AdvancedResearchTests(unittest.TestCase):
+    def test_active_advanced_research_is_polygon_only(self):
+        class Store:
+            def artifact(self,*args,**kwargs): pass
+        with patch("advanced_research.collect_morpho_polygon_readiness",return_value={"ok":True}) as polygon:
+            with patch("advanced_research.collect_morpho_base_readiness") as base:
+                result=collect_advanced_research(Store(),"run")
+        polygon.assert_called_once()
+        base.assert_not_called()
+        self.assertEqual(result["scope"]["chain"],"polygon")
+        self.assertFalse(result["scope"]["cross_chain"])
+        self.assertTrue(result["base_markets"]["skipped"])
+        self.assertTrue(result["cross_chain_0x"]["skipped"])
     def test_percentile_uses_nearest_rank(self):
         self.assertEqual(_p95([1,2,3,4,5]),5)
         self.assertIsNone(_p95([]))
@@ -11,14 +25,6 @@ class AdvancedResearchTests(unittest.TestCase):
         self.assertIsNone(_safe_float("inf"))
         self.assertEqual(_safe_float("1.25"),1.25)
 
-    def test_chain_pair_configuration(self):
-        self.assertEqual(ZEROX_PAIRS["base"]["chain_id"],8453)
-        self.assertEqual(ZEROX_PAIRS["polygon"]["chain_id"],137)
-        self.assertEqual(len(ZEROX_PAIRS["base"]["pairs"]),2)
-
-    def test_current_morpho_base_addresses_are_well_formed(self):
-        for address in (MORPHO_BLUE_BASE,MORPHO_BLUE_BUNDLES_BASE):
-            self.assertRegex(address,r"^0x[a-fA-F0-9]{40}$")
 
     def test_morpho_market_flags_reject_implausible_or_illiquid_markets(self):
         metrics={"total_supply_usd_estimate":1_000_000_000_000,
