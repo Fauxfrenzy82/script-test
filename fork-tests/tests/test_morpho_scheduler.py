@@ -61,7 +61,7 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
     def test_strategy_activation_uses_contract_deployment_target_keys(self):
         import inspect
         source=inspect.getsource(runner._strategy_activation_layer)
-        self.assertIn('("aave","AAVE","KRATOS_AAVE_AUTO_DEPLOY")',source)
+        self.assertIn('("aave","aave","KRATOS_AAVE_AUTO_DEPLOY")',source)
         self.assertNotIn('morpho_arbitrage',source)
         self.assertIn('deployment_readiness(deploy_kind)',source)
 
