@@ -412,7 +412,6 @@ SCHEDULE = {
     # Independent Polygon cross-DEX / triangular-cycle discovery. Read-only; no signer.
     "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 300),
     # Public pool discovery refreshes evidence consumed by the faster cycle scanner.
-    "market_discovery": _interval("MARKET_DISCOVERY_INTERVAL_SECONDS", 300),
     "strategy_activation": _interval("KRATOS_STRATEGY_ACTIVATION_INTERVAL_SECONDS", 600),
 }
 STATE["schedule"] = dict(SCHEDULE)
@@ -429,7 +428,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "aave_liquidations", "market_discovery", "strategy_activation")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "aave_liquidations", "strategy_activation")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -684,11 +683,10 @@ def scheduler():
         "morpho_liquidations": _morpho_liquidation_layer,
         "morpho_deployment": _morpho_deployment_layer,
         "aave_liquidations": _aave_liquidation_layer,
-        "market_discovery": _market_discovery_layer,
         "strategy_activation": _strategy_activation_layer,
     }
     # Refresh the pool universe first, stagger RPC-heavy scans, and run gated activation separately.
-    offsets = {"market_discovery": 0, "morpho_liquidations": 30,
+    offsets = {"morpho_liquidations": 30,
                "aave_liquidations": 180, "strategy_activation": 300}
     now = time.monotonic()
     due = {name: now + offsets.get(name, SCHEDULE[name]) for name in operations}
