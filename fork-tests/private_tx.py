@@ -68,12 +68,31 @@ def send_polygon_raw_transaction(raw_transaction, web3=None):
     if not status["ok"]:
         raise RuntimeError(status.get("reason","Polygon transaction submission is disabled"))
     if status["mode"]=="private":
+        sender=None
+        expected_hash=Web3.keccak(raw_transaction)
         try:
             sender=Web3(Web3.HTTPProvider(os.getenv("POLYGON_PRIVATE_TX_RPC_URL"),request_kwargs={"timeout":20}))
             if int(sender.eth.chain_id)!=CHAIN_ID:
                 raise RuntimeError("Private transaction endpoint chain ID is not Polygon")
             return sender.eth.send_raw_transaction(raw_transaction)
-        except Exception:
+        except Exception as exc:
+            message=str(exc).lower()
+            if "already known" in message or "known transaction" in message:
+                return expected_hash
+            # A timeout or dropped HTTP response is ambiguous: the relay may have
+            # accepted the signed transaction. Return its deterministic hash so the
+            # worker records it as pending and reconciles before any new attempt.
+            ambiguous=("timeout","timed out","connection reset","connection aborted",
+                       "temporarily unavailable","bad gateway","gateway timeout",
+                       "service unavailable","remote end closed","nonce too low")
+            if any(term in message for term in ambiguous):
+                if sender is not None:
+                    try:
+                        sender.eth.get_transaction(expected_hash)
+                        return expected_hash
+                    except Exception:
+                        pass
+                return expected_hash
             if not _allow_public_fallback():
                 raise
     if not _allow_public_fallback() and status["mode"]!="private":
