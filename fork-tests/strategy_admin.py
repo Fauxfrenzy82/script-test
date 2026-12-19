@@ -83,7 +83,7 @@ def configure_polygon_strategy_allowlists(store:ResearchStore,confirmation:str):
     account=w3.eth.account.from_key(key)
     data=w3.eth.contract(address=DATA_PROVIDER,abi=DATA_PROVIDER_ABI)
     reserves=data.functions.getAllReservesTokens().call()
-    reserve_assets=_select_curated_reserve_assets(reserves)
+    reserve_assets=sorted({asset for asset in _select_curated_reserve_assets(reserves) if w3.eth.get_code(asset)})
     route_assets=[]
     for raw in os.getenv("MORPHO_INTERMEDIATE_TOKENS","").split(","):
         raw=raw.strip()
@@ -93,8 +93,28 @@ def configure_polygon_strategy_allowlists(store:ResearchStore,confirmation:str):
             if w3.eth.get_code(address): route_assets.append(address)
         except Exception:
             continue
-    assets=sorted({asset for asset in reserve_assets+route_assets if w3.eth.get_code(asset)})
-    if not assets:return {"ok":False,"broadcast":False,"error":"No curated Polygon reserve or Morpho route assets verified"}
+    market_assets=set()
+    market_ids=[]
+    with store.connect() as conn,conn.cursor() as cur:
+        cur.execute("""SELECT DISTINCT m.market_id,
+          COALESCE(c.evidence->'market_params'->>'loan_token',c.evidence->'loan_token'->>'address'),
+          COALESCE(c.evidence->'market_params'->>'collateral_token',c.evidence->'collateral_token'->>'address')
+          FROM morpho_market_allowlist m
+          LEFT JOIN morpho_liquidation_candidates c ON c.market_id=m.market_id
+          WHERE m.enabled=true ORDER BY m.market_id""")
+        for market_id,loan_token,collateral_token in cur.fetchall():
+            market_ids.append(market_id)
+            for raw in (loan_token,collateral_token):
+                if not raw: continue
+                try:
+                    address=Web3.to_checksum_address(raw)
+                    if w3.eth.get_code(address): market_assets.add(address)
+                except Exception:
+                    continue
+    morpho_assets=sorted(market_assets.union(route_assets))
+    aave_assets=reserve_assets
+    if not morpho_assets:
+        return {"ok":False,"broadcast":False,"error":"No enabled positive-plan Morpho markets or verified route assets are available for the Morpho token allowlist"}
     results=[];blocked=[];deployment_map={}
     for required_key in ("morpho","aave"):
         deployed_address,deployed_owner=_deployment(store,required_key)
@@ -104,27 +124,25 @@ def configure_polygon_strategy_allowlists(store:ResearchStore,confirmation:str):
             blocked.append({"strategy":required_key,"reason":"deployed owner differs from signer"})
         else:
             deployment_map[required_key]=(deployed_address,deployed_owner)
-    targets=[("morpho",MORPHO_ADMIN_ABI,"allowedAsset","setAssetsAllowed"),
-             ("aave",AAVE_ADMIN_ABI,"allowedAsset","setAssetsAllowed")]
-    for strategy,abi,read_fn,set_fn in targets:
-        if strategy not in deployment_map:
+    if "morpho" not in deployment_map:
+        return {"ok":False,"broadcast":False,"signer":account.address,
+                "verified_morpho_assets":morpho_assets,"morpho_markets_enabled":market_ids,
+                "transactions":[],"blocked":blocked}
+    targets=[("morpho",MORPHO_ADMIN_ABI,"allowedAsset","setAssetsAllowed",morpho_assets),
+             ("aave",AAVE_ADMIN_ABI,"allowedAsset","setAssetsAllowed",aave_assets)]
+    for strategy,abi,read_fn,set_fn,strategy_assets in targets:
+        if strategy not in deployment_map or not strategy_assets:
             continue
         address,owner=deployment_map[strategy]
         contract=w3.eth.contract(address=address,abi=abi)
         read_method=getattr(contract.functions,read_fn)
         set_method=getattr(contract.functions,set_fn)
-        missing=[asset for asset in assets if not read_method(asset).call()]
+        missing=[asset for asset in strategy_assets if not read_method(asset).call()]
         if not missing:continue
         result=_send_admin(w3,account,key,strategy,"allow_assets",set_method(missing,True),store)
         result["assets"]=missing;results.append(result)
-    asset_keys=[asset.lower() for asset in assets]
-    market_ids=[]
-    with store.connect() as conn,conn.cursor() as cur:
-        cur.execute("SELECT DISTINCT market_id FROM morpho_liquidation_candidates WHERE chain_id=137 AND status='unhealthy_candidate' AND observed_at>now()-interval '5 minutes' AND lower(evidence->'loan_token'->>'address')=ANY(%s) AND lower(evidence->'collateral_token'->>'address')=ANY(%s)",(asset_keys,asset_keys))
-        market_ids=[row[0] for row in cur.fetchall()]
-        for market_id in market_ids:
-            cur.execute("INSERT INTO morpho_market_allowlist(market_id,approved_at,approved_by,enabled) VALUES(%s,now(),'kratos_verified_candidate',true) ON CONFLICT(market_id) DO UPDATE SET enabled=true,approved_at=now(),approved_by='kratos_verified_candidate'",(market_id,))
-    return {"ok":bool(results) or not blocked,"broadcast":bool(results),"signer":account.address,"signer_key_source":key_source,
+    return {"ok":True,"broadcast":bool(results),"signer":account.address,"signer_key_source":key_source,
             "rpc_source":"configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
-            "verified_polygon_assets":assets,"morpho_markets_enabled":market_ids,"transactions":results,"blocked":blocked,
-            "note":"Only curated Polygon reserve and configured Morpho route assets plus fresh unhealthy Morpho markets are configured. Cross-DEX router allowlisting is disabled."}
+            "verified_morpho_assets":morpho_assets,"verified_aave_assets":aave_assets,
+            "morpho_markets_enabled":market_ids,"transactions":results,"blocked":blocked,
+            "note":"Morpho debt/collateral tokens come only from positive-plan enabled markets; route intermediates are separately code-verified. Aave uses its own reserve list. Cross-DEX router allowlisting is disabled."}
