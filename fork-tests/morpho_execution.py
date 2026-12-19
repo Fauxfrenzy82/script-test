@@ -92,6 +92,11 @@ def seized_assets_for_repay(repay_assets: int, lif_wad: int, oracle_price: int) 
  if oracle_price <= 0: raise ValueError("oracle price must be positive")
  return (int(repay_assets)*int(lif_wad)//10**18)*10**36//int(oracle_price)
 
+def flash_loan_amount(repay_assets: int) -> int:
+ if int(repay_assets) <= 0: raise ValueError("repay amount must be positive")
+ # Morpho Blue native flashLoan is fee-free; borrow only the rounded-up repayment amount.
+ return int(repay_assets)
+
 def _price_usd(address: str) -> Decimal:
  address = address.lower()
  url = "https://coins.llama.fi/prices/current/polygon:" + address
@@ -174,7 +179,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  slippage_bps=max(10,min(500,int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","100"))))
  amount_out_min=collateral_quote*(10000-slippage_bps)//10000
  # Flash principal must cover Morpho's rounded-up repayment amount.
- flash_amount=repay_assets
+ flash_amount=flash_loan_amount(repay_assets)
  deadline=int(w3.eth.get_block("latest").timestamp)+90
  # Gas conversion: native POL is 1:1 with WMATIC units; quote to debt token.
  provisional={
