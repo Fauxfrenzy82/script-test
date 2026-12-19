@@ -111,6 +111,7 @@ def configure_polygon_strategy_allowlists(store:ResearchStore,confirmation:str):
                     if w3.eth.get_code(address): market_assets.add(address)
                 except Exception:
                     continue
+    market_ids=sorted(set(market_ids))
     morpho_assets=sorted(market_assets.union(route_assets))
     aave_assets=reserve_assets
     if not morpho_assets:
