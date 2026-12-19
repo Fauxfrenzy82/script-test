@@ -24,7 +24,7 @@ The migration:
 2. Takes a transaction-scoped advisory lock and blocks concurrent writes to `raw_artifacts` and `protocol_observations`.
 3. Uploads every complete raw artifact to a deterministic R2 object key and verifies existing object checksum metadata on retries.
 4. Streams complete protocol-observation history to a compressed JSONL object.
-5. Writes a migration marker and archive manifest containing object keys, checksums and row counts.
+5. Writes a migration marker and protocol-history manifest with its object key, checksum and row count; raw-artifact object keys and checksums remain on their corresponding Neon metadata rows.
 6. In one database transaction, truncates and rebuilds the two large tables with compact searchable metadata, previews and R2 pointers; it retains the latest protocol state in Neon.
 7. Releases the locks only after the metadata compaction commits.
 
