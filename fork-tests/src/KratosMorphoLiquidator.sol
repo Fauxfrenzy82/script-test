@@ -78,6 +78,7 @@ contract KratosMorphoLiquidator {
     bool public paused;
 
     mapping(address => bool) public allowedAsset;
+    mapping(bytes32 => bool) public allowedMarket;
 
     // 1 = idle, 2 = a Morpho flash-loan callback is expected.
     uint256 private _guard = 1;
@@ -134,6 +135,7 @@ contract KratosMorphoLiquidator {
         uint256 grossProfit
     );
     event AssetPermissionChanged(address indexed asset, bool allowed);
+    event MarketPermissionChanged(bytes32 indexed marketId, bool allowed);
     event PauseChanged(bool paused);
     event OwnershipTransferStarted(address indexed currentOwner, address indexed pendingOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
@@ -157,9 +159,27 @@ contract KratosMorphoLiquidator {
     }
 
     function setAssetAllowed(address asset, bool allowed) external onlyOwner {
-        if (asset == address(0)) revert InvalidAddress();
+        if (asset == address(0) || (allowed && asset.code.length == 0)) revert InvalidAddress();
         allowedAsset[asset] = allowed;
         emit AssetPermissionChanged(asset, allowed);
+    }
+
+    function setMarketAllowed(bytes32 marketId, bool allowed) external onlyOwner {
+        if (allowed) {
+            (address loanToken,address collateralToken,address oracle,address irm,uint256 lltv) =
+                morpho.idToMarketParams(marketId);
+            if (
+                loanToken == address(0) || collateralToken == address(0) ||
+                oracle == address(0) || irm == address(0) || lltv == 0 ||
+                loanToken == collateralToken || loanToken.code.length == 0 ||
+                collateralToken.code.length == 0 || oracle.code.length == 0 ||
+                irm.code.length == 0 || marketId != keccak256(abi.encode(
+                    IMorphoBlueKratos.MarketParams(loanToken,collateralToken,oracle,irm,lltv)
+                ))
+            ) revert InvalidMarket();
+        }
+        allowedMarket[marketId] = allowed;
+        emit MarketPermissionChanged(marketId, allowed);
     }
 
     function setAssetsAllowed(address[] calldata assets, bool allowed) external onlyOwner {
@@ -353,7 +373,10 @@ contract KratosMorphoLiquidator {
             plan.market.lltv == 0 || plan.repaidShares == 0 ||
             plan.flashLoanAmount == 0 || plan.amountOutMinimum == 0 || plan.minProfit == 0
         ) revert InvalidPlan();
-        if (!allowedAsset[plan.market.loanToken]) revert AssetNotAllowed(plan.market.loanToken);
+        if (
+            plan.market.loanToken.code.length == 0 || plan.market.collateralToken.code.length == 0 ||
+            !allowedAsset[plan.market.loanToken]
+        ) revert AssetNotAllowed(plan.market.loanToken);
         if (!allowedAsset[plan.market.collateralToken]) revert AssetNotAllowed(plan.market.collateralToken);
         if (plan.swapPath.length == 0) {
             if (
@@ -368,6 +391,7 @@ contract KratosMorphoLiquidator {
         }
 
         bytes32 id = keccak256(abi.encode(plan.market));
+        if (!allowedMarket[id]) revert InvalidMarket();
         (
             address loanToken, address collateralToken, address oracle, address irm, uint256 lltv
         ) = morpho.idToMarketParams(id);
