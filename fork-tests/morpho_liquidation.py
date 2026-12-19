@@ -360,7 +360,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         "market_errors":errors, "market_skips":market_skips,
         "event_markets_indexed":len(event_indexers),
         "event_transactions_seen":sum(int(x.get("recent_events",0))+int(x.get("backfill_events",0)) for x in event_indexers),
-        "event_borrowers_rechecked":sum(int(x.get("borrowers_to_recheck",0).__len__()) for x in event_indexers),
+        "event_borrowers_rechecked":sum(len(x.get("borrowers_to_recheck",[])) for x in event_indexers),
         "event_indexer":event_indexers,
         "execution_enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
         "broadcast":False, "note":"Discovery is read-only. The separate guarded executor rechecks health, sizes, quotes, simulates and enforces gas/profit gates before any broadcast."}
