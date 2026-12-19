@@ -121,6 +121,8 @@ services:
         value: "false"
       - key: KRATOS_MORPHO_EXECUTION_ENABLED
         value: "false"
+      - key: KRATOS_ALLOW_PUBLIC_TX_FALLBACK
+        value: "true"
       - key: KRATOS_MORPHO_AUTO_DEPLOY
         value: "false"
       - key: MORPHO_MAX_GAS_PRICE_WEI
