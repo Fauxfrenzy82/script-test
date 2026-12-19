@@ -217,6 +217,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     markets, next_market_cursor = _markets(market_limit, market_cursor)
     block = w3.eth.block_number
     seen = verified = unhealthy = errors = market_skips = markets_processed = 0
+    event_errors = 0
     event_indexers = []
     event_market_limit = max(1,min(20,int(os.getenv("MORPHO_EVENT_MARKET_LIMIT","5"))))
     event_market_index = int(_get_cursor(store,"event_market_index") or 0)
@@ -248,7 +249,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                     if event_tip is not None:
                         indexed_block = max(indexed_block or 0,int(event_tip))
                 except Exception as event_exc:
-                    errors += 1
+                    event_errors += 1
                     store.artifact(run_id,"morpho_event_index_error",f"{market_id}-events.json",
                                    json.dumps({"market_id":market_id,"error":type(event_exc).__name__,
                                                "message":str(event_exc)[:300}))
@@ -357,7 +358,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         "rpc_source": "configured" if rpc_source == (os.getenv("POLYGON_RPC_URL") or "").strip() else "public_fallback",
         "markets_scanned":len(markets), "markets_processed":markets_processed,
         "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
-        "market_errors":errors, "market_skips":market_skips,
+        "market_errors":errors, "market_skips":market_skips, "event_index_errors":event_errors,
         "event_markets_indexed":len(event_indexers),
         "event_transactions_seen":sum(int(x.get("recent_events",0))+int(x.get("backfill_events",0)) for x in event_indexers),
         "event_borrowers_rechecked":sum(len(x.get("borrowers_to_recheck",[])) for x in event_indexers),
