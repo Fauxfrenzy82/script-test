@@ -226,7 +226,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         selected_event_markets = [markets[(event_market_index+i) % len(markets)]
                                   for i in range(min(event_market_limit,len(markets)))]
         _set_cursor(store,"event_market_index",str((event_market_index+len(selected_event_markets)) % len(markets)))
-    event_market_ids = {str(x.get("uniqueKey") or x.get("id") or "").lower() for x in selected_event_markets}
+    event_market_ids = {str(x.get("market_id") or x.get("uniqueKey") or x.get("id") or "").lower() for x in selected_event_markets}
     for market in markets:
         raw_market_id = str(market.get("market_id") or market.get("id") or market.get("uniqueKey") or "")
         # API variants may expose a chain-qualified selector; persist only the bytes32 id.
