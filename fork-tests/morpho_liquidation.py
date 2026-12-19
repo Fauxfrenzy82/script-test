@@ -182,6 +182,9 @@ def _borrowers(market_id: str, limit: int, cursor: str | None = None) -> tuple[l
     page = payload.get("data") or []
     return [x for x in page if isinstance(x, dict)], indexed, payload.get("cursor")
 
+def _market_identifier(row: dict[str, Any]) -> str:
+    return str(row.get("market_id") or row.get("uniqueKey") or row.get("id") or "").lower()
+
 def _market_params(raw: tuple) -> tuple:
     return (raw[0], raw[1], raw[2], raw[3], int(raw[4]))
 
@@ -226,7 +229,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         selected_event_markets = [markets[(event_market_index+i) % len(markets)]
                                   for i in range(min(event_market_limit,len(markets)))]
         _set_cursor(store,"event_market_index",str((event_market_index+len(selected_event_markets)) % len(markets)))
-    event_market_ids = {str(x.get("market_id") or x.get("uniqueKey") or x.get("id") or "").lower() for x in selected_event_markets}
+    event_market_ids = {_market_identifier(x) for x in selected_event_markets}
     for market in markets:
         raw_market_id = str(market.get("market_id") or market.get("id") or market.get("uniqueKey") or "")
         # API variants may expose a chain-qualified selector; persist only the bytes32 id.
