@@ -21,6 +21,12 @@ MORPHO = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
 QUOTER_V2 = Web3.to_checksum_address("0x61fFE014bA17989E743c5F6cB21bF9697530B21e")
 WMATIC = Web3.to_checksum_address("0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270")
 SWAP_ROUTER = Web3.to_checksum_address("0xE592427A0AEce92De3Edee1F18E0157C05861564")
+MULTICALL3 = Web3.to_checksum_address("0xca11bde05977b3631167028862be2a173976ca11")
+MULTICALL_ABI = [{"type":"function","name":"aggregate3","stateMutability":"payable","inputs":[
+ {"name":"calls","type":"tuple[]","components":[{"name":"target","type":"address"},
+  {"name":"allowFailure","type":"bool"},{"name":"callData","type":"bytes"}]}],
+ "outputs":[{"name":"returnData","type":"tuple[]","components":[
+  {"name":"success","type":"bool"},{"name":"returnData","type":"bytes"}]}]}]
 ERC20_ABI = [
  {"type":"function","name":"decimals","stateMutability":"view","inputs":[],"outputs":[{"type":"uint8"}]},
  {"type":"function","name":"balanceOf","stateMutability":"view","inputs":[{"name":"account","type":"address"}],"outputs":[{"type":"uint256"}]},
@@ -142,32 +148,17 @@ def _encode_v3_path(tokens, fees):
   path+=int(fee).to_bytes(3,"big")+bytes.fromhex(token[2:])
  return path
 
-def _best_route_quote(quoter, token_in: str, token_out: str, amount: int, allow_three_hop: bool = True):
+def _best_route_quote(w3,quoter,token_in: str,token_out: str,amount: int,allow_three_hop: bool=True):
  token_in=Web3.to_checksum_address(token_in); token_out=Web3.to_checksum_address(token_out)
- if int(amount)<=0: raise ValueError("quote amount must be positive")
- best=None
- fee_tiers=(100,500,3000,10000)
+ fee_tiers=(100,500,3000,10000); multi_fee_tiers=(500,3000)
+ intermediates=_route_intermediates(token_in,token_out)
+ routes=[]
  for fee in fee_tiers:
-  tokens=[token_in,token_out]
-  path=_encode_v3_path(tokens,[fee])
-  try:
-   result=quoter.functions.quoteExactInput(path,int(amount)).call()
-   candidate=(int(result[0]),path,(fee,),int(result[3]),tokens)
-   if candidate[0]>0 and (best is None or candidate[0]>best[0]): best=candidate
-  except Exception:
-   continue
- multi_fee_tiers=(500,3000)
- for intermediate in _route_intermediates(token_in,token_out):
-  tokens=[token_in,intermediate,token_out]
+  routes.append((token_in,token_out,(fee,)))
+ for mid in intermediates:
   for fee_a in multi_fee_tiers:
    for fee_b in multi_fee_tiers:
-    path=_encode_v3_path(tokens,[fee_a,fee_b])
-    try:
-     result=quoter.functions.quoteExactInput(path,int(amount)).call()
-     candidate=(int(result[0]),path,(fee_a,fee_b),int(result[3]),tokens)
-     if candidate[0]>0 and (best is None or candidate[0]>best[0]): best=candidate
-    except Exception:
-     continue
+    routes.append((token_in,mid,token_out,(fee_a,fee_b)))
  if allow_three_hop and os.getenv("MORPHO_ROUTE_THREE_HOP_ENABLED","false").strip().lower() in ("1","true","yes","on"):
   raw_three=os.getenv("MORPHO_THREE_HOP_INTERMEDIATES",
    "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359,0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270")
@@ -182,19 +173,42 @@ def _best_route_quote(quoter, token_in: str, token_out: str, amount: int, allow_
   for i,first in enumerate(three_tokens):
    for second in three_tokens[i+1:]:
     for ordered in ((first,second),(second,first)):
-     tokens=[token_in,ordered[0],ordered[1],token_out]
      for fee_a in multi_fee_tiers:
       for fee_b in multi_fee_tiers:
        for fee_c in multi_fee_tiers:
-        path=_encode_v3_path(tokens,[fee_a,fee_b,fee_c])
-        try:
-         result=quoter.functions.quoteExactInput(path,int(amount)).call()
-         candidate=(int(result[0]),path,(fee_a,fee_b,fee_c),int(result[3]),tokens)
-         if candidate[0]>0 and (best is None or candidate[0]>best[0]): best=candidate
-        except Exception:
-         continue
- if best is None: raise RuntimeError("No executable one-to-three-hop Uniswap V3 route")
- return best
+        routes.append((token_in,ordered[0],ordered[1],token_out,(fee_a,fee_b,fee_c)))
+ if not routes: raise RuntimeError("No candidate Uniswap V3 routes")
+ encoded=[]
+ for route in routes:
+  tokens=route[:-1]; fees=route[-1]
+  path=_encode_v3_path(tokens,fees)
+  calldata=quoter.functions.quoteExactInput(path,int(amount))._encode_transaction_data()
+  encoded.append((path,fees,list(tokens),calldata))
+ quotes=[]
+ try:
+  multicall=w3.eth.contract(address=MULTICALL3,abi=MULTICALL_ABI)
+  batch_calls=[(QUOTER_V2,True,item[3]) for item in encoded]
+  responses=multicall.functions.aggregate3(batch_calls).call()
+  if len(responses)!=len(encoded): raise RuntimeError("Multicall response count mismatch")
+  for item,response in zip(encoded,responses):
+   success,return_data=response
+   if not success: continue
+   try:
+    amount_out=int(w3.codec.decode(["uint256","uint160[]","uint32[]","uint256"],return_data)[0])
+    if amount_out>0: quotes.append((amount_out,item[0],item[1],0,item[2]))
+   except Exception:
+    continue
+ except Exception:
+  # A provider may disable Multicall; preserve correctness with individual eth_call fallback.
+  for path,fees,tokens,_calldata in encoded:
+   try:
+    result=quoter.functions.quoteExactInput(path,int(amount)).call()
+    amount_out=int(result[0]); gas_estimate=int(result[3])
+    if amount_out>0: quotes.append((amount_out,path,fees,gas_estimate,tokens))
+   except Exception:
+    continue
+ if not quotes: raise RuntimeError("No executable one-to-three-hop Uniswap V3 route")
+ return max(quotes,key=lambda item:item[0])
 
 def _best_quote(quoter, token_in: str, token_out: str, amount: int):
  output,path,fees,gas_estimate,tokens=_best_route_quote(quoter,token_in,token_out,amount)
