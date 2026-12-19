@@ -119,6 +119,7 @@ contract KratosMorphoLiquidatorTest is Test {
         executor.setAssetAllowed(address(loan),true);
         executor.setAssetAllowed(address(collateral),true);
         executor.setMarketAllowed(_marketId(),true);
+        executor.setPaused(false);
         vm.stopPrank();
     }
 
@@ -142,6 +143,13 @@ contract KratosMorphoLiquidatorTest is Test {
         p.minProfit = 10;
         p.uniswapFee = 3000;
         p.deadline = block.timestamp + 60;
+    }
+
+    function testNewExecutorStartsPaused() public {
+        KratosMorphoLiquidator fresh = new KratosMorphoLiquidator(
+            address(morpho),address(router),owner
+        );
+        assertTrue(fresh.paused());
     }
 
     function testOwnerCanBatchAllowlistMorphoAssets() public {
