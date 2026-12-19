@@ -28,6 +28,9 @@ Control endpoints require `Authorization: Bearer $CONTROL_TOKEN`.
 
 - `GET /contracts/deployment-readiness`: RPC, chain, derived owner/deployer address, funding and feature-flag checks.
 - `GET /contracts/deployments`: verified deployment registry.
+- `GET /morpho/execution-readiness`: full execution preflight, including private submission, owner, bytecode, on-chain allowlists and paused state.
+- `GET /morpho/market-allowlist` and authenticated `POST /morpho/market-allowlist`: inspect or explicitly approve/revoke Morpho markets on-chain.
+- Authenticated `POST /morpho/executor-pause` with `{"paused":true|false}`: pause or unpause; unpause is blocked until all other readiness gates pass.
 - `POST /contracts/deploy` with `{"contract":"morpho","mode":"preflight"}`: read-only preflight.
 - `POST /contracts/deploy` with `{"contract":"morpho","confirmation":"DEPLOY_POLYGON_MAINNET"}`: uses the prebuilt CI artifact, estimates deployment gas, checks wallet balance and gas ceiling, broadcasts, parses Foundry's broadcast record, waits for canonical confirmations, verifies runtime bytecode/owner/router/Morpho address, then records the deployment in Neon.
 - Use `"aave"` for the Aave V3 liquidation executor.
