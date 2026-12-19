@@ -119,6 +119,13 @@ Render defaults:
 
 Deployment, token permissioning, market permissioning, unpausing and live execution are separate steps. The executor deploys paused. The worker verifies the derived signer against the deployed contract owner, bytecode and chain, on-chain market/token allowlists, router path, gas budget, private submission path and exact final simulation. CI never broadcasts or deploys.
 
+Control endpoints (all require `Authorization: Bearer <CONTROL_TOKEN>`):
+
+- `GET /contracts/deployment-readiness` and `POST /contracts/deploy` — preflight and explicit deployment.
+- `GET /morpho/execution-readiness` — full execution gate report.
+- `GET /morpho/market-allowlist` and `POST /morpho/market-allowlist` — inspect and explicitly change approved markets.
+- `POST /morpho/executor-pause` — pause or unpause; unpause is refused until the other readiness checks pass.
+
 ## 10. Neon evidence tables
 
 The Morpho lane uses:
