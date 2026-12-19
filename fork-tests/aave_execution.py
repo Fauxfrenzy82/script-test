@@ -180,7 +180,7 @@ def execute_aave_candidates(store,limit=2):
                 tx=fn.build_transaction({"from":account.address,"nonce":w3.eth.get_transaction_count(account.address),
                     "chainId":CHAIN_ID,"gas":gas_limit,"gasPrice":gas_price})
                 signed=w3.eth.account.sign_transaction(tx,key)
-                tx_hash=send_private_raw_transaction(signed.raw_transaction)
+                tx_hash=send_polygon_raw_transaction(signed.raw_transaction,w3)
                 receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=180)
                 if int(receipt.status)!=1: raise RuntimeError("Aave liquidation receipt reverted")
                 confirmation_deadline=time.monotonic()+180
