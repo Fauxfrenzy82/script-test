@@ -6,7 +6,8 @@ from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
 from wallet_keys import resolve_polygon_execution_key
 from private_tx import private_submission_status, send_private_raw_transaction
-from polygon_rpc import connect_polygon_web3, max_gas_price_wei
+from polygon_rpc import connect_polygon_web3
+from security_utils import redact_secrets, max_gas_price_wei
 
 CHAIN_ID=137
 MORPHO=Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
@@ -237,7 +238,7 @@ def execute_arbitrage_candidates(store,limit=2):
             outcomes.append(item);attempted+=1
         except Exception as exc:
             outcomes.append({"opportunity_id":opportunity_id,"status":"blocked_or_failed",
-              "error":type(exc).__name__+": "+str(exc)[:250]})
+              "error":type(exc).__name__+": "+redact_secrets(exc)[:250]})
     return {"ok":True,"enabled":_enabled(),"broadcast":any(x.get("broadcast") for x in outcomes),
       "attempted":attempted,"outcomes":outcomes,"readiness":readiness}
 
