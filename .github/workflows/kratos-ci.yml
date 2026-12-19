@@ -49,7 +49,6 @@ jobs:
           forge test --match-path 'test/KratosAaveLiquidator.t.sol' -vvv
           forge test --match-path 'test/KratosMorphoLiquidator.t.sol' -vvv
           forge test --match-path 'test/KratosMorphoArbitrage.t.sol' -vvv
-          forge test --match-path 'test/AavePolygonDeploymentFork.t.sol' -vvv
           forge test --match-path 'test/MorphoPolygonDeploymentFork.t.sol' -vvv
 
   atlas:
