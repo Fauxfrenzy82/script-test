@@ -38,10 +38,16 @@ class MorphoPlannerPriceTests(unittest.TestCase):
         quote.assert_called_once()
         self.assertEqual(quote.call_args.args[4], 10**16)
 
-    def test_unknown_token_without_primary_price_fails_closed(self):
+    def test_unknown_token_without_route_fails_closed(self):
         unknown = "0x1111111111111111111111111111111111111111"
-        with patch.object(planner, "_price_usd", side_effect=RuntimeError("no price")), patch.object(
-            planner, "_best_route_quote"
+
+        def primary_price(address):
+            if address.lower() == planner.USDC.lower():
+                return Decimal("1")
+            raise RuntimeError("no price")
+
+        with patch.object(planner, "_price_usd", side_effect=primary_price), patch.object(
+            planner, "_best_route_quote", side_effect=RuntimeError("no route")
         ) as quote:
             with self.assertRaises(RuntimeError):
                 planner._debt_price_usd(None, None, unknown, 18)
