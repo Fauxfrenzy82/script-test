@@ -38,7 +38,7 @@ class ContractDeploymentGuardTests(unittest.TestCase):
                     "contractName":"KratosMorphoLiquidator",
                     "contractAddress":address,"hash":tx_hash}]
             }))
-            with unittest.mock.patch.object(deployment,"ROOT",root):
+            with patch.object(deployment,"ROOT",root):
                 actual_address,actual_hash=deployment._extract_deployment("morpho","",time.time()-1)
         self.assertEqual(actual_address,Web3.to_checksum_address(address))
         self.assertEqual(actual_hash,tx_hash)
