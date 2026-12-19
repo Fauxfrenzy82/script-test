@@ -1,0 +1,189 @@
+"""Read-only Morpho Blue liquidation economics planner.
+
+This module discovers and ranks liquidation sizes before an executor is deployed.
+Its gas figure is explicitly a conservative baseline, not an exact estimate; it
+never signs, deploys, broadcasts, or treats a quote as proof of execution.
+"""
+from __future__ import annotations
+import json
+import math
+import os
+from decimal import Decimal
+from typing import Any
+
+from web3 import Web3
+from polygon_rpc import connect_polygon_web3, max_gas_price_wei
+from morpho_execution import (
+    MORPHO, QUOTER_V2, WMATIC, MORPHO_ABI, QUOTER_ABI,
+    _accrued_market, _best_quote, _price_usd, _token_decimals,
+    liquidation_incentive_factor_wad, shares_to_assets_up,
+    seized_assets_for_repay, flash_loan_amount,
+)
+
+DDL = """
+CREATE TABLE IF NOT EXISTS morpho_liquidation_plans (
+ plan_id bigserial PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
+ market_id text NOT NULL, borrower_address text NOT NULL, repay_bps integer NOT NULL,
+ status text NOT NULL, repay_shares numeric(78,0), repay_assets numeric(78,0),
+ collateral_seized numeric(78,0), quoted_output numeric(78,0),
+ amount_out_minimum numeric(78,0), gas_price_wei numeric(78,0),
+ gas_limit_estimate numeric(78,0), gas_cost_native numeric(78,0),
+ gas_cost_debt_token numeric(78,0), gross_profit_usd numeric,
+ gas_cost_usd numeric, net_profit_usd numeric,
+ evidence jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS morpho_liquidation_plans_recent_idx
+ ON morpho_liquidation_plans(market_id,borrower_address,created_at DESC);
+"""
+
+def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -> dict[str, Any]:
+    if os.getenv("ACTIVE_CHAIN", "polygon").lower() != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho planner",
+                "execution_authorized": False, "broadcast": False}
+    with store.connect() as conn:
+        conn.execute(DDL)
+    w3, rpc_source = connect_polygon_web3(timeout=15, require_code=(MORPHO, QUOTER_V2))
+    block = int(w3.eth.block_number)
+    gas_price = int(w3.eth.gas_price)
+    gas_cap = max_gas_price_wei()
+    if gas_cap <= 0 or gas_price > gas_cap:
+        return {"ok": True, "status": "gas_price_above_ceiling", "block_number": block,
+                "gas_price_wei": gas_price, "gas_price_cap_wei": gas_cap,
+                "execution_authorized": False, "broadcast": False, "plans": []}
+    morpho = w3.eth.contract(address=MORPHO, abi=MORPHO_ABI)
+    quoter = w3.eth.contract(address=QUOTER_V2, abi=QUOTER_ABI)
+    base_gas = max(100_000, int(os.getenv("MORPHO_ESTIMATED_GAS_UNITS", "750000")))
+    gas_margin_bps = max(10_000, min(15_000, int(os.getenv("MORPHO_GAS_ESTIMATE_MARGIN_BPS", "12000"))))
+    gas_limit = math.ceil(base_gas * gas_margin_bps / 10_000)
+    max_gas_units = int(os.getenv("MORPHO_MAX_GAS_UNITS", "900000"))
+    if gas_limit > max_gas_units:
+        return {"ok": True, "status": "gas_units_above_ceiling", "gas_limit_estimate": gas_limit,
+                "max_gas_units": max_gas_units, "execution_authorized": False, "broadcast": False, "plans": []}
+    gas_native = gas_limit * gas_price
+    gas_native_units = Decimal(gas_native) / Decimal(10**18)
+    slippage_bps = max(10, min(500, int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS", "100"))))
+    size_options = tuple(int(x) for x in os.getenv(
+        "MORPHO_REPAY_BPS_OPTIONS", "1000,2500,5000,7500,10000"
+    ).split(",") if x.strip())
+    size_options = tuple(x for x in size_options if 100 <= x <= 10_000) or (1000,2500,5000,7500,10000)
+    candidate_limit = max(1, min(50, int(limit)))
+    with store.connect() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT c.market_id,c.borrower_address
+          FROM morpho_liquidation_candidates c
+          WHERE c.status='unhealthy_candidate' AND c.verified_block >= %s
+          AND NOT EXISTS (
+            SELECT 1 FROM morpho_liquidation_plans p
+            WHERE p.market_id=c.market_id AND p.borrower_address=c.borrower_address
+              AND p.created_at > now()-interval '60 seconds'
+          )
+          ORDER BY c.observed_at DESC LIMIT %s""", (max(0, block-5000), candidate_limit))
+        candidates = cur.fetchall()
+    plans = []
+    errors = []
+    for raw_market_id, raw_borrower in candidates:
+        market_id = str(raw_market_id).lower()
+        borrower = Web3.to_checksum_address(raw_borrower)
+        try:
+            market_bytes = bytes.fromhex(market_id.removeprefix("0x"))
+            params = tuple(morpho.functions.idToMarketParams(market_bytes).call(block_identifier=block))
+            state, accrued_borrow_assets = _accrued_market(w3, morpho, market_bytes, params)
+            position = morpho.functions.position(market_bytes, borrower).call(block_identifier=block)
+            borrow_shares, collateral = int(position[1]), int(position[2])
+            if borrow_shares <= 0 or collateral <= 0 or int(state[3]) <= 0:
+                with store.connect() as conn:
+                    conn.execute("""UPDATE morpho_liquidation_candidates SET status='no_debt',
+                      verified_block=%s,observed_at=now() WHERE market_id=%s AND borrower_address=%s""",
+                      (block, market_id, borrower))
+                continue
+            debt = Web3.to_checksum_address(params[0])
+            collateral_token = Web3.to_checksum_address(params[1])
+            oracle = w3.eth.contract(address=Web3.to_checksum_address(params[2]),
+                                     abi=[{"type":"function","name":"price","stateMutability":"view",
+                                           "inputs":[],"outputs":[{"type":"uint256"}]}])
+            oracle_price = int(oracle.functions.price().call(block_identifier=block))
+            total_borrow_shares = int(state[3])
+            current_debt = shares_to_assets_up(borrow_shares, accrued_borrow_assets, total_borrow_shares)
+            max_borrow = (collateral * oracle_price // 10**36) * int(params[4]) // 10**18
+            if max_borrow >= current_debt:
+                with store.connect() as conn:
+                    conn.execute("""UPDATE morpho_liquidation_candidates SET status='healthy',
+                      is_healthy=true,verified_block=%s,observed_at=now()
+                      WHERE market_id=%s AND borrower_address=%s""", (block, market_id, borrower))
+                continue
+            debt_decimals = _token_decimals(w3, debt)
+            debt_usd = _price_usd(debt)
+            native_usd = _price_usd(WMATIC)
+            gas_cost_usd = gas_native_units * native_usd
+            if debt.lower() == WMATIC.lower():
+                gas_cost_debt = gas_native
+            else:
+                gas_cost_debt, _, _ = _best_quote(quoter, WMATIC, debt, gas_native)
+            lif = liquidation_incentive_factor_wad(int(params[4]))
+            market_plans = []
+            for repay_bps in size_options:
+                repay_shares = max(1, borrow_shares * repay_bps // 10_000)
+                repay_shares = min(repay_shares, borrow_shares)
+                repay_assets = shares_to_assets_up(repay_shares, accrued_borrow_assets, total_borrow_shares)
+                if repay_assets <= 0:
+                    continue
+                seized = seized_assets_for_repay(repay_assets, lif, oracle_price)
+                if seized <= 0 or seized > collateral:
+                    continue
+                quoted, fee, quote_gas = _best_quote(quoter, collateral_token, debt, seized)
+                amount_out_min = quoted * (10_000 - slippage_bps) // 10_000
+                flash_amount = flash_loan_amount(repay_assets)
+                gross_token = amount_out_min - flash_amount
+                net_token = gross_token - gas_cost_debt
+                gross_usd = Decimal(gross_token) / Decimal(10**debt_decimals) * debt_usd
+                net_usd = gross_usd - gas_cost_usd
+                status = "profitable_estimate" if net_token > 0 and net_usd > 0 else "unprofitable_estimate"
+                evidence = {
+                    "chain_id": 137, "block_number": block, "market_id": market_id,
+                    "borrower": borrower, "repay_bps": repay_bps,
+                    "current_debt_assets": str(current_debt), "repay_shares": str(repay_shares),
+                    "repay_assets": str(repay_assets), "collateral_seized_estimate": str(seized),
+                    "quoted_output": str(quoted), "minimum_output_after_slippage": str(amount_out_min),
+                    "flash_loan_principal": str(flash_amount), "flash_loan_fee": "0",
+                    "gas_price_wei": str(gas_price), "gas_price_gwei": str(Decimal(gas_price)/Decimal(10**9)),
+                    "gas_limit_estimate": gas_limit, "gas_estimate_source": "conservative_configured_baseline",
+                    "gas_estimate_is_exact": False, "gas_cost_native": str(gas_native_units),
+                    "gas_cost_debt_token": str(gas_cost_debt), "gas_cost_usd": str(gas_cost_usd),
+                    "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": str(net_usd),
+                    "debt_token": debt, "collateral_token": collateral_token,
+                    "debt_token_decimals": debt_decimals, "debt_token_price_usd": str(debt_usd),
+                    "native_price_usd": str(native_usd), "uniswap_fee_tier": fee,
+                    "quoter_gas_estimate": quote_gas, "slippage_bps": slippage_bps,
+                    "market_lltv_wad": str(params[4]), "oracle_price_1e36": str(oracle_price),
+                    "rpc_source": "configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
+                    "execution_authorized": False, "broadcast": False,
+                }
+                with store.connect() as conn:
+                    conn.execute("""INSERT INTO morpho_liquidation_plans
+                      (market_id,borrower_address,repay_bps,status,repay_shares,repay_assets,
+                       collateral_seized,quoted_output,amount_out_minimum,gas_price_wei,gas_limit_estimate,
+                       gas_cost_native,gas_cost_debt_token,gross_profit_usd,gas_cost_usd,net_profit_usd,evidence)
+                      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
+                      (market_id,borrower,repay_bps,status,str(repay_shares),str(repay_assets),str(seized),
+                       str(quoted),str(amount_out_min),str(gas_price),str(gas_limit),str(gas_native),
+                       str(gas_cost_debt),str(gross_usd),str(gas_cost_usd),str(net_usd),
+                       json.dumps(evidence,default=str)))
+                market_plans.append({"repay_bps":repay_bps,"status":status,
+                                     "estimated_net_profit_usd":str(net_usd),"evidence":evidence})
+            if market_plans:
+                best = max(market_plans,key=lambda x:Decimal(x["estimated_net_profit_usd"]))
+                plans.append({"market_id":market_id,"borrower":borrower,"best_size":best,
+                              "sizes_tested":len(market_plans)})
+        except Exception as exc:
+            error = {"market_id":market_id,"borrower":borrower,"error":type(exc).__name__}
+            errors.append(error)
+    plans.sort(key=lambda x:Decimal(x["best_size"]["estimated_net_profit_usd"]),reverse=True)
+    result = {"ok":True,"chain_id":137,"block_number":block,"rpc_source":"configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
+              "candidates_considered":len(candidates),"plans_created":sum(x["sizes_tested"] for x in plans),
+              "profitable_candidates":sum(1 for x in plans if x["best_size"]["status"]=="profitable_estimate"),
+              "top_opportunities":plans[:10],"errors":errors,"gas_price_wei":gas_price,
+              "gas_price_cap_wei":gas_cap,"gas_limit_estimate":gas_limit,
+              "gas_estimate_is_exact":False,"execution_authorized":False,"broadcast":False}
+    if store is not None and run_id:
+        store.artifact(run_id,"morpho_liquidation_planner","morpho-liquidation-plans.json",
+                       json.dumps(result,sort_keys=True,default=str))
+    return result
