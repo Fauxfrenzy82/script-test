@@ -862,7 +862,7 @@ def morpho_profit_milestone(store) -> dict[str, Any]:
 def update_morpho_market_allowlist(store, market_ids: list[str], enabled: bool = True) -> dict[str, Any]:
  if not market_ids or len(market_ids)>100: raise ValueError("Provide 1 to 100 market IDs")
  key,_key_source=resolve_polygon_execution_key()
- address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
+ address=_resolve_executor_address(store)
  if not key or not address: raise RuntimeError("Missing Polygon signer or deployed Morpho executor")
  w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER,MULTICALL3))
  account=w3.eth.account.from_key(key)
