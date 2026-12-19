@@ -46,6 +46,11 @@ def run_legacy_archive(store):
     latest_protocols = {}
     with store.connect() as conn:
         conn.row_factory = dict_row
+        # Freeze writes to both source tables before streaming so rows created during
+        # upload cannot be lost by the final TRUNCATE. Reads remain available.
+        conn.execute("SET LOCAL idle_in_transaction_session_timeout = 0")
+        conn.execute("SET LOCAL statement_timeout = 0")
+        conn.execute("LOCK TABLE raw_artifacts, protocol_observations IN SHARE ROW EXCLUSIVE MODE")
 
         # Archive each raw artifact to an addressable object. Deterministic keys make retries safe.
         marker_exists = archive.exists(marker_key)
