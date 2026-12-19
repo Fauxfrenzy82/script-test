@@ -168,7 +168,32 @@ def _best_route_quote(quoter, token_in: str, token_out: str, amount: int):
      if candidate[0]>0 and (best is None or candidate[0]>best[0]): best=candidate
     except Exception:
      continue
- if best is None: raise RuntimeError("No executable one-hop or two-hop Uniswap V3 route")
+ if os.getenv("MORPHO_ROUTE_THREE_HOP_ENABLED","false").strip().lower() in ("1","true","yes","on"):
+  raw_three=os.getenv("MORPHO_THREE_HOP_INTERMEDIATES",
+   "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359,0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270")
+  three_tokens=[]
+  for value in raw_three.split(","):
+   try:
+    token=Web3.to_checksum_address(value.strip())
+    if token.lower() not in (token_in.lower(),token_out.lower()) and token.lower() not in [x.lower() for x in three_tokens]:
+     three_tokens.append(token)
+   except Exception:
+    continue
+  for i,first in enumerate(three_tokens):
+   for second in three_tokens[i+1:]:
+    for ordered in ((first,second),(second,first)):
+     tokens=[token_in,ordered[0],ordered[1],token_out]
+     for fee_a in multi_fee_tiers:
+      for fee_b in multi_fee_tiers:
+       for fee_c in multi_fee_tiers:
+        path=_encode_v3_path(tokens,[fee_a,fee_b,fee_c])
+        try:
+         result=quoter.functions.quoteExactInput(path,int(amount)).call()
+         candidate=(int(result[0]),path,(fee_a,fee_b,fee_c),int(result[3]),tokens)
+         if candidate[0]>0 and (best is None or candidate[0]>best[0]): best=candidate
+        except Exception:
+         continue
+ if best is None: raise RuntimeError("No executable one-to-three-hop Uniswap V3 route")
  return best
 
 def _best_quote(quoter, token_in: str, token_out: str, amount: int):
