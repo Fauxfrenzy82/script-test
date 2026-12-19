@@ -217,11 +217,12 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broa
             raise ValueError("Polygon gas-price ceiling is disabled")
         if base_fee is not None:
             priority = min(int(os.getenv("KRATOS_MAX_PRIORITY_FEE_WEI", "30000000000")), gas_price_cap)
-            required_max_fee = max(int(base_fee) * 2 + priority, priority)
-            if required_max_fee > gas_price_cap:
-                raise ValueError("Polygon EIP-1559 max fee exceeds the 300 Gwei hard ceiling")
-            fee_fields = {"maxPriorityFeePerGas": priority, "maxFeePerGas": required_max_fee}
-            max_fee_per_gas = required_max_fee
+            base_fee=int(base_fee)
+            if base_fee+priority>gas_price_cap:
+                raise ValueError("Polygon base fee plus priority exceeds the 300 Gwei hard ceiling")
+            max_fee=min(base_fee*2+priority,gas_price_cap)
+            fee_fields = {"maxPriorityFeePerGas": priority, "maxFeePerGas": max_fee}
+            max_fee_per_gas = max_fee
         else:
             gas_price = int(web3.eth.gas_price)
             if gas_price > gas_price_cap:
