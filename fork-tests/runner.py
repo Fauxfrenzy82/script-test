@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Research orchestrator: immutable Neon evidence + read-only RPC/catalog scans + local fork simulations."""
+"""Polygon-only Morpho-first worker: evidence, borrower discovery, economics and gated execution."""
 from __future__ import annotations
 import json, os, re, subprocess, threading, time, uuid
 from datetime import datetime, timezone
@@ -630,8 +630,7 @@ def continuous_block_stream():
 
 
 def scheduler():
-    # The low-latency rewards and harvest lanes are driven by Polygon newHeads.
-    # This fallback scheduler retains only slower RPC health sampling.
+    # Polygon newHeads drive rewards, harvest and Morpho discovery; this loop is a slow fallback.
     operations = {
         "rpc": _rpc_layer,
         "advanced_research": _advanced_research_layer,
@@ -640,7 +639,7 @@ def scheduler():
         "aave_liquidations": _aave_liquidation_layer,
         "strategy_activation": _strategy_activation_layer,
     }
-    # Refresh the pool universe first, stagger RPC-heavy scans, and run gated activation separately.
+    # Stagger Polygon-only Morpho/Aave work and keep deployment/activation behind explicit flags.
     offsets = {"morpho_liquidations": 30,
                "aave_liquidations": 180, "strategy_activation": 300}
     now = time.monotonic()
