@@ -705,7 +705,7 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200,json.dumps({"ok":True,"active_chain":"polygon","chain_id":137,
                 "supported_chains":{"polygon":137},"network_lock":"polygon_only",
                 "rpc_configured":bool(os.getenv("POLYGON_RPC_URL")),
-                "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":True,
+                "reward_source":"merkl",
                 "opportunity_scanner":"disabled_by_scope","opportunity_interval_seconds":0,
                 "cross_dex_enabled":False,"cross_chain_enabled":False,
                 "opportunity_execution_enabled":False,"aave_liquidation_discovery_enabled":True,
