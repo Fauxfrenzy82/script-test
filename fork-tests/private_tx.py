@@ -23,7 +23,7 @@ def private_submission_status():
             declared_chain=0
         if declared_chain==CHAIN_ID:
             return {"ok":True,"configured":True,"mode":"private","chain_id":declared_chain,
-                    "verification":"submission-only endpoint; reads and chain identity are independently verified on Polygon RPC"}
+                    "verification":"chain declaration checked here; endpoint chain ID is verified again immediately before submission"}
         private_error="private endpoint is not declared as Polygon chain 137"
     else:
         private_error="private endpoint is not configured"
@@ -70,6 +70,8 @@ def send_polygon_raw_transaction(raw_transaction, web3=None):
     if status["mode"]=="private":
         try:
             sender=Web3(Web3.HTTPProvider(os.getenv("POLYGON_PRIVATE_TX_RPC_URL"),request_kwargs={"timeout":20}))
+            if int(sender.eth.chain_id)!=CHAIN_ID:
+                raise RuntimeError("Private transaction endpoint chain ID is not Polygon")
             return sender.eth.send_raw_transaction(raw_transaction)
         except Exception:
             if not _allow_public_fallback():
