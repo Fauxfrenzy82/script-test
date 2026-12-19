@@ -9,17 +9,24 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         self.assertIn("advanced_research", runner.SCHEDULE)
         self.assertGreaterEqual(runner.SCHEDULE["advanced_research"], 1800)
 
-    def test_cross_dex_opportunity_scanner_is_removed_from_schedule(self):
+    def test_cross_dex_opportunity_scanner_is_absent_from_runtime(self):
         self.assertNotIn("opportunities", runner.SCHEDULE)
         self.assertNotIn("opportunities", runner.LAYER_LOCKS)
-        result=runner._opportunity_layer("test-run","polygon")
-        self.assertEqual(result["status"],"disabled_by_scope")
-        self.assertFalse(result.get("broadcast",False))
+        self.assertFalse(hasattr(runner,"_opportunity_layer"))
 
-    def test_scheduler_does_not_wire_cross_dex_opportunity_layer(self):
+    def test_scheduler_has_no_cross_dex_opportunity_operation(self):
         import inspect
         source = inspect.getsource(runner.scheduler)
-        self.assertNotIn('"opportunities": _opportunity_layer', source)
+        self.assertNotIn("opportunities", source)
+
+    def test_morpho_scanning_runs_only_on_continuous_block_lane(self):
+        self.assertNotIn("morpho_liquidations",runner.SCHEDULE)
+        self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_liquidations"],30)
+        import inspect
+        self.assertIn('"morpho_liquidations": _morpho_liquidation_layer',
+                      inspect.getsource(runner._continuous_block_received))
+        self.assertNotIn('"morpho_liquidations": _morpho_liquidation_layer',
+                         inspect.getsource(runner.scheduler))
 
     def test_aave_liquidation_discovery_has_independent_two_minute_schedule(self):
         self.assertIn("aave_liquidations", runner.SCHEDULE)
@@ -30,16 +37,15 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         import inspect
         self.assertIn('"aave_liquidations": _aave_liquidation_layer', inspect.getsource(runner.scheduler))
 
-    def test_cross_dex_market_discovery_is_removed_from_schedule(self):
+    def test_cross_dex_market_discovery_is_absent_from_runtime(self):
         self.assertNotIn("market_discovery", runner.SCHEDULE)
         self.assertNotIn("market_discovery", runner.LAYER_LOCKS)
-        result=runner._market_discovery_layer("test-run","polygon")
-        self.assertEqual(result["status"],"disabled_by_scope")
+        self.assertFalse(hasattr(runner,"_market_discovery_layer"))
 
-    def test_scheduler_does_not_wire_cross_dex_market_discovery(self):
+    def test_scheduler_has_no_cross_dex_market_discovery_operation(self):
         import inspect
         source = inspect.getsource(runner.scheduler)
-        self.assertNotIn('"market_discovery": _market_discovery_layer', source)
+        self.assertNotIn("market_discovery", source)
 
     def test_strategy_activation_is_disabled_by_default_and_scheduled(self):
         import os
