@@ -39,7 +39,7 @@ For each fresh unhealthy candidate, the read-only planner:
 - rejects plans whose estimated net token or USD profit is not positive;
 - records every size and the best plan in Neon.
 
-A market is added to the off-chain market allowlist only after a positive net plan. This does not deploy a contract, change on-chain token permissions or authorize a transaction.
+A positive plan never approves a market. An operator must explicitly approve each market through the authenticated market-allowlist control; KRATOS verifies the live Morpho market ID, requires both token assets to be allowlisted, and submits the on-chain market permission. The contract independently enforces that market permission.
 
 The planner is a ranking and filtering system, not proof of executable profit. Exact executor gas estimation and final calldata simulation remain mandatory.
 
@@ -73,7 +73,7 @@ The contract does not discover borrowers, compute health, estimate USD gas or ch
 ## 6. Transaction submission and reconciliation
 
 - A configured Polygon private transaction endpoint is preferred.
-- If no private endpoint is configured, verified public Polygon RPC submission is allowed by `KRATOS_ALLOW_PUBLIC_TX_FALLBACK`. This exposes the signed transaction to the public mempool and can increase competition/front-running risk.
+- A private Polygon transaction endpoint is required by default. Public RPC submission is disabled unless `KRATOS_ALLOW_PUBLIC_TX_FALLBACK=true` is explicitly set; this exposes the signed transaction to the public mempool and increases competition/front-running risk.
 - Public fallback does not activate execution by itself. Morpho execution remains disabled until its separate feature flag is explicitly enabled.
 - Every transaction hash is persisted immediately as `broadcast_pending`.
 - The worker reconciles pending receipts before attempting another live Morpho transaction.
@@ -87,7 +87,7 @@ The contract does not discover borrowers, compute health, estimate USD gas or ch
 - Multicall3 reduces the route-quote workload; the planner is bounded to one candidate per refresh.
 - Block polling fallback defaults to 5 seconds; Morpho analysis refresh defaults to 30 seconds.
 - No paid RPC key is required for the read-only Morpho pipeline.
-- A private transaction endpoint is optional; public fallback has the mempool exposure described above.
+- A private transaction endpoint is required for the default execution path; public fallback is a deliberate opt-in and carries mempool exposure.
 
 ## 8. Other active lanes
 
@@ -112,9 +112,12 @@ Render defaults:
 - `KRATOS_MORPHO_AUTO_DEPLOY=false`
 - `KRATOS_MORPHO_EXECUTION_ENABLED=false`
 - `KRATOS_AAVE_EXECUTION_ENABLED=false`
-- `KRATOS_ALLOW_PUBLIC_TX_FALLBACK=true`
+- `KRATOS_ALLOW_PUBLIC_TX_FALLBACK=false`
+- `POLYGON_PRIVATE_TX_RPC_URL` (secret private Polygon submission endpoint)
+- `POLYGON_PRIVATE_TX_CHAIN_ID=137`
+- `MORPHO_ALLOWED_ASSETS` and `MORPHO_ALLOWED_MARKETS` (explicit operator allowlists)
 
-Deployment, market/token permissioning and live execution are separate steps. The worker must verify the derived signer against the deployed contract owner, the contract bytecode and chain, approved markets/assets, router path, gas budget and exact final simulation. CI never broadcasts or deploys.
+Deployment, token permissioning, market permissioning, unpausing and live execution are separate steps. The executor deploys paused. The worker verifies the derived signer against the deployed contract owner, bytecode and chain, on-chain market/token allowlists, router path, gas budget, private submission path and exact final simulation. CI never broadcasts or deploys.
 
 ## 10. Neon evidence tables
 
