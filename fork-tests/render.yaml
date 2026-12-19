@@ -84,7 +84,7 @@ services:
       - key: MORPHO_EXECUTION_BATCH_LIMIT
         value: "5"
       - key: MORPHO_PLANNER_CANDIDATE_LIMIT
-        value: "1"
+        value: "5"
       - key: MORPHO_EVENT_MARKET_LIMIT
         value: "5"
       - key: MORPHO_EVENT_PAGE_SIZE
