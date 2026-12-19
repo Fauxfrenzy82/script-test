@@ -130,6 +130,16 @@ def research_cycle():
 
 
 
+def _log_external_archive_status():
+    try:
+        from storage_archive import archive_from_environment
+        archive=archive_from_environment()
+        status=archive.usage_status(refresh=True)
+        log("[storage-archive] "+json.dumps(status,default=str))
+    except Exception as exc:
+        log("[storage-archive] status unavailable: "+type(exc).__name__)
+
+
 def _startup_morpho_setup():
     """Resolve/deploy the executor once, then sync explicit operator allowlists."""
     try:
@@ -737,6 +747,7 @@ if __name__=="__main__":
     server=ThreadingHTTPServer(("0.0.0.0",port),Handler)
     threading.Thread(target=server.serve_forever,daemon=True,name="http-server").start()
     log(f"HTTP service listening on 0.0.0.0:{port}")
+    _log_external_archive_status()
 
     try:
         if (os.getenv("KRATOS_ARCHIVE_LEGACY","0").lower() in ("1","true","yes") and os.getenv("KRATOS_ENABLE_EXTERNAL_ARCHIVE","false").lower() in ("1","true","yes")):
