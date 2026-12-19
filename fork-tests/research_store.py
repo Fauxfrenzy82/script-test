@@ -322,6 +322,7 @@ class ResearchStore:
         # Preserve complete evidence in object storage; PostgreSQL keeps searchable metadata and a preview.
         original_content=content
         encoded=original_content.encode("utf-8","replace")
+        original_byte_length=len(encoded)
         digest=hashlib.sha256(encoded).hexdigest()
         observed=utcnow()
         storage_backend=None
@@ -351,7 +352,7 @@ class ResearchStore:
             cur.execute("""INSERT INTO raw_artifacts
                 (run_id, observed_at, artifact_type, artifact_name, content_sha256, byte_length, content_text, storage_backend, object_key)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING artifact_id""",
-                (run_id,observed,artifact_type,name,digest,len(encoded),preview,storage_backend,object_key))
+                (run_id,observed,artifact_type,name,digest,original_byte_length,preview,storage_backend,object_key))
             artifact_id=cur.fetchone()[0]
             conn.commit()
             return artifact_id
