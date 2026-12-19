@@ -375,19 +375,17 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  net_usd=gross_usd-gas_usd
  attempt_status="confirmed" if net_usd>0 else "confirmed_unprofitable"
  with store.connect() as conn:
-  conn.execute("""INSERT INTO morpho_liquidation_attempts
-   (market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,gross_profit_token,net_profit_usd,
-    contract_address,repay_shares,repay_assets,flash_loan_amount,assets_repaid,collateral_seized,swap_output,evidence)
-   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT(tx_hash) DO NOTHING""",
-   (market_id,borrower,attempt_status,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),str(gross),str(net_usd),
-    executor.address,str(repay_shares),str(repay_assets),str(flash_amount),
+  conn.execute("""UPDATE morpho_liquidation_attempts SET status=%s,block_number=%s,gas_used=%s,
+   gas_cost_wei=%s,gross_profit_token=%s,net_profit_usd=%s,assets_repaid=%s,
+   collateral_seized=%s,swap_output=%s,evidence=evidence || %s::jsonb WHERE tx_hash=%s""",
+   (attempt_status,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),str(gross),str(net_usd),
     str(actual_repaid),str(actual_seized),str(actual_swap_output),
     json.dumps({"gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"debt_token":debt,
      "collateral_token":coll,"debt_token_decimals":debt_decimals,"collateral_token_decimals":coll_decimals,
      "native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd),"price_basis":price_basis,
      "swap_route_fee_tiers":swap_fees,"swap_route_tokens":swap_tokens,"swap_path":"0x"+swap_path.hex(),"quoted_output":str(collateral_quote),"amount_out_minimum":str(amount_out_min),
-     "flash_loan_buffer":0,
-     "gas_price_wei":str(int(receipt.effectiveGasPrice)),"slippage_bps":slippage_bps})))
+     "flash_loan_buffer":0,"gas_price_wei":str(int(receipt.effectiveGasPrice)),
+     "slippage_bps":slippage_bps}),tx_hex))
  _candidate_status(store,market_id,borrower,"executed" if net_usd>0 else "executed_unprofitable")
  final_status=attempt_status
  return {"status":final_status,"tx_hash":tx_hex,"block_number":int(receipt.blockNumber),
