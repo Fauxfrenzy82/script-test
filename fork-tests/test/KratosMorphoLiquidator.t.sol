@@ -180,6 +180,7 @@ contract KratosMorphoLiquidatorTest is Test {
     function testHardCapsTransactionGasPriceAt300Gwei() public {
         vm.txGasPrice(300 gwei + 1);
         vm.expectRevert(KratosMorphoLiquidator.GasPriceTooHigh.selector);
+        vm.prank(owner);
         executor.executeLiquidation(_plan());
     }
 
