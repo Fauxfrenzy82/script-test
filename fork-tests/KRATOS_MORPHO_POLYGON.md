@@ -29,7 +29,7 @@ For each fresh unhealthy candidate, the planner evaluates multiple repay sizes, 
 - Slippage is applied to minimum output.
 - Gas is priced at the current Polygon gas price and converted into debt-token units.
 - Only positive estimated net token and USD outcomes are treated as profitable estimates.
-- A market is added to the off-chain market allowlist only after a positive net plan.
+- A positive plan never approves a market. Each market must be explicitly approved by the operator; KRATOS verifies its Morpho market ID, requires both assets to be allowlisted, and writes the market permission on-chain.
 
 The planner is read-only. Its gas estimate is conservative but not an exact transaction estimate before the executor is deployed.
 
