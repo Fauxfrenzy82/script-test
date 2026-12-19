@@ -13,12 +13,18 @@ from typing import Any
 
 from web3 import Web3
 from polygon_rpc import connect_polygon_web3, max_gas_price_wei
+from security_utils import redact_secrets
+
 from morpho_execution import (
     MORPHO, QUOTER_V2, WMATIC, MULTICALL3, MORPHO_ABI, QUOTER_ABI,
     _accrued_market, _best_route_quote, _price_usd, _token_decimals,
     liquidation_incentive_factor_wad, shares_to_assets_up,
     seized_assets_for_repay, flash_loan_amount,
 )
+
+JPYC = Web3.to_checksum_address("0xE7C3D8C9a439feDe00D2600032D5dB0Be71C3c29")
+USDC = Web3.to_checksum_address("0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359")
+
 
 DDL = """
 CREATE TABLE IF NOT EXISTS morpho_liquidation_plans (
@@ -34,7 +40,27 @@ CREATE TABLE IF NOT EXISTS morpho_liquidation_plans (
 );
 CREATE INDEX IF NOT EXISTS morpho_liquidation_plans_recent_idx
  ON morpho_liquidation_plans(market_id,borrower_address,created_at DESC);
+ALTER TABLE morpho_liquidation_candidates
+ ADD COLUMN IF NOT EXISTS planner_checked_at timestamptz;
 """
+
+
+def _debt_price_usd(w3, quoter, address: str, decimals: int) -> Decimal:
+    """Use a fresh primary price, or a live on-chain JPYC/USDC quote as fallback."""
+    try:
+        return _price_usd(address)
+    except Exception:
+        if Web3.to_checksum_address(address).lower() != JPYC.lower():
+            raise
+        usdc_usd = _price_usd(USDC)
+        one_token = 10 ** int(decimals)
+        quoted_usdc, _path, _fees, _gas, _tokens = _best_route_quote(
+            w3, quoter, JPYC, USDC, one_token, allow_three_hop=False
+        )
+        price = (Decimal(int(quoted_usdc)) / Decimal(10**6)) * usdc_usd
+        if price <= 0:
+            raise RuntimeError("JPYC/USDC on-chain price quote was zero")
+        return price
 
 def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -> dict[str, Any]:
     if os.getenv("ACTIVE_CHAIN", "polygon").lower() != "polygon":
@@ -71,6 +97,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
         cur.execute("""SELECT c.market_id,c.borrower_address
           FROM morpho_liquidation_candidates c
           WHERE c.status='unhealthy_candidate' AND c.verified_block >= %s
+          AND (c.planner_checked_at IS NULL OR c.planner_checked_at < now()-interval '5 minutes')
           AND NOT EXISTS (
             SELECT 1 FROM morpho_liquidation_plans p
             WHERE p.market_id=c.market_id AND p.borrower_address=c.borrower_address
@@ -83,6 +110,9 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
     for raw_market_id, raw_borrower in candidates:
         market_id = str(raw_market_id).lower()
         borrower = Web3.to_checksum_address(raw_borrower)
+        with store.connect() as conn:
+            conn.execute("UPDATE morpho_liquidation_candidates SET planner_checked_at=now() WHERE market_id=%s AND borrower_address=%s",
+                         (market_id, borrower))
         try:
             market_bytes = bytes.fromhex(market_id.removeprefix("0x"))
             params = tuple(morpho.functions.idToMarketParams(market_bytes).call(block_identifier=block))
@@ -111,7 +141,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                       WHERE market_id=%s AND borrower_address=%s""", (block, market_id, borrower))
                 continue
             debt_decimals = _token_decimals(w3, debt)
-            debt_usd = _price_usd(debt)
+            debt_usd = _debt_price_usd(w3, quoter, debt, debt_decimals)
             native_usd = _price_usd(WMATIC)
             gas_cost_usd = gas_native_units * native_usd
             if debt.lower() == WMATIC.lower():
@@ -183,7 +213,8 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 plans.append({"market_id":market_id,"borrower":borrower,"best_size":best,
                               "sizes_tested":len(market_plans)})
         except Exception as exc:
-            error = {"market_id":market_id,"borrower":borrower,"error":type(exc).__name__}
+            error = {"market_id":market_id,"borrower":borrower,"error":type(exc).__name__,
+                     "message":redact_secrets(exc)[:300]}
             errors.append(error)
     plans.sort(key=lambda x:Decimal(x["best_size"]["estimated_net_profit_usd"]),reverse=True)
     result = {"ok":True,"chain_id":137,"block_number":block,"rpc_source":"configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
