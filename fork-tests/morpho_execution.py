@@ -210,8 +210,8 @@ def _best_route_quote(w3,quoter,token_in: str,token_out: str,amount: int,allow_t
  if not quotes: raise RuntimeError("No executable one-to-three-hop Uniswap V3 route")
  return max(quotes,key=lambda item:item[0])
 
-def _best_quote(quoter, token_in: str, token_out: str, amount: int):
- output,path,fees,gas_estimate,tokens=_best_route_quote(quoter,token_in,token_out,amount)
+def _best_quote(w3,quoter, token_in: str, token_out: str, amount: int):
+ output,path,fees,gas_estimate,tokens=_best_route_quote(w3,quoter,token_in,token_out,amount)
  return output,(fees[0] if len(fees)==1 else 0),gas_estimate
 
 def _accrued_market(w3,morpho,market_id,params):
@@ -267,7 +267,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  coll_decimals=_token_decimals(w3,coll)
  debt_usd=_price_usd(debt)
  native_usd=_price_usd(WMATIC)
- collateral_quote,swap_path,swap_fees,swap_quote_gas,swap_tokens=_best_route_quote(quoter,coll,debt,seized)
+ collateral_quote,swap_path,swap_fees,swap_quote_gas,swap_tokens=_best_route_quote(w3,quoter,coll,debt,seized)
  slippage_bps=max(10,min(500,int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","100"))))
  amount_out_min=collateral_quote*(10000-slippage_bps)//10000
  # Flash principal must cover Morpho's rounded-up repayment amount.
@@ -310,7 +310,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   gas_cost_path=b""
  else:
   gas_cost_debt,gas_cost_path,gas_cost_fees,gas_quote_gas,gas_cost_route_tokens=_best_route_quote(
-   quoter,WMATIC,debt,gas_cost_native,allow_three_hop=False
+   w3,quoter,WMATIC,debt,gas_cost_native,allow_three_hop=False
   )
  if debt.lower()!=WMATIC.lower():
   gas_cost_debt=(int(gas_cost_debt)*10000 + (10000-slippage_bps)-1)//(10000-slippage_bps)
@@ -559,7 +559,7 @@ def execute_morpho_candidates(store, limit=50):
  key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not key or not address: raise RuntimeError("Missing Polygon signer or deployed Morpho executor")
- w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER))
+ w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER,MULTICALL3))
  account=w3.eth.account.from_key(key)
  executor_address=Web3.to_checksum_address(address)
  if not w3.eth.get_code(executor_address): raise RuntimeError("Morpho executor has no runtime bytecode")
