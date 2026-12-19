@@ -4,6 +4,8 @@ pragma solidity ^0.8.24;
 import "forge-std/Test.sol";
 import "../src/KratosMorphoLiquidator.sol";
 
+contract MockMorphoDependency {}
+
 contract MockMorphoToken {
     string public name;
     string public symbol;
@@ -89,6 +91,8 @@ contract KratosMorphoLiquidatorTest is Test {
     MockMorphoToken collateral;
     MockMorphoBlue morpho;
     MockMorphoRouter router;
+    MockMorphoDependency oracle;
+    MockMorphoDependency irm;
     KratosMorphoLiquidator executor;
 
     address owner = address(0xA11CE);
@@ -101,6 +105,8 @@ contract KratosMorphoLiquidatorTest is Test {
         collateral = new MockMorphoToken("COLL");
         morpho = new MockMorphoBlue();
         router = new MockMorphoRouter();
+        oracle = new MockMorphoDependency();
+        irm = new MockMorphoDependency();
         executor = new KratosMorphoLiquidator(address(morpho),address(router),owner);
 
         morpho.setMarket(MockMorphoBlue.MarketParams({
@@ -127,7 +133,7 @@ contract KratosMorphoLiquidatorTest is Test {
     function _plan() internal view returns(KratosMorphoLiquidator.LiquidationPlan memory p) {
         p.market = IMorphoBlueKratos.MarketParams({
             loanToken:address(loan),collateralToken:address(collateral),
-            oracle:address(0x1111),irm:address(0x2222),lltv:0.86e18
+            oracle:address(oracle),irm:address(irm),lltv:0.86e18
         });
         p.borrower = borrower;
         p.repaidShares = 20;
