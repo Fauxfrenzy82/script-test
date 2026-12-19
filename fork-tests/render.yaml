@@ -45,6 +45,10 @@ services:
         sync: false
       - key: POLYGON_WSS_RPC_URL
         sync: false
+      - key: POLYGON_PRIVATE_TX_RPC_URL
+        sync: false
+      - key: POLYGON_PRIVATE_TX_CHAIN_ID
+        value: "137"
       - key: CONTINUOUS_BLOCK_POLL_SECONDS
         value: "5"
       - key: CONTINUOUS_MERKL_REFRESH_SECONDS
@@ -71,6 +75,12 @@ services:
         value: "false"
       - key: MORPHO_MAX_GAS_PRICE_WEI
         value: "300000000000"
+      - key: MORPHO_ADMIN_MAX_GAS_UNITS
+        value: "150000"
+      - key: MORPHO_ALLOWED_ASSETS
+        sync: false
+      - key: MORPHO_ALLOWED_MARKETS
+        sync: false
       - key: MORPHO_MAX_GAS_UNITS
         value: "900000"
       - key: MORPHO_MAX_SLIPPAGE_BPS
