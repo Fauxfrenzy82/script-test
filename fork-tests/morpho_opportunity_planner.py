@@ -15,7 +15,7 @@ from web3 import Web3
 from polygon_rpc import connect_polygon_web3, max_gas_price_wei
 from morpho_execution import (
     MORPHO, QUOTER_V2, WMATIC, MORPHO_ABI, QUOTER_ABI,
-    _accrued_market, _best_quote, _price_usd, _token_decimals,
+    _accrued_market, _best_route_quote, _price_usd, _token_decimals,
     liquidation_incentive_factor_wad, shares_to_assets_up,
     seized_assets_for_repay, flash_loan_amount,
 )
@@ -117,7 +117,9 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
             if debt.lower() == WMATIC.lower():
                 gas_cost_debt = gas_native
             else:
-                gas_cost_debt, _, _ = _best_quote(quoter, WMATIC, debt, gas_native)
+                gas_cost_debt, gas_path, gas_fees, gas_quote_gas, gas_route_tokens = _best_route_quote(
+                    quoter, WMATIC, debt, gas_native
+                )
             lif = liquidation_incentive_factor_wad(int(params[4]))
             market_plans = []
             for repay_bps in size_options:
@@ -129,7 +131,9 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 seized = seized_assets_for_repay(repay_assets, lif, oracle_price)
                 if seized <= 0 or seized > collateral:
                     continue
-                quoted, fee, quote_gas = _best_quote(quoter, collateral_token, debt, seized)
+                quoted, swap_path, route_fees, quote_gas, route_tokens = _best_route_quote(
+                    quoter, collateral_token, debt, seized
+                )
                 amount_out_min = quoted * (10_000 - slippage_bps) // 10_000
                 flash_amount = flash_loan_amount(repay_assets)
                 gross_token = amount_out_min - flash_amount
@@ -151,7 +155,11 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                     "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": str(net_usd),
                     "debt_token": debt, "collateral_token": collateral_token,
                     "debt_token_decimals": debt_decimals, "debt_token_price_usd": str(debt_usd),
-                    "native_price_usd": str(native_usd), "uniswap_fee_tier": fee,
+                    "native_price_usd": str(native_usd), "swap_route_tokens": route_tokens,
+                    "swap_route_fee_tiers": route_fees, "swap_path": "0x"+swap_path.hex(),
+                    "gas_conversion_route_tokens": gas_route_tokens if debt.lower()!=WMATIC.lower() else [WMATIC],
+                    "gas_conversion_fee_tiers": gas_fees if debt.lower()!=WMATIC.lower() else [],
+                    "gas_conversion_path": "0x"+gas_path.hex() if debt.lower()!=WMATIC.lower() else None,
                     "quoter_gas_estimate": quote_gas, "slippage_bps": slippage_bps,
                     "market_lltv_wad": str(params[4]), "oracle_price_1e36": str(oracle_price),
                     "rpc_source": "configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
