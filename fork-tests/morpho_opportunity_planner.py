@@ -46,20 +46,26 @@ ALTER TABLE morpho_liquidation_candidates
 
 
 def _debt_price_usd(w3, quoter, address: str, decimals: int) -> Decimal:
-    """Use a fresh primary price, or a live on-chain JPYC/USDC quote as fallback."""
+    """Prefer a fresh market price; fall back to a small live on-chain quote into USDC."""
     try:
         return _price_usd(address)
     except Exception:
-        if Web3.to_checksum_address(address).lower() != JPYC.lower():
+        token = Web3.to_checksum_address(address)
+        if token.lower() == USDC.lower():
             raise
         usdc_usd = _price_usd(USDC)
-        one_token = 10 ** int(decimals)
+        token_decimals = int(decimals)
+        if token_decimals < 0 or token_decimals > 36:
+            raise RuntimeError("unsupported token decimals for on-chain price fallback")
+        # Quote 0.01 token to limit price impact while retaining enough output precision.
+        sample_amount = max(1, (10 ** token_decimals) // 100)
         quoted_usdc, _path, _fees, _gas, _tokens = _best_route_quote(
-            w3, quoter, JPYC, USDC, one_token, allow_three_hop=False
+            w3, quoter, token, USDC, sample_amount, allow_three_hop=False
         )
-        price = (Decimal(int(quoted_usdc)) / Decimal(10**6)) * usdc_usd
+        token_units = Decimal(sample_amount) / Decimal(10 ** token_decimals)
+        price = (Decimal(int(quoted_usdc)) / Decimal(10**6)) / token_units * usdc_usd
         if price <= 0:
-            raise RuntimeError("JPYC/USDC on-chain price quote was zero")
+            raise RuntimeError("on-chain token/USDC price quote was zero")
         return price
 
 def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -> dict[str, Any]:
