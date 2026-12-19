@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Polygon-only Morpho-first worker: evidence, borrower discovery, economics and gated execution."""
 from __future__ import annotations
-import json, os, re, subprocess, threading, time, uuid
+import json, os, threading, time, uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from research_store import ResearchStore
 from security_utils import redact_secrets
 from advanced_research import collect_advanced_research
-from collectors import collect_rpc, collect_beefy_economics, beefy_config, discover_beefy_fork_target
+from collectors import collect_rpc
 from reward_intelligence import collect_reward_intelligence
 from reward_execution import run_polygon_merkl_claim
 from wallet_diagnostic import run_polygon_wallet_diagnostic
@@ -73,135 +73,11 @@ def log(message):
         old=OUTPUT_LOG.read_text(errors="replace")[-2_000_000:]
         OUTPUT_LOG.write_text(old,encoding="utf-8")
 
-def redact(text):
-    value=str(text)
-    for key,secret in os.environ.items():
-        if secret and re.search(r"(URL|DATABASE|KEY|TOKEN|SECRET|PASSWORD)",key,re.I): value=value.replace(secret,"[REDACTED]")
-    return value
-
 def safe_error(exc):
     return redact_secrets(type(exc).__name__ + ": " + str(exc))[:1500]
 
 
 # Full multi-chain catalog and cross-DEX discovery were removed from the active KRATOS worker scope.
-
-def run_forge(run_id, suite, test_path, rpc_env, target_env=None, measured_gas_price=None, network=None):
-    network = network or STATE.get("active_chain", "polygon")
-    cfg = beefy_config(network) if suite == "beefy" else {}
-    if suite == "beefy":
-        rpc = cfg.get("rpc_url")
-        target = cfg.get("strategy")
-        vault_target = None
-        if not rpc:
-            log(f"[suite:{suite}] skipped: no {network} Beefy RPC configured")
-            return {"suite":suite,"outcome":"skipped","reason":f"{network} Beefy RPC not configured","chain_key":network}
-        if not target and network=="polygon":
-            selection=discover_beefy_fork_target(STORE,run_id,network)
-            if selection.get("ok") and selection.get("kind")=="vault":
-                vault_target=selection["address"]
-                log(f"[suite:{suite}] selected Polygon Beefy vault={selection['vault_id']} TVL_USD={selection.get('tvl_usd')} selection={selection.get('selection')}")
-            elif selection.get("ok") and selection.get("kind")=="none":
-                reason=selection.get("reason","No active Polygon Beefy vault candidate")
-                STORE.simulation(run_id,{"suite":"beefy","chain_key":"polygon","chain_id":137,
-                    "test_name":test_path,"outcome":"passed_no_candidate","metrics":{"target_selection":selection}})
-                log(f"[suite:{suite}] passed_no_candidate: {reason}")
-                return {"suite":suite,"outcome":"passed_no_candidate","reason":reason,"chain_key":network,"chain_id":137}
-            elif not selection.get("ok"):
-                log(f"[suite:{suite}] skipped: Polygon target discovery failed: {selection.get('error')}")
-                return {"suite":suite,"outcome":"skipped","reason":selection.get("error"),"chain_key":network}
-        if not target and not vault_target:
-            log(f"[suite:{suite}] skipped: no chain-specific Beefy strategy or Polygon vault target available")
-            return {"suite":suite,"outcome":"skipped","reason":"no chain-specific Beefy fork target configured or discoverable","chain_key":network}
-    else:
-        rpc=os.getenv(rpc_env)
-        target=os.getenv(target_env) if target_env else None
-    if not rpc:
-        log(f"[suite:{suite}] skipped: {rpc_env} not configured")
-        return {"suite":suite,"outcome":"skipped","reason":f"{rpc_env} not configured"}
-    if target_env and suite != "beefy" and not target:
-        log(f"[suite:{suite}] skipped: {target_env} not configured")
-        return {"suite":suite,"outcome":"skipped","reason":f"{target_env} not configured"}
-    cmd=["forge","test","--match-path",test_path,"-vvvv"]
-    env=os.environ.copy(); env.setdefault("FOUNDRY_PROFILE","ci")
-    if suite == "beefy":
-        env["BEEFY_RPC_URL"] = rpc
-        if target:
-            env["BEEFY_STRATEGY"] = target
-            env.pop("BEEFY_VAULT_ADDRESS",None)
-        else:
-            env.pop("BEEFY_STRATEGY",None)
-            env["BEEFY_VAULT_ADDRESS"] = vault_target
-        env["BEEFY_CHAIN_KEY"] = network
-        env["BEEFY_GAS_TOKEN_SYMBOL"] = cfg["gas_token_symbol"]
-        env["BEEFY_REWARD_TOKEN_SYMBOL"] = cfg["reward_token_symbol"]
-    if not env.get("SIM_GAS_PRICE_WEI") and measured_gas_price: env["SIM_GAS_PRICE_WEI"]=str(measured_gas_price)
-    log(f"[suite:{suite}] start path={test_path}")
-    started=time.monotonic()
-    try:
-        proc=subprocess.run(cmd,cwd=ROOT,env=env,text=True,stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT,timeout=int(os.getenv("FORGE_TIMEOUT_SECONDS","1800")))
-        output=redact(proc.stdout or "")
-        artifact_id=STORE.artifact(run_id,"forge_trace",suite+"-forge-output.log",output[-2_000_000:])
-        (LOG_DIR/(suite+"-forge-output.log")).write_text(output,encoding="utf-8",errors="replace")
-        outcome="passed" if proc.returncode==0 else "failed"
-        if outcome=="passed" and suite=="liquity" and not re.search(r"liquidatable=\d+ at simulated drop",output):
-            outcome="passed_no_candidate"
-        block_match=re.search(r"fork chainid=(\d+) block=(\d+)",output)
-        if not block_match: block_match=re.search(r"fork block=(\d+)",output)
-        chain_id=int(block_match.group(1)) if block_match and len(block_match.groups())>1 else (cfg["chain_id"] if suite=="beefy" else 1 if suite=="liquity" else None)
-        fork_block=int(block_match.group(2)) if block_match and len(block_match.groups())>1 else (int(block_match.group(1)) if block_match else None)
-        gas_match=re.search(r"(?:harvest ok|batchLiquidateTroves ok),? gas~(\d+)",output)
-        reward_match=re.search(r"(?:fee-token|harvester native) delta=(\d+)",output)
-        gas_price_match=re.search(r"simulated gas price wei=(\d+)",output)
-        cost_match=re.search(r"estimated internal gas cost wei=(\d+)",output)
-        reward_wei=int(reward_match.group(1)) if reward_match else None
-        gas_cost_wei=int(cost_match.group(1)) if cost_match else None
-        net_fee_token=(reward_wei-gas_cost_wei)/1e18 if reward_wei is not None and gas_cost_wei is not None else None
-        drop_match=re.search(r"simulated drop bps=(\d+)",output)
-        liquidatable_match=re.search(r"liquidatable=(\d+)",output)
-        preview_match=re.search(r"callReward\(\) preview=(\d+)",output)
-        reward_asset_match=re.search(r"\[reward-asset\] address=(0x[a-fA-F0-9]{40})",output)
-        reward_token_address=reward_asset_match.group(1) if reward_asset_match else None
-        resolved_strategy_match=re.search(r"\[resolved-strategy\] address=(0x[a-fA-F0-9]{40})",output)
-        resolved_strategy=resolved_strategy_match.group(1) if resolved_strategy_match else target
-        reward_decimals_match=re.search(r"\[reward-asset\] decimals=(\d+)",output)
-        reward_token_decimals=int(reward_decimals_match.group(1)) if reward_decimals_match else None
-        STORE.simulation(run_id,{
-          "suite":suite,"chain_key":"ethereum" if suite=="liquity" else network,"chain_id":chain_id,
-          "fork_block":fork_block,"target_address":resolved_strategy if suite=="beefy" else (os.getenv(target_env) if target_env else None),
-          "test_name":test_path,"outcome":outcome,"gas_used":int(gas_match.group(1)) if gas_match else None,
-          "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
-          "estimated_gas_cost_native":(gas_cost_wei/1e18) if gas_cost_wei is not None else None,
-          "native_reward_delta_wei":str(reward_wei) if reward_wei is not None else None,
-          "metrics":{"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),
-                     "forge_test_summary":re.findall(r"(?:Suite result:|Ran \d+ test suite)",output)[-5:],
-                     "simulated_price_drop_bps":int(drop_match.group(1)) if drop_match else None,
-                     "liquidatable_troves":int(liquidatable_match.group(1)) if liquidatable_match else 0 if suite=="liquity" else None,
-                     "actual_liquidation_executed":bool(re.search(r"liquidatable=\d+ at simulated drop",output)) if suite=="liquity" else None,
-                     "no_candidate_reason":"single_trove_guard_or_none_in_scan" if suite=="liquity" and not re.search(r"liquidatable=\d+ at simulated drop",output) else None,
-                     "call_reward_preview_base_units":preview_match.group(1) if preview_match else None,
-                     "reward_token_address":reward_token_address,"reward_token_decimals":reward_token_decimals,"vault_address":vault_target,
-                     "net_fee_token_before_outer_overhead":net_fee_token,
-                     
-                     "economic_scope":"internal-call gas estimate only; USD valuation is stored separately in economic_estimates; excludes transaction intrinsic/outer overhead",
-                     "reward_token_symbol":cfg["reward_token_symbol"] if suite=="beefy" else "WETH","gas_token_symbol":cfg["gas_token_symbol"] if suite=="beefy" else "ETH",
-                     "net_native_equivalent_before_outer_overhead":net_fee_token,
-                     "net_equivalence_assumption":"diagnostic only: reward and gas units are native/wrapped-native; use chain-specific USD valuation for comparison",
-                     "trace_artifact_id":artifact_id}
-        })
-        log(f"[suite:{suite}] {outcome} exit={proc.returncode} duration={time.monotonic()-started:.2f}s artifact={artifact_id}")
-        if proc.returncode: log(f"[suite:{suite}] tail={output[-1800:]}")
-        return {"suite":suite,"outcome":outcome,"exit_code":proc.returncode,"duration_seconds":round(time.monotonic()-started,3),"artifact_id":artifact_id,
-                "fork_block":fork_block,"gas_used":int(gas_match.group(1)) if gas_match else None,
-                "simulated_gas_price_wei":gas_price_match.group(1) if gas_price_match else None,
-                "native_reward_delta_wei":reward_wei,"estimated_gas_cost_wei":gas_cost_wei,"reward_token_address":reward_token_address,"reward_token_decimals":reward_token_decimals,"target_address":resolved_strategy,"vault_address":vault_target}
-    except Exception as exc:
-        err=safe_error(exc); STORE.artifact(run_id,"suite_error",suite+"-error.txt",err)
-        STORE.simulation(run_id,{"suite":suite,"chain_key":network if suite=="beefy" else "ethereum",
-            "chain_id":137 if suite=="beefy" and network=="polygon" else 1 if suite=="beefy" or suite=="liquity" else None,
-            "test_name":test_path,"outcome":"error","metrics":{"error":err}})
-        log(f"[suite:{suite}] ERROR {err}")
-        return {"suite":suite,"outcome":"error","error":err}
 
 def research_cycle():
     """Production research cycle: Polygon RPC + Merkl reward evidence only."""
@@ -534,49 +410,8 @@ def _discovery_layer(run_id, network=None):
 def _market_discovery_layer(run_id, network=None):
     return {"ok":True,"status":"disabled_by_scope","reason":"Cross-DEX pool discovery is disabled; Morpho route quotes use QuoterV2 directly."}
 
-def _base_market_layer(run_id, network=None):
-    return {"ok":True,"status":"disabled_by_scope","reason":"Base chain was removed from KRATOS scope."}
-
-def _opportunity_layer(run_id, network=None):
-    return {"ok":True,"status":"disabled_by_scope","reason":"Generic cross-DEX cycle arbitrage is disabled; Morpho liquidation is the primary strategy."}
-
-def _market_quote_layer(run_id, network=None):
-    return {"ok":True,"status":"disabled_by_scope","reason":"Cross-DEX market quote cataloguing is no longer scheduled."}
-
 def _advanced_research_layer(run_id, network=None):
     return collect_advanced_research(STORE,run_id,include_base_markets=False)
-
-def _economics_layer(run_id, network=None):
-    # Process only fresh simulation evidence; a 15m scheduler tick must not duplicate old estimates.
-    with STORE.connect() as conn:
-        row = conn.execute("""SELECT s.fork_block, s.native_reward_delta_wei,
-            (s.estimated_gas_cost_native::numeric * 1000000000000000000)::numeric(78,0)::text,
-            s.simulated_gas_price_wei::text, s.gas_used, s.metrics->>'reward_token_address', s.metrics->>'reward_token_decimals', s.observed_at
-            FROM simulation_results s
-            WHERE s.suite='beefy' AND s.chain_key=%s AND s.outcome='passed' AND s.fork_block IS NOT NULL
-              AND s.native_reward_delta_wei IS NOT NULL AND s.estimated_gas_cost_native IS NOT NULL
-            ORDER BY s.observed_at DESC LIMIT 1""", (network,)).fetchone()
-        latest_estimate = conn.execute("""SELECT observed_at FROM economic_estimates
-            WHERE opportunity_key='beefy-harvest-caller-reward' AND chain_key=%s
-            ORDER BY observed_at DESC LIMIT 1""", (network,)).fetchone()
-    if not row:
-        return {"ok": True, "skipped": True, "reason": "no successful Beefy fork evidence yet"}
-    if latest_estimate and latest_estimate[0] >= row[7]:
-        return {"ok": True, "skipped": True, "reason": "latest simulation already has an economic estimate"}
-    return collect_beefy_economics(STORE, run_id, beefy_config(network).get("rpc_url"),
-                                   row[0], str(row[1]), str(row[2]), row[3], row[4], network, row[5], int(row[6]) if row[6] is not None else None)
-
-def _deep_verification_layer(run_id, network=None):
-    rpc_rows = collect_rpc(STORE, run_id)
-    gas_row = next((r for r in rpc_rows if r.get("chain_key") == network and r.get("gas_price_wei")), None)
-    measured_gas = gas_row.get("gas_price_wei") if gas_row else None
-    beefy_result = run_forge(run_id, "beefy", "test/BeefyHarvest.t.sol", "BEEFY_RPC_URL", "BEEFY_STRATEGY", measured_gas, network)
-    results = [beefy_result]
-    results.append(run_forge(run_id, "liquity", "test/LiquityLiquidate.t.sol", "MAINNET_RPC_URL") if network=="ethereum" else {"suite":"liquity","outcome":"skipped","reason":"Liquity V2 suite is Ethereum-specific","chain_key":"ethereum"})
-    beefy_ok=beefy_result.get("outcome") in ("passed","passed_no_candidate")
-    liquity=results[1]
-    liquity_ok=liquity.get("outcome") in ("passed","passed_no_candidate","skipped")
-    return {"ok": beefy_ok and liquity_ok, "active_chain":network, "suites": results}
 
 def _continuous_block_received(block_number, block_hash, mode):
     """A new Polygon block is the trigger; source adapters are debounced in seconds."""
