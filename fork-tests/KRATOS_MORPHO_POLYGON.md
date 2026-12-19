@@ -62,7 +62,7 @@ The contract does not discover borrowers, compute health, quote routes, estimate
 
 ## Submission and receipt safety
 
-A private Polygon transaction endpoint is preferred. If none is configured, public Polygon RPC fallback is available behind `KRATOS_ALLOW_PUBLIC_TX_FALLBACK`. Public fallback exposes the signed transaction to the public mempool and can increase liquidation competition/front-running risk.
+A private Polygon transaction endpoint is required by default. Public Polygon RPC fallback is disabled unless `KRATOS_ALLOW_PUBLIC_TX_FALLBACK=true` is explicitly set. Public fallback exposes signed transactions to the public mempool and increases liquidation competition/front-running risk.
 
 Every broadcast transaction hash is stored immediately as `broadcast_pending`. The worker reconciles pending receipts before initiating another live Morpho transaction. A timeout does not discard the hash or permit an untracked retry.
 
@@ -72,7 +72,7 @@ Every broadcast transaction hash is stored immediately as `broadcast_pending`. T
 - The owner address is derived from the configured Polygon execution key at runtime.
 - Deployment requires the deployment feature flag, authenticated control request, exact confirmation, sufficient POL and Polygon chain verification.
 - Live Morpho execution has a separate `KRATOS_MORPHO_EXECUTION_ENABLED` flag and defaults to false.
-- The contract owner must allowlist loan, collateral and route assets before execution.
-- The worker auto-approves a market off-chain only after a positive net plan; this does not modify on-chain permissions or activate broadcasting.
+- The contract deploys paused. The owner must allowlist loan, collateral and route assets and explicitly allowlist each market on-chain before unpausing.
+- The planner never auto-approves markets. A positive estimate is evidence for operator review, not authorization.
 
 No contract has been deployed or live transaction submitted by the forensic remediation branch.
