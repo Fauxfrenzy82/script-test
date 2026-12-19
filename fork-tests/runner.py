@@ -407,9 +407,6 @@ _LAST_DISCOVERY_FINGERPRINT = None
 def _discovery_layer(run_id, network=None):
     return {"ok":True,"status":"disabled_by_scope","reason":"Full multi-chain cataloguing is not part of Polygon Morpho execution."}
 
-def _market_discovery_layer(run_id, network=None):
-    return {"ok":True,"status":"disabled_by_scope","reason":"Cross-DEX pool discovery is disabled; Morpho route quotes use QuoterV2 directly."}
-
 def _advanced_research_layer(run_id, network=None):
     return collect_advanced_research(STORE,run_id,include_base_markets=False)
 
