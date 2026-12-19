@@ -348,14 +348,11 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  gas_wei=int(receipt.gasUsed)*int(receipt.effectiveGasPrice)
  if not events:
   with store.connect() as conn:
-   conn.execute("""INSERT INTO morpho_liquidation_attempts
-    (market_id,borrower_address,status,tx_hash,block_number,gas_used,gas_cost_wei,contract_address,
-     repay_shares,repay_assets,flash_loan_amount,evidence)
-    VALUES(%s,%s,'confirmed_unverified',%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
-    ON CONFLICT(tx_hash) DO NOTHING""",
-    (market_id,borrower,tx_hex,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),
-     executor.address,str(repay_shares),str(repay_assets),str(flash_amount),
-     json.dumps({"reason":"missing LiquidationExecuted event"})))
+   conn.execute("""UPDATE morpho_liquidation_attempts SET status='confirmed_unverified',
+    block_number=%s,gas_used=%s,gas_cost_wei=%s,
+    evidence=evidence || %s::jsonb WHERE tx_hash=%s""",
+    (int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),
+     json.dumps({"reason":"missing LiquidationExecuted event"}),tx_hex))
   return {"status":"confirmed_unverified","tx_hash":tx_hex,"counts_toward_ten":False}
  event_args=events[0]["args"]
  gross=int(event_args["grossProfit"])
