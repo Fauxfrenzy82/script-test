@@ -457,11 +457,10 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
 
 def configure_morpho_allowlist(store, assets: list[str], allowed: bool = True) -> dict[str, Any]:
  if not assets or len(assets)>50: raise ValueError("Provide 1 to 50 explicit token addresses")
- rpc=os.getenv("POLYGON_RPC_URL"); key,_key_source=resolve_polygon_execution_key()
+ key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
- if not rpc or not key or not address: raise RuntimeError("Missing Polygon RPC, signer or executor")
- w3=Web3(Web3.HTTPProvider(rpc,request_kwargs={"timeout":15}))
- if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID: raise RuntimeError("Polygon RPC/chain check failed")
+ if not key or not address: raise RuntimeError("Missing Polygon signer or executor")
+ w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,))
  account=w3.eth.account.from_key(key)
  executor=w3.eth.contract(address=Web3.to_checksum_address(address),abi=EXECUTOR_ABI)
  if executor.functions.owner().call().lower()!=account.address.lower(): raise RuntimeError("Signer is not executor owner")
