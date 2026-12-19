@@ -27,7 +27,8 @@ class AaveDiscoveryTests(unittest.TestCase):
     def test_public_rpc_fallbacks_use_current_verified_polygon_endpoints(self):
         self.assertIn("https://polygon-bor-rpc.publicnode.com", POLYGON_RPC_FALLBACKS)
         self.assertIn("https://polygon.drpc.org", POLYGON_RPC_FALLBACKS)
-        self.assertIn("https://rpcfree.com/polygon-rpc", POLYGON_RPC_FALLBACKS)
+        self.assertIn("https://polygon-rpc.com", POLYGON_RPC_FALLBACKS)
+        self.assertIn("https://polygon.llamarpc.com", POLYGON_RPC_FALLBACKS)
 
     def test_borrow_log_extracts_on_behalf_of_not_user(self):
         borrower="0x"+"12"*20
