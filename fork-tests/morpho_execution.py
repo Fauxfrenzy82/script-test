@@ -392,6 +392,111 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   "gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"realized_net_profit_usd":str(net_usd),
   "counts_toward_ten":net_usd>0}
 
+def reconcile_pending_morpho_attempts(store,w3,limit=25):
+ pending=[]
+ with store.connect() as conn, conn.cursor() as cur:
+  cur.execute("""SELECT tx_hash,market_id,borrower_address,contract_address,evidence
+   FROM morpho_liquidation_attempts WHERE status='broadcast_pending'
+   ORDER BY created_at ASC LIMIT %s""",(max(1,min(100,int(limit))),))
+  pending=cur.fetchall()
+ reconciled=[]
+ confirmations=max(1,min(12,int(os.getenv("MORPHO_RECEIPT_CONFIRMATIONS","3"))))
+ for tx_hash,market_id,borrower,contract_address,evidence in pending:
+  try:
+   receipt=w3.eth.get_transaction_receipt(tx_hash)
+  except Exception:
+   receipt=None
+  if receipt is None:
+   try:
+    tx=w3.eth.get_transaction(tx_hash)
+   except Exception:
+    tx=None
+   if tx is None and isinstance(evidence,dict):
+    signer=evidence.get("signer")
+    nonce=evidence.get("nonce")
+    if signer and nonce is not None:
+     try:
+      latest_nonce=int(w3.eth.get_transaction_count(Web3.to_checksum_address(signer),"latest"))
+      if latest_nonce>int(nonce):
+       with store.connect() as conn:
+        conn.execute("""UPDATE morpho_liquidation_attempts SET status='submission_unknown',
+         evidence=evidence || %s::jsonb WHERE tx_hash=%s""",
+         (json.dumps({"reconciliation":"nonce advanced but transaction/receipt unavailable"}),tx_hash))
+       reconciled.append({"tx_hash":str(tx_hash),"status":"submission_unknown"})
+     except Exception:
+      pass
+   continue
+  try:
+   if int(w3.eth.block_number)<int(receipt.blockNumber)+confirmations-1:
+    continue
+   canonical=w3.eth.get_transaction_receipt(tx_hash)
+   if canonical is None or canonical.blockHash!=receipt.blockHash:
+    continue
+   receipt=canonical
+   gas_wei=int(receipt.gasUsed)*int(receipt.effectiveGasPrice)
+   if int(receipt.status)!=1:
+    with store.connect() as conn:
+     conn.execute("""UPDATE morpho_liquidation_attempts SET status='reverted',
+      block_number=%s,gas_used=%s,gas_cost_wei=%s,evidence=evidence || %s::jsonb
+      WHERE tx_hash=%s""",
+      (int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),
+       json.dumps({"reconciled":True,"receipt_status":0}),tx_hash))
+    _candidate_status(store,market_id,borrower,"execution_reverted")
+    reconciled.append({"tx_hash":str(tx_hash),"status":"reverted","gas_cost_wei":str(gas_wei)})
+    continue
+   executor=w3.eth.contract(address=Web3.to_checksum_address(contract_address),abi=EXECUTOR_ABI)
+   events=executor.events.LiquidationExecuted().process_receipt(receipt)
+   if len(events)!=1:
+    with store.connect() as conn:
+     conn.execute("""UPDATE morpho_liquidation_attempts SET status='confirmed_unverified',
+      block_number=%s,gas_used=%s,gas_cost_wei=%s,evidence=evidence || %s::jsonb
+      WHERE tx_hash=%s""",
+      (int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),
+       json.dumps({"reconciled":True,"reason":"missing or ambiguous liquidation event"}),tx_hash))
+    reconciled.append({"tx_hash":str(tx_hash),"status":"confirmed_unverified"})
+    continue
+   args=events[0]["args"]
+   gross=int(args["grossProfit"])
+   actual_repaid=int(args["assetsRepaid"])
+   actual_seized=int(args["collateralSeized"])
+   actual_output=int(args["swapOutput"])
+   evidence=evidence if isinstance(evidence,dict) else {}
+   debt=Web3.to_checksum_address(evidence["debt_token"])
+   decimals=int(evidence.get("debt_token_decimals",18))
+   debt_usd=Decimal(str(evidence.get("pretrade_debt_usd","0")))
+   native_usd=Decimal(str(evidence.get("pretrade_native_usd","0")))
+   price_basis="pretrade_consistent_pair_fallback"
+   try:
+    debt_usd=_price_usd(debt)
+    native_usd=_price_usd(WMATIC)
+    price_basis="post_receipt_consistent_pair"
+   except Exception:
+    if debt_usd<=0 or native_usd<=0:
+     raise RuntimeError("no consistent USD price pair available for receipt reconciliation")
+   gas_usd=Decimal(gas_wei)/Decimal(10**18)*native_usd
+   gross_usd=Decimal(gross)/Decimal(10**decimals)*debt_usd
+   net_usd=gross_usd-gas_usd
+   status="confirmed" if net_usd>0 else "confirmed_unprofitable"
+   with store.connect() as conn:
+    conn.execute("""UPDATE morpho_liquidation_attempts SET status=%s,block_number=%s,
+     gas_used=%s,gas_cost_wei=%s,gross_profit_token=%s,net_profit_usd=%s,
+     assets_repaid=%s,collateral_seized=%s,swap_output=%s,
+     evidence=evidence || %s::jsonb WHERE tx_hash=%s""",
+     (status,int(receipt.blockNumber),int(receipt.gasUsed),str(gas_wei),str(gross),str(net_usd),
+      str(actual_repaid),str(actual_seized),str(actual_output),
+      json.dumps({"reconciled":True,"gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),
+       "realized_net_profit_usd":str(net_usd),"price_basis":price_basis}),tx_hash))
+   _candidate_status(store,market_id,borrower,"executed" if net_usd>0 else "executed_unprofitable")
+   reconciled.append({"tx_hash":str(tx_hash),"status":status,"realized_net_profit_usd":str(net_usd)})
+  except Exception as exc:
+   reconciled.append({"tx_hash":str(tx_hash),"status":"reconciliation_error","error":type(exc).__name__,
+                      "message":redact_secrets(exc)[:200]})
+ with store.connect() as conn, conn.cursor() as cur:
+  cur.execute("SELECT count(*) FROM morpho_liquidation_attempts WHERE status='broadcast_pending'")
+  remaining=int(cur.fetchone()[0])
+ return {"checked":len(pending),"reconciled":reconciled,"pending_remaining":remaining}
+
+
 def execute_morpho_candidates(store, limit=50):
  enabled=_truth("KRATOS_MORPHO_EXECUTION_ENABLED")
  readiness=morpho_execution_readiness(store,require_execution_enabled=enabled,require_private_submission=enabled)
