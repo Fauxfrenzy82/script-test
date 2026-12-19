@@ -9,15 +9,25 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         self.assertIn("advanced_research", runner.SCHEDULE)
         self.assertGreaterEqual(runner.SCHEDULE["advanced_research"], 1800)
 
-    def test_polygon_opportunity_scanner_has_an_independent_two_minute_schedule(self):
-        self.assertIn("opportunities", runner.SCHEDULE)
-        self.assertEqual(runner.SCHEDULE["opportunities"], 120)
-        self.assertIn("opportunities", runner.LAYER_LOCKS)
+    def test_cross_dex_opportunity_scanner_is_absent_from_runtime(self):
+        self.assertNotIn("opportunities", runner.SCHEDULE)
+        self.assertNotIn("opportunities", runner.LAYER_LOCKS)
+        self.assertFalse(hasattr(runner,"_opportunity_layer"))
 
-    def test_scheduler_wires_opportunity_layer(self):
+    def test_scheduler_has_no_cross_dex_opportunity_operation(self):
         import inspect
         source = inspect.getsource(runner.scheduler)
-        self.assertIn('"opportunities": _opportunity_layer', source)
+        self.assertNotIn("opportunities", source)
+
+    def test_morpho_scanning_runs_only_on_continuous_block_lane(self):
+        self.assertNotIn("morpho_liquidations",runner.SCHEDULE)
+        self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_liquidations"],30)
+        self.assertIn("morpho_liquidations",runner.LAYER_LOCKS)
+        import inspect
+        self.assertIn('"morpho_liquidations": _morpho_liquidation_layer',
+                      inspect.getsource(runner._continuous_block_received))
+        self.assertNotIn('"morpho_liquidations": _morpho_liquidation_layer',
+                         inspect.getsource(runner.scheduler))
 
     def test_aave_liquidation_discovery_has_independent_two_minute_schedule(self):
         self.assertIn("aave_liquidations", runner.SCHEDULE)
@@ -28,16 +38,15 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         import inspect
         self.assertIn('"aave_liquidations": _aave_liquidation_layer', inspect.getsource(runner.scheduler))
 
-    def test_polygon_market_discovery_refresh_has_five_minute_schedule(self):
-        self.assertIn("market_discovery", runner.SCHEDULE)
-        self.assertEqual(runner.SCHEDULE["market_discovery"], 300)
-        self.assertIn("market_discovery", runner.LAYER_LOCKS)
+    def test_cross_dex_market_discovery_is_absent_from_runtime(self):
+        self.assertNotIn("market_discovery", runner.SCHEDULE)
+        self.assertNotIn("market_discovery", runner.LAYER_LOCKS)
+        self.assertFalse(hasattr(runner,"_market_discovery_layer"))
 
-    def test_scheduler_wires_market_discovery_before_opportunity_scanning(self):
+    def test_scheduler_has_no_cross_dex_market_discovery_operation(self):
         import inspect
         source = inspect.getsource(runner.scheduler)
-        self.assertIn('"market_discovery": _market_discovery_layer', source)
-        self.assertIn('"opportunities": _opportunity_layer', source)
+        self.assertNotIn("market_discovery", source)
 
     def test_strategy_activation_is_disabled_by_default_and_scheduled(self):
         import os
@@ -52,8 +61,8 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
     def test_strategy_activation_uses_contract_deployment_target_keys(self):
         import inspect
         source=inspect.getsource(runner._strategy_activation_layer)
-        self.assertIn('("aave","AAVE","KRATOS_AAVE_AUTO_DEPLOY")',source)
-        self.assertIn('("morpho_arbitrage","MORPHO_ARB","KRATOS_MORPHO_ARB_AUTO_DEPLOY")',source)
+        self.assertIn('("aave","aave","KRATOS_AAVE_AUTO_DEPLOY")',source)
+        self.assertNotIn('morpho_arbitrage',source)
         self.assertIn('deployment_readiness(deploy_kind)',source)
 
     def test_scheduler_wires_guarded_strategy_activation(self):

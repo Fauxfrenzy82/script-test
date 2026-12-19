@@ -5,6 +5,7 @@ strategy contract, reads callReward(), simulates the exact harvest entry point,
 and persists conservative gas-adjusted caller economics.
 """
 from __future__ import annotations
+from security_utils import redact_secrets
 
 import json
 import os
@@ -262,20 +263,11 @@ def _simulate_harvest(strategy, wallet: str, web3) -> tuple[str, int]:
 def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
     """Scan active Polygon Beefy vaults and persist caller-fee simulations only."""
     from web3 import Web3
-    from web3.middleware import ExtraDataToPOAMiddleware
+    from polygon_rpc import connect_polygon_web3
 
-    rpc_url = (os.getenv("POLYGON_RPC_URL") or "").strip()
-    if not rpc_url:
-        return {"ok": False, "status": "rpc_not_configured", "chain_id": POLYGON_CHAIN_ID}
     try:
+        web3, rpc_source = connect_polygon_web3(timeout=18)
         wallet = _wallet_address()
-        web3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 18}))
-        if not web3.is_connected():
-            raise ConnectionError("Polygon RPC connection failed")
-        if int(web3.eth.chain_id) != POLYGON_CHAIN_ID:
-            raise ValueError("Polygon RPC chain ID mismatch")
-        # Normalize Polygon Bor's extended consensus extraData before block decoding.
-        web3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
         native_price = _native_price()
         gas_price = int(web3.eth.gas_price)
         block = web3.eth.get_block("latest")
@@ -326,7 +318,6 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
         limit = max(1, min(150, int(os.getenv("POLYGON_BEEFY_SCAN_LIMIT", "80"))))
         candidates = candidates[:limit]
         min_net = _decimal(os.getenv("KRATOS_MIN_HARVEST_NET_USD", "0.05")) or Decimal("0.05")
-        min_multiple = _decimal(os.getenv("KRATOS_MIN_HARVEST_NET_GAS_MULTIPLE", "1.5")) or Decimal("1.5")
         assessments = []
         errors = []
         if databarn_error:
@@ -383,12 +374,12 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
                         row["gas_cost_usd"] = str(economics["gas_cost_usd"])
                         row["expected_net_usd"] = str(economics["net_usd"])
                         multiple = economics["gross_usd"] / economics["gas_cost_usd"] if economics["gas_cost_usd"] else Decimal("0")
-                        if economics["net_usd"] >= min_net and multiple >= min_multiple:
+                        if economics["net_usd"] > 0 and economics["net_usd"] >= min_net:
                             row["verdict"] = "candidate"
-                            row["reason"] = "positive conservative caller-fee estimate"
+                            row["reason"] = "positive conservative caller-fee estimate after gas"
                         else:
                             row["verdict"] = "uneconomic"
-                            row["reason"] = "caller fee does not clear net-value and gross/gas thresholds"
+                            row["reason"] = "caller fee does not clear the positive net-value threshold after gas"
                         row["evidence"]["gross_to_gas_multiple"] = str(multiple)
                     else:
                         row["simulation_status"] = "unpriced"
@@ -425,9 +416,10 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
             "hod_unknown_candidate_count": sum(1 for item in candidates_out if item.get("opportunity_class") == "caller_reward_verified_hod_unknown"),
             "priced_count": sum(1 for r in assessments if r["expected_net_usd"] is not None),
             "persisted": persisted, "native_price_usd": str(native_price) if native_price is not None else None,
-            "gas_price_wei": str(gas_price), "top_candidates": candidates_out[:10], "errors": errors[:20],
+            "gas_price_wei": str(gas_price), "rpc_source":"configured" if rpc_source == (os.getenv("POLYGON_RPC_URL") or "").strip() else "public_fallback",
+        "top_candidates": candidates_out[:10], "errors": errors[:20],
             "broadcast": False, "transactions_submitted": False,
         }
     except Exception as exc:
-        return {"ok": False, "status": "scan_failed", "error": type(exc).__name__ + ": " + str(exc)[:500],
+        return {"ok": False, "status": "scan_failed", "error": type(exc).__name__ + ": " + redact_secrets(exc)[:500],
                 "chain": "polygon", "chain_id": POLYGON_CHAIN_ID, "broadcast": False}

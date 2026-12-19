@@ -20,7 +20,11 @@ class StrategyAdminTests(unittest.TestCase):
     def test_strategy_names_map_to_deployment_controller_keys(self):
         self.assertEqual(_deployment_key("aave"),"AAVE")
         self.assertEqual(_deployment_key("morpho"),"MORPHO")
-        self.assertEqual(_deployment_key("morpho_arbitrage"),"MORPHO_ARB")
+        self.assertNotEqual(_deployment_key("morpho_arbitrage"),"MORPHO_ARB")
+
+    def test_cross_dex_arbitrage_is_not_a_supported_deployment_target(self):
+        import contract_deployment
+        self.assertNotIn("morpho_arbitrage",contract_deployment.TARGETS)
 
     def test_empty_reserve_list_produces_no_allowlist(self):
         self.assertEqual(_select_curated_reserve_assets([]),[])

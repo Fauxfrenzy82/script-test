@@ -227,6 +227,11 @@ def _json_safe(value: Any):
         return item
     return json.loads(json.dumps(clean(value), default=str, allow_nan=False))
 
+def protocol_observation_key(source, chain_key, protocol, product_id):
+    raw = "|".join(str(value or "") for value in (source, chain_key, protocol, product_id)).encode()
+    return hashlib.md5(raw).hexdigest()
+
+
 class ResearchStore:
     def __init__(self, dsn: str | None = None):
         self.dsn = dsn or os.environ.get("DATABASE_URL")
@@ -303,10 +308,21 @@ class ResearchStore:
             row=cur.fetchone()
             return int(row[0]) if row else 0
 
+    def require_neon_storage_headroom(self, operation: str):
+        threshold=max(1,int(os.getenv("KRATOS_NEON_WRITE_LIMIT_BYTES","900000000")))
+        current=self.database_size_bytes()
+        if current>=threshold:
+            raise RuntimeError(
+                f"Neon storage safety gate blocked {operation}: database size "
+                f"{current} bytes is at/above write threshold {threshold} bytes; "
+                "enable the external evidence archive or archive legacy evidence first"
+            )
+
     def artifact(self, run_id: str, artifact_type: str, name: str, content: str) -> int:
         # Preserve complete evidence in object storage; PostgreSQL keeps searchable metadata and a preview.
         original_content=content
         encoded=original_content.encode("utf-8","replace")
+        original_byte_length=len(encoded)
         digest=hashlib.sha256(encoded).hexdigest()
         observed=utcnow()
         storage_backend=None
@@ -321,6 +337,7 @@ class ResearchStore:
                 storage_backend=stored["backend"]
                 object_key=stored["object_key"]
             else:
+                self.require_neon_storage_headroom("database-only raw artifact write")
                 max_bytes=max(32768,int(os.getenv("RAW_ARTIFACT_MAX_BYTES","262144")))
                 if len(encoded)>max_bytes:
                     original_content="[TRUNCATED FOR STORAGE BUDGET; original_bytes="+str(len(encoded))+"]\\n"+encoded[-max_bytes:].decode("utf-8","replace")
@@ -335,7 +352,7 @@ class ResearchStore:
             cur.execute("""INSERT INTO raw_artifacts
                 (run_id, observed_at, artifact_type, artifact_name, content_sha256, byte_length, content_text, storage_backend, object_key)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING artifact_id""",
-                (run_id,observed,artifact_type,name,digest,len(encoded),preview,storage_backend,object_key))
+                (run_id,observed,artifact_type,name,digest,original_byte_length,preview,storage_backend,object_key))
             artifact_id=cur.fetchone()[0]
             conn.commit()
             return artifact_id
@@ -556,7 +573,7 @@ class ResearchStore:
             source=row.get("source") or ""
             chain=row.get("chain_key") or ""
             product=row.get("product_id") or ""
-            observation_key=hashlib.md5((source+"|"+chain+"|"+product).encode()).hexdigest()
+            observation_key=protocol_observation_key(source,chain,row.get("protocol"),product)
             record={"run_id":run_id,"observed_at":observed.isoformat(),"source":source,
                 "chain_key":row.get("chain_key"),"protocol":row.get("protocol"),
                 "product_id":row.get("product_id"),"contract_address":row.get("contract_address"),
@@ -568,6 +585,24 @@ class ResearchStore:
                 row.get("product_id"),row.get("contract_address"),row.get("status"),row.get("tvl_usd"),
                 row.get("apy"),row.get("apr"),row.get("last_harvest_block"),Jsonb(payload),digest,observation_key))
         if not prepared:return 0
+
+        # Do not archive or rewrite an unchanged snapshot on every scan. Neon keeps
+        # the latest row per observation key; R2 receives only genuinely changed payloads.
+        changed=[]
+        with self.connect() as conn, conn.cursor() as cur:
+            for row in prepared:
+                cur.execute("SELECT payload_sha256 FROM protocol_observations WHERE observation_key=%s",
+                            (row[14],))
+                previous=cur.fetchone()
+                if previous and previous[0] == row[13]:
+                    continue
+                changed.append(row)
+        prepared=changed
+        if not prepared:
+            return 0
+        changed_keys={row[14] for row in prepared}
+        archive_rows=[record for record in archive_rows if record["observation_key"] in changed_keys]
+
         try:
             from storage_archive import EvidenceArchive
             archive=EvidenceArchive()
@@ -598,7 +633,9 @@ class ResearchStore:
         except Exception as exc:
             raise RuntimeError("Protocol evidence archive failed; refusing unarchived history write: "+type(exc).__name__) from exc
 
-        # Compatibility mode: without object storage, keep the previous bounded 24-hour deduplication.
+        # Compatibility mode: without object storage, keep the previous bounded 24-hour deduplication,
+        # but never grow a Neon database that is already near its hard storage ceiling.
+        self.require_neon_storage_headroom("database-only protocol observation write")
         inserted=0
         with self.connect() as conn, conn.cursor() as cur:
             for row in prepared:
@@ -607,9 +644,9 @@ class ResearchStore:
                   SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
                   WHERE NOT EXISTS (SELECT 1 FROM protocol_observations
                     WHERE source=%s AND chain_key IS NOT DISTINCT FROM %s
-                      AND product_id IS NOT DISTINCT FROM %s AND payload_sha256=%s
+                      AND protocol IS NOT DISTINCT FROM %s AND product_id IS NOT DISTINCT FROM %s AND payload_sha256=%s
                       AND observed_at>now()-interval '24 hours')""",
-                  tuple(row[:14])+(row[2],row[3],row[5],row[13]))
+                  tuple(row[:14])+(row[2],row[3],row[4],row[5],row[13]))
                 inserted+=max(0,cur.rowcount)
             conn.commit()
         return inserted

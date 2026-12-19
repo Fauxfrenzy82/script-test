@@ -56,6 +56,15 @@ interface IUniswapV3RouterMorphoKratos {
     }
 
     function exactInputSingle(ExactInputSingleParams calldata params) external payable returns (uint256 amountOut);
+
+    struct ExactInputParams {
+        bytes path;
+        address recipient;
+        uint256 deadline;
+        uint256 amountIn;
+        uint256 amountOutMinimum;
+    }
+    function exactInput(ExactInputParams calldata params) external payable returns (uint256 amountOut);
 }
 
 contract KratosMorphoLiquidator {
@@ -64,11 +73,14 @@ contract KratosMorphoLiquidator {
 
     IMorphoBlueKratos public immutable morpho;
     IUniswapV3RouterMorphoKratos public immutable swapRouter;
+    uint256 public constant MAX_GAS_PRICE_WEI = 300 gwei;
+
     address public owner;
     address public pendingOwner;
     bool public paused;
 
     mapping(address => bool) public allowedAsset;
+    mapping(bytes32 => bool) public allowedMarket;
 
     // 1 = idle, 2 = a Morpho flash-loan callback is expected.
     uint256 private _guard = 1;
@@ -90,6 +102,9 @@ contract KratosMorphoLiquidator {
         uint256 minProfit;
         uint24 uniswapFee;
         uint256 deadline;
+        // Packed Uniswap V3 path: token(20) + fee(3) + token(20) per hop.
+        // Empty path retains backwards-compatible exactInputSingle execution.
+        bytes swapPath;
     }
 
     error Unauthorized();
@@ -109,6 +124,8 @@ contract KratosMorphoLiquidator {
     error InsufficientProfit(uint256 actual, uint256 minimum);
     error TokenCallFailed(address token, bytes4 selector);
     error InvalidAddress();
+    error ProfitTransferMismatch();
+    error GasPriceTooHigh();
 
     event LiquidationExecuted(
         bytes32 indexed marketId,
@@ -119,9 +136,10 @@ contract KratosMorphoLiquidator {
         uint256 assetsRepaid,
         uint256 collateralSeized,
         uint256 swapOutput,
-        uint256 netProfit
+        uint256 grossProfit
     );
     event AssetPermissionChanged(address indexed asset, bool allowed);
+    event MarketPermissionChanged(bytes32 indexed marketId, bool allowed);
     event PauseChanged(bool paused);
     event OwnershipTransferStarted(address indexed currentOwner, address indexed pendingOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
@@ -141,13 +159,33 @@ contract KratosMorphoLiquidator {
         morpho = IMorphoBlueKratos(morphoAddress);
         swapRouter = IUniswapV3RouterMorphoKratos(routerAddress);
         owner = initialOwner;
+        paused = true;
         emit OwnershipTransferred(address(0), initialOwner);
+        emit PauseChanged(true);
     }
 
     function setAssetAllowed(address asset, bool allowed) external onlyOwner {
-        if (asset == address(0)) revert InvalidAddress();
+        if (asset == address(0) || (allowed && asset.code.length == 0)) revert InvalidAddress();
         allowedAsset[asset] = allowed;
         emit AssetPermissionChanged(asset, allowed);
+    }
+
+    function setMarketAllowed(bytes32 marketId, bool allowed) external onlyOwner {
+        if (allowed) {
+            (address loanToken,address collateralToken,address oracle,address irm,uint256 lltv) =
+                morpho.idToMarketParams(marketId);
+            if (
+                loanToken == address(0) || collateralToken == address(0) ||
+                oracle == address(0) || irm == address(0) || lltv == 0 ||
+                loanToken == collateralToken || loanToken.code.length == 0 ||
+                collateralToken.code.length == 0 || oracle.code.length == 0 ||
+                irm.code.length == 0 || marketId != keccak256(abi.encode(
+                    IMorphoBlueKratos.MarketParams(loanToken,collateralToken,oracle,irm,lltv)
+                ))
+            ) revert InvalidMarket();
+        }
+        allowedMarket[marketId] = allowed;
+        emit MarketPermissionChanged(marketId, allowed);
     }
 
     function setAssetsAllowed(address[] calldata assets, bool allowed) external onlyOwner {
@@ -182,6 +220,7 @@ contract KratosMorphoLiquidator {
     function executeLiquidation(LiquidationPlan calldata plan) external onlyOwner {
         if (block.chainid != POLYGON_CHAIN_ID) revert UnsupportedChain(block.chainid);
         if (paused) revert Paused();
+        if (tx.gasprice > MAX_GAS_PRICE_WEI) revert GasPriceTooHigh();
         if (_guard != 1) revert Busy();
         _validatePlan(plan);
 
@@ -213,6 +252,17 @@ contract KratosMorphoLiquidator {
         _activeBaselineDebt = 0;
         _activeBaselineCollateral = 0;
         _executionNonce++;
+
+        // Reject fee-on-transfer or otherwise non-standard debt tokens: the owner must
+        // receive the exact measured surplus and the executor must retain only its baseline.
+        uint256 ownerBalanceBefore = IERC20MorphoKratos(debt).balanceOf(owner);
+        _safeTransfer(debt, owner, profit);
+        uint256 ownerBalanceAfter = IERC20MorphoKratos(debt).balanceOf(owner);
+        if (
+            ownerBalanceAfter < ownerBalanceBefore ||
+            ownerBalanceAfter - ownerBalanceBefore != profit ||
+            IERC20MorphoKratos(debt).balanceOf(address(this)) != baselineDebt
+        ) revert ProfitTransferMismatch();
 
         bytes32 marketId = keccak256(abi.encode(plan.market));
         emit LiquidationExecuted(
@@ -268,18 +318,31 @@ contract KratosMorphoLiquidator {
 
         uint256 debtBeforeSwap = IERC20MorphoKratos(debt).balanceOf(address(this));
         _forceApprove(collateral, address(swapRouter), collateralReceived);
-        uint256 reportedOutput = swapRouter.exactInputSingle(
-            IUniswapV3RouterMorphoKratos.ExactInputSingleParams({
-                tokenIn: collateral,
-                tokenOut: debt,
-                fee: plan.uniswapFee,
-                recipient: address(this),
-                deadline: plan.deadline,
-                amountIn: collateralReceived,
-                amountOutMinimum: plan.amountOutMinimum,
-                sqrtPriceLimitX96: 0
-            })
-        );
+        uint256 reportedOutput;
+        if (plan.swapPath.length == 0) {
+            reportedOutput = swapRouter.exactInputSingle(
+                IUniswapV3RouterMorphoKratos.ExactInputSingleParams({
+                    tokenIn: collateral,
+                    tokenOut: debt,
+                    fee: plan.uniswapFee,
+                    recipient: address(this),
+                    deadline: plan.deadline,
+                    amountIn: collateralReceived,
+                    amountOutMinimum: plan.amountOutMinimum,
+                    sqrtPriceLimitX96: 0
+                })
+            );
+        } else {
+            reportedOutput = swapRouter.exactInput(
+                IUniswapV3RouterMorphoKratos.ExactInputParams({
+                    path: plan.swapPath,
+                    recipient: address(this),
+                    deadline: plan.deadline,
+                    amountIn: collateralReceived,
+                    amountOutMinimum: plan.amountOutMinimum
+                })
+            );
+        }
         _forceApprove(collateral, address(swapRouter), 0);
 
         uint256 debtAfterSwap = IERC20MorphoKratos(debt).balanceOf(address(this));
@@ -324,17 +387,25 @@ contract KratosMorphoLiquidator {
             plan.market.lltv == 0 || plan.repaidShares == 0 ||
             plan.flashLoanAmount == 0 || plan.amountOutMinimum == 0 || plan.minProfit == 0
         ) revert InvalidPlan();
-        if (!allowedAsset[plan.market.loanToken]) revert AssetNotAllowed(plan.market.loanToken);
-        if (!allowedAsset[plan.market.collateralToken]) revert AssetNotAllowed(plan.market.collateralToken);
         if (
-            plan.uniswapFee != 100 && plan.uniswapFee != 500 &&
-            plan.uniswapFee != 3000 && plan.uniswapFee != 10000
-        ) revert InvalidPlan();
+            plan.market.loanToken.code.length == 0 || plan.market.collateralToken.code.length == 0 ||
+            !allowedAsset[plan.market.loanToken]
+        ) revert AssetNotAllowed(plan.market.loanToken);
+        if (!allowedAsset[plan.market.collateralToken]) revert AssetNotAllowed(plan.market.collateralToken);
+        if (plan.swapPath.length == 0) {
+            if (
+                plan.uniswapFee != 100 && plan.uniswapFee != 500 &&
+                plan.uniswapFee != 3000 && plan.uniswapFee != 10000
+            ) revert InvalidPlan();
+        } else {
+            _validateSwapPath(plan.swapPath, plan.market.collateralToken, plan.market.loanToken);
+        }
         if (plan.deadline < block.timestamp || plan.deadline > block.timestamp + MAX_DEADLINE_WINDOW) {
             revert InvalidPlan();
         }
 
         bytes32 id = keccak256(abi.encode(plan.market));
+        if (!allowedMarket[id]) revert InvalidMarket();
         (
             address loanToken, address collateralToken, address oracle, address irm, uint256 lltv
         ) = morpho.idToMarketParams(id);
@@ -344,6 +415,38 @@ contract KratosMorphoLiquidator {
         ) revert InvalidMarket();
         (,, uint128 totalBorrowAssets, uint128 totalBorrowShares,,) = morpho.market(id);
         if (totalBorrowAssets == 0 || totalBorrowShares == 0) revert InvalidMarket();
+    }
+
+    function _validateSwapPath(bytes memory path, address expectedInput, address expectedOutput) private view {
+        uint256 length = path.length;
+        if (length < 43 || (length - 20) % 23 != 0) revert InvalidPlan();
+        uint256 hops = (length - 20) / 23;
+        if (hops == 0 || hops > 3) revert InvalidPlan();
+        if (_pathAddress(path, 0) != expectedInput || _pathAddress(path, hops * 23) != expectedOutput) {
+            revert InvalidPlan();
+        }
+        for (uint256 i; i <= hops; ++i) {
+            address token = _pathAddress(path, i * 23);
+            if (token == address(0) || token.code.length == 0 || !allowedAsset[token]) {
+                revert AssetNotAllowed(token);
+            }
+            for (uint256 j; j < i; ++j) {
+                if (token == _pathAddress(path, j * 23)) revert InvalidPlan();
+            }
+            if (i < hops) {
+                uint256 feeOffset = 20 + i * 23;
+                uint24 fee = (uint24(uint8(path[feeOffset])) << 16) |
+                    (uint24(uint8(path[feeOffset + 1])) << 8) |
+                    uint24(uint8(path[feeOffset + 2]));
+                if (fee != 100 && fee != 500 && fee != 3000 && fee != 10000) revert InvalidPlan();
+            }
+        }
+    }
+
+    function _pathAddress(bytes memory path, uint256 offset) private pure returns (address token) {
+        assembly {
+            token := shr(96, mload(add(add(path, 32), offset)))
+        }
     }
 
     function _forceApprove(address token, address spender, uint256 amount) private {

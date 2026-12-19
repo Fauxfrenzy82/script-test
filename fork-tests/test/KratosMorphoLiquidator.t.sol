@@ -4,6 +4,8 @@ pragma solidity ^0.8.24;
 import "forge-std/Test.sol";
 import "../src/KratosMorphoLiquidator.sol";
 
+contract MockMorphoDependency {}
+
 contract MockMorphoToken {
     string public name;
     string public symbol;
@@ -66,6 +68,18 @@ contract MockMorphoRouter {
         require(out >= p.amountOutMinimum, "min out");
         MockMorphoToken(p.tokenOut).mint(p.recipient,out);
     }
+    struct ExactInputParams { bytes path; address recipient; uint256 deadline; uint256 amountIn; uint256 amountOutMinimum; }
+    function exactInput(ExactInputParams calldata p) external payable returns(uint256 out) {
+        address tokenIn=_pathAddress(p.path,0);
+        address tokenOut=_pathAddress(p.path,p.path.length-20);
+        MockMorphoToken(tokenIn).transferFrom(msg.sender,address(this),p.amountIn);
+        out=p.amountIn*rate;
+        require(out>=p.amountOutMinimum,"min out");
+        MockMorphoToken(tokenOut).mint(p.recipient,out);
+    }
+    function _pathAddress(bytes calldata path,uint256 offset) internal pure returns(address token) {
+        assembly { token := shr(96, calldataload(add(path.offset,offset))) }
+    }
     struct ExactInputSingleParams {
         address tokenIn; address tokenOut; uint24 fee; address recipient;
         uint256 deadline; uint256 amountIn; uint256 amountOutMinimum; uint160 sqrtPriceLimitX96;
@@ -77,6 +91,8 @@ contract KratosMorphoLiquidatorTest is Test {
     MockMorphoToken collateral;
     MockMorphoBlue morpho;
     MockMorphoRouter router;
+    MockMorphoDependency oracle;
+    MockMorphoDependency irm;
     KratosMorphoLiquidator executor;
 
     address owner = address(0xA11CE);
@@ -89,24 +105,36 @@ contract KratosMorphoLiquidatorTest is Test {
         collateral = new MockMorphoToken("COLL");
         morpho = new MockMorphoBlue();
         router = new MockMorphoRouter();
+        oracle = new MockMorphoDependency();
+        irm = new MockMorphoDependency();
         executor = new KratosMorphoLiquidator(address(morpho),address(router),owner);
 
         morpho.setMarket(MockMorphoBlue.MarketParams({
             loanToken:address(loan), collateralToken:address(collateral),
-            oracle:address(0x1111), irm:address(0x2222), lltv:0.86e18
+            oracle:address(oracle), irm:address(irm), lltv:0.86e18
         }));
         loan.mint(address(morpho),1_000_000);
         collateral.mint(address(morpho),1_000_000);
         vm.startPrank(owner);
         executor.setAssetAllowed(address(loan),true);
         executor.setAssetAllowed(address(collateral),true);
+        executor.setMarketAllowed(_marketId(),true);
+        executor.setPaused(false);
         vm.stopPrank();
+    }
+
+    function _marketId() internal view returns(bytes32) {
+        IMorphoBlueKratos.MarketParams memory params = IMorphoBlueKratos.MarketParams({
+            loanToken:address(loan),collateralToken:address(collateral),
+            oracle:address(oracle),irm:address(irm),lltv:0.86e18
+        });
+        return keccak256(abi.encode(params));
     }
 
     function _plan() internal view returns(KratosMorphoLiquidator.LiquidationPlan memory p) {
         p.market = IMorphoBlueKratos.MarketParams({
             loanToken:address(loan),collateralToken:address(collateral),
-            oracle:address(0x1111),irm:address(0x2222),lltv:0.86e18
+            oracle:address(oracle),irm:address(irm),lltv:0.86e18
         });
         p.borrower = borrower;
         p.repaidShares = 20;
@@ -115,6 +143,13 @@ contract KratosMorphoLiquidatorTest is Test {
         p.minProfit = 10;
         p.uniswapFee = 3000;
         p.deadline = block.timestamp + 60;
+    }
+
+    function testNewExecutorStartsPaused() public {
+        KratosMorphoLiquidator fresh = new KratosMorphoLiquidator(
+            address(morpho),address(router),owner
+        );
+        assertTrue(fresh.paused());
     }
 
     function testOwnerCanBatchAllowlistMorphoAssets() public {
@@ -127,10 +162,33 @@ contract KratosMorphoLiquidatorTest is Test {
         assertTrue(executor.allowedAsset(address(extra)));
     }
 
+    function testMarketMustBeExplicitlyAllowlisted() public {
+        vm.prank(owner);
+        executor.setMarketAllowed(_marketId(),false);
+        vm.prank(owner);
+        vm.expectRevert(KratosMorphoLiquidator.InvalidMarket.selector);
+        executor.executeLiquidation(_plan());
+    }
+
+    function testOwnerCanAllowlistOnlyAResolvedMorphoMarket() public {
+        bytes32 unknownMarket = bytes32(uint256(123));
+        vm.prank(owner);
+        vm.expectRevert(KratosMorphoLiquidator.InvalidMarket.selector);
+        executor.setMarketAllowed(unknownMarket,true);
+    }
+
+    function testHardCapsTransactionGasPriceAt300Gwei() public {
+        vm.txGasPrice(300 gwei + 1);
+        vm.expectRevert(KratosMorphoLiquidator.GasPriceTooHigh.selector);
+        vm.prank(owner);
+        executor.executeLiquidation(_plan());
+    }
+
     function testExecutesMorphoFlashLoanLiquidationAndRepaysPrincipal() public {
         vm.prank(owner);
         executor.executeLiquidation(_plan());
-        assertEq(loan.balanceOf(address(executor)),80);
+        assertEq(loan.balanceOf(address(executor)),0);
+        assertEq(loan.balanceOf(owner),80);
         assertEq(collateral.balanceOf(address(executor)),0);
         assertEq(loan.allowance(address(executor),address(morpho)),0);
         assertEq(collateral.allowance(address(executor),address(router)),0);
@@ -165,6 +223,21 @@ contract KratosMorphoLiquidatorTest is Test {
         vm.prank(owner);
         vm.expectRevert(KratosMorphoLiquidator.Paused.selector);
         executor.executeLiquidation(_plan());
+    }
+
+    function testMultiHopSwapPathUsesExactInputAndPaysOwner() public {
+        MockMorphoToken intermediate = new MockMorphoToken("MID");
+        vm.prank(owner);
+        executor.setAssetAllowed(address(intermediate),true);
+        KratosMorphoLiquidator.LiquidationPlan memory p = _plan();
+        p.swapPath = abi.encodePacked(
+            address(collateral), uint24(3000), address(intermediate),
+            uint24(500), address(loan)
+        );
+        vm.prank(owner);
+        executor.executeLiquidation(p);
+        assertEq(loan.balanceOf(owner),80);
+        assertEq(loan.balanceOf(address(executor)),0);
     }
 
     function testRejectsWrongChain() public {

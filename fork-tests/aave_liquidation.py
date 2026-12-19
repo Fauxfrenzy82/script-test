@@ -5,14 +5,17 @@ as leads: every account health factor, reserve balance, collateral flag, oracle 
 pool liquidity and Uniswap quote is re-read at one pinned block. Read-only; never signs.
 """
 from __future__ import annotations
+from security_utils import redact_secrets
 
 import json
 import os
+import time
 from decimal import Decimal
 from typing import Any
 
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
+from polygon_rpc import connect_polygon_web3, polygon_rpc_urls
 from collectors import http_json
 
 CHAIN_ID = 137
@@ -179,18 +182,10 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
             })
     return results
 
-POLYGON_RPC_FALLBACKS = (
-    "https://rpc-polygon.blockmachine.io",
-    "https://rpcfree.com/polygon-rpc",
-    "https://public-matic-mainnet.rpcnode.dev",
-    "https://polygon-bor-rpc.publicnode.com",
-    "https://polygon.drpc.org",
-)
+POLYGON_RPC_FALLBACKS = tuple(polygon_rpc_urls(include_archive=True))
 
 def _scan_borrower_logs(start: int, end: int, chunk: int):
-    archive=os.getenv("AAVE_ARCHIVE_RPC_URL")
-    configured=os.getenv("POLYGON_RPC_URL")
-    urls=[u for u in (archive,configured) if u]+[u for u in POLYGON_RPC_FALLBACKS if u not in (archive,configured)]
+    urls=polygon_rpc_urls(include_archive=True)
     errors=[]
     for url in urls:
         try:
@@ -211,7 +206,7 @@ def _scan_borrower_logs(start: int, end: int, chunk: int):
                 time.sleep(0.05)
             return candidate,borrowers,url,scan_end,provider_block
         except Exception as exc:
-            errors.append(url+": "+type(exc).__name__+": "+str(exc)[:160])
+            errors.append(url+": "+type(exc).__name__+": "+redact_secrets(exc)[:160])
     raise RuntimeError("Aave Polygon Borrow-event scan failed across RPC failovers: "+" | ".join(errors[-8:]))
 
 def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
@@ -219,24 +214,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
         return {"ok":True,"skipped":True,"reason":"Aave Polygon adapter is Polygon-only"}
     with store.connect() as conn:
         conn.execute(DDL)
-    block_rpc=os.getenv("AAVE_ARCHIVE_RPC_URL") or os.getenv("POLYGON_RPC_URL")
-    if not block_rpc and not POLYGON_RPC_FALLBACKS:
-        raise RuntimeError("No Polygon RPC configured or available")
-    probe=Web3(Web3.HTTPProvider(block_rpc or POLYGON_RPC_FALLBACKS[0],request_kwargs={"timeout":20}))
-    probe.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
-    if not probe.is_connected() or int(probe.eth.chain_id)!=CHAIN_ID:
-        probe=None
-        for url in POLYGON_RPC_FALLBACKS:
-            try:
-                candidate=Web3(Web3.HTTPProvider(url,request_kwargs={"timeout":20}))
-                candidate.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
-                if candidate.is_connected() and int(candidate.eth.chain_id)==CHAIN_ID:
-                    probe=candidate; break
-            except Exception:
-                continue
-        if probe is None:
-            raise RuntimeError("No responsive Polygon read RPC for Aave discovery")
-    w3=probe
+    w3,probe_url=connect_polygon_web3(timeout=20,require_code=(POOL,DATA_PROVIDER,ORACLE,UNISWAP_QUOTER))
     block=int(w3.eth.block_number)
     pool=w3.eth.contract(address=POOL,abi=POOL_ABI)
     data=w3.eth.contract(address=DATA_PROVIDER,abi=DATA_ABI)
@@ -266,7 +244,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
     if pol_usd<=0:
         raise RuntimeError("Current POL/USD price unavailable; cannot value Aave gas")
-    max_accounts=max(1,min(50,int(os.getenv("AAVE_MAX_ACCOUNTS_PER_SCAN","3"))))
+    max_accounts=max(1,min(50,int(os.getenv("AAVE_MAX_ACCOUNTS_PER_SCAN","10"))))
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT borrower_address FROM aave_borrowers ORDER BY last_checked_at NULLS FIRST,last_seen_block DESC LIMIT %s",(max_accounts,))
         due_borrowers=[Web3.to_checksum_address(row[0]) for row in cur.fetchall()]
@@ -285,12 +263,10 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     if checked:
         with store.connect() as conn:
             conn.execute("UPDATE aave_borrowers SET last_checked_at=now() WHERE borrower_address = ANY(%s)",(checked,))
-    min_profit=Decimal(os.getenv("AAVE_MIN_NET_PROFIT_USD","5"))
+    min_profit=Decimal("0")
     with store.connect() as conn:
         for item in all_results:
             status=item["status"]
-            if Decimal(item["net_profit_usd"]) < min_profit:
-                status="below_minimum_profit"
             evidence=dict(item)
             conn.execute("""INSERT INTO aave_liquidation_candidates
               (chain_id,borrower_address,debt_asset,collateral_asset,health_factor,debt_balance,
@@ -315,4 +291,4 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
       "positive_estimates":sum(1 for x in all_results if x["status"]=="indicative_positive" and Decimal(x["net_profit_usd"])>=min_profit),
       "execution_enabled":False,"broadcast":False,"rpc_source":rpc_source,
       "coverage":coverage_mode,"historical_backfill_available":bool(os.getenv("AAVE_ARCHIVE_RPC_URL")),
-      "min_net_profit_usd":str(min_profit)}
+      "min_net_profit_usd":"0; strictly positive net required"}

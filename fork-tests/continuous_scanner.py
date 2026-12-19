@@ -12,12 +12,23 @@ import threading
 import time
 import urllib.request
 from typing import Callable
+from polygon_rpc import polygon_rpc_urls, POLYGON_CHAIN_ID
 
 
 def _rpc_http_block_number(url: str, timeout: float = 8.0) -> tuple[int, str | None]:
     request = urllib.request.Request(
         url,
-        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []}).encode(),
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}).encode(),
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        chain_payload = json.loads(response.read().decode("utf-8"))
+    if chain_payload.get("error") or int(chain_payload.get("result", "0x0"), 16) != POLYGON_CHAIN_ID:
+        raise RuntimeError("Polygon RPC chain verification failed")
+    request = urllib.request.Request(
+        url,
+        data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "eth_blockNumber", "params": []}).encode(),
         headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )
@@ -55,7 +66,7 @@ class PolygonBlockWatcher:
         self.on_block = on_block
         self.log = log
         self.stop_event = stop_event or threading.Event()
-        self.http_url = (os.getenv("POLYGON_RPC_URL") or "").strip()
+        self.http_urls = polygon_rpc_urls()
         self.ws_url = (
             os.getenv("POLYGON_WSS_RPC_URL")
             or "wss://polygon-bor-rpc.publicnode.com"
@@ -118,15 +129,19 @@ class PolygonBlockWatcher:
                 pass
 
     def _http_fallback(self) -> None:
-        if not self.http_url:
+        if not self.http_urls:
             self.stop_event.wait(self.poll_seconds)
             return
-        try:
-            number, _ = _rpc_http_block_number(self.http_url)
-            if self.last_number is None or number != self.last_number:
-                self._emit(number, f"height:{number}", "http_fallback")
-        except Exception as exc:
-            self.log("[continuous] Polygon HTTP block fallback unavailable: " + type(exc).__name__)
+        failures = []
+        for endpoint in self.http_urls:
+            try:
+                number, _ = _rpc_http_block_number(endpoint)
+                if self.last_number is None or number != self.last_number:
+                    self._emit(number, f"height:{number}", "http_fallback")
+                return
+            except Exception as exc:
+                failures.append(type(exc).__name__)
+        self.log("[continuous] Polygon HTTP block fallback pool unavailable: " + ",".join(failures[-5:]))
 
     def run(self) -> None:
         delay = self.reconnect_min

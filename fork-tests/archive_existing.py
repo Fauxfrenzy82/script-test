@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from storage_archive import archive_from_environment
+from research_store import protocol_observation_key
 
 
 def _batched(cursor, size=500):
@@ -24,13 +25,13 @@ def _batched(cursor, size=500):
 
 
 def _observation_key(row):
-    raw = (str(row["source"] or "") + "|" + str(row["chain_key"] or "") + "|" +
-           str(row["product_id"] or "")).encode()
-    return hashlib.md5(raw).hexdigest()
+    return protocol_observation_key(row["source"],row["chain_key"],row["protocol"],row["product_id"])
 
 
 def run_legacy_archive(store):
     archive = archive_from_environment()
+    if not archive.enabled:
+        raise RuntimeError("External evidence archive is not enabled or R2 credentials are incomplete")
     batch_id = os.getenv("KRATOS_ARCHIVE_BATCH_ID", "initial-2026-12")
     marker_relative = f"migration-markers/{batch_id}.json"
     marker_key = marker_relative + ".gz"
@@ -43,10 +44,20 @@ def run_legacy_archive(store):
         if compacted and archive.exists(marker_key):
             return {"ok": True, "already_archived": True, "marker": archive.key(marker_key)}
 
+    storage_status=archive.usage_status(refresh=True)
+    if not storage_status.get("writes_allowed",False):
+        raise RuntimeError("External evidence archive is at its hard storage limit")
+
     raw_metadata = []
     latest_protocols = {}
     with store.connect() as conn:
         conn.row_factory = dict_row
+        # Freeze writes to both source tables before streaming so rows created during
+        # upload cannot be lost by the final TRUNCATE. Reads remain available.
+        conn.execute("SET LOCAL idle_in_transaction_session_timeout = 0")
+        conn.execute("SET LOCAL statement_timeout = 0")
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('kratos-legacy-evidence-archive'))")
+        conn.execute("LOCK TABLE raw_artifacts, protocol_observations IN SHARE ROW EXCLUSIVE MODE")
 
         # Archive each raw artifact to an addressable object. Deterministic keys make retries safe.
         marker_exists = archive.exists(marker_key)
@@ -99,7 +110,7 @@ def run_legacy_archive(store):
             with conn.cursor(name="kratos_protocol_history_export", row_factory=dict_row) as cur:
                 cur.execute("SELECT * FROM protocol_observations ORDER BY observation_id")
                 for row in _batched(cur, 500):
-                    key = (row["source"] or "", row["chain_key"] or "", row["product_id"] or "")
+                    key = (row["source"] or "", row["chain_key"] or "", row["protocol"] or "", row["product_id"] or "")
                     previous = latest_protocols.get(key)
                     if previous is None or row["observed_at"] >= previous["observed_at"]:
                         latest = dict(row)

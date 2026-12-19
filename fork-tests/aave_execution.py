@@ -6,7 +6,9 @@ from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
 from collectors import http_json
 from wallet_keys import resolve_polygon_execution_key
-from private_tx import private_submission_status, send_private_raw_transaction
+from private_tx import private_submission_status, send_polygon_raw_transaction
+from polygon_rpc import connect_polygon_web3, max_gas_price_wei
+from security_utils import redact_secrets
 
 CHAIN_ID=137
 POOL=Web3.to_checksum_address("0x794a61358D6845594F94dc1DB02A252b5b4814aD")
@@ -70,7 +72,7 @@ def aave_execution_readiness(store):
     key,source=resolve_polygon_execution_key()
     if not address: missing.append("verified Aave executor deployment")
     if not key: missing.append("Polygon execution signing key")
-    if not os.getenv("POLYGON_RPC_URL"): missing.append("Polygon RPC")
+    # Public failover RPCs are supported; no single paid endpoint is mandatory.
     if not _enabled(): missing.append("KRATOS_AAVE_EXECUTION_ENABLED is off")
     private_status=private_submission_status()
     if not private_status["ok"]: missing.append("Polygon private transaction submission: "+private_status["reason"])
@@ -83,15 +85,15 @@ def execute_aave_candidates(store,limit=2):
     if _enabled() and not private_submission_status()["ok"]:
         return {"ok":True,"enabled":True,"broadcast":False,"readiness":readiness,"attempted":0}
     address=readiness.get("executor_address")
-    if not address or not os.getenv("POLYGON_RPC_URL"):
+    if not address:
         return {"ok":True,"enabled":_enabled(),"broadcast":False,"readiness":readiness,"attempted":0}
     key,key_source=resolve_polygon_execution_key()
     if not key:
         return {"ok":True,"enabled":_enabled(),"broadcast":False,"readiness":readiness,"attempted":0}
-    w3=Web3(Web3.HTTPProvider(os.getenv("POLYGON_RPC_URL"),request_kwargs={"timeout":20}))
-    w3.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
-    if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID:
-        return {"ok":False,"error":"Polygon RPC unavailable or wrong chain","broadcast":False}
+    try:
+        w3,rpc_source=connect_polygon_web3(timeout=20,require_code=(POOL,ORACLE,QUOTER,address))
+    except Exception as exc:
+        return {"ok":False,"error":"Polygon RPC failover unavailable: "+type(exc).__name__,"broadcast":False}
     account=w3.eth.account.from_key(key)
     executor=w3.eth.contract(address=address,abi=EXECUTOR_ABI)
     if not w3.eth.get_code(address):
@@ -109,14 +111,13 @@ def execute_aave_candidates(store,limit=2):
         pol_usd=Decimal(str(price_payload["coins"]["coingecko:polygon-ecosystem-token"]["price"]))
     except Exception:
         return {"ok":True,"broadcast":False,"reason":"current POL/USD price unavailable"}
-    gas_cap=int(os.getenv("MORPHO_MAX_GAS_PRICE_WEI","100000000000"))
-    max_gas_usd=Decimal(os.getenv("MORPHO_MAX_GAS_USD","1.5"))
-    min_net_usd=Decimal(os.getenv("MORPHO_MIN_NET_PROFIT_USD","5"))
+    gas_cap=max_gas_price_wei()
+    min_net_usd=Decimal("0")
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute("""SELECT borrower_address,debt_asset,collateral_asset,debt_to_cover,evidence,observed_at
           FROM aave_liquidation_candidates WHERE status='indicative_positive'
-          AND observed_at>now()-interval '3 minutes' AND estimated_net_profit_usd >= %s
-          ORDER BY estimated_net_profit_usd DESC LIMIT %s""",(str(min_net_usd),max(1,min(10,int(limit)))))
+          AND observed_at>now()-interval '3 minutes' AND estimated_net_profit_usd > 0
+          ORDER BY estimated_net_profit_usd DESC LIMIT %s""",(max(1,min(10,int(limit))),))
         candidates=cur.fetchall()
     attempted=0; outcomes=[]
     for borrower,debt_asset,collateral_asset,debt_cover,evidence,observed_at in candidates:
@@ -146,7 +147,7 @@ def execute_aave_candidates(store,limit=2):
                 outcomes.append({"borrower":borrower,"status":"blocked_gas_price","gas_price_wei":gas_price}); continue
             # First pass obtains an execution-specific gas estimate; minProfit is then raised
             # to cover the $5 required net return plus the actual gas estimate.
-            provisional=int((min_net_usd*Decimal(10**debt_decimals)*Decimal(10**8)/Decimal(debt_price)).to_integral_value(rounding=ROUND_CEILING))
+            provisional=1
             deadline=int(w3.eth.get_block(block)["timestamp"])+90
             plan=(collateral,debt,borrower,debt_amount,fee,quoted*9900//10000,provisional,deadline)
             fn=executor.functions.executeLiquidation(plan)
@@ -154,16 +155,15 @@ def execute_aave_candidates(store,limit=2):
             gas_limit=math.ceil(gas_estimate*1.20)
             gas_cost_wei=gas_limit*gas_price
             gas_cost_usd=Decimal(gas_cost_wei)/Decimal(10**18)*pol_usd
-            if gas_cost_usd>max_gas_usd:
-                outcomes.append({"borrower":borrower,"status":"blocked_gas_cost","gas_cost_usd":str(gas_cost_usd)}); continue
-            min_profit=int(((min_net_usd+gas_cost_usd)*Decimal(10**debt_decimals)*Decimal(10**8)/Decimal(debt_price)).to_integral_value(rounding=ROUND_CEILING))
+            gas_cost_token=int((gas_cost_usd*Decimal(10**debt_decimals)*Decimal(10**8)/Decimal(debt_price)).to_integral_value(rounding=ROUND_CEILING))
+            min_profit=gas_cost_token+1
             plan=(collateral,debt,borrower,debt_amount,fee,quoted*9900//10000,min_profit,deadline)
             fn=executor.functions.executeLiquidation(plan)
             fn.call({"from":account.address,"gas":gas_limit})
             gross_token=quoted-debt_amount-premium
             gross_usd=Decimal(gross_token)/Decimal(10**debt_decimals)*Decimal(debt_price)/Decimal(10**8)
             net_estimate=gross_usd-gas_cost_usd
-            if net_estimate<min_net_usd:
+            if net_estimate<=0:
                 outcomes.append({"borrower":borrower,"status":"blocked_net_profit","net_profit_usd":str(net_estimate)}); continue
             item={"borrower":borrower,"status":"simulated","health_factor":health,"block":block,
               "debt_asset":debt,"collateral_asset":collateral,"debt_to_cover":debt_amount,
@@ -180,7 +180,7 @@ def execute_aave_candidates(store,limit=2):
                 tx=fn.build_transaction({"from":account.address,"nonce":w3.eth.get_transaction_count(account.address),
                     "chainId":CHAIN_ID,"gas":gas_limit,"gasPrice":gas_price})
                 signed=w3.eth.account.sign_transaction(tx,key)
-                tx_hash=send_private_raw_transaction(signed.raw_transaction)
+                tx_hash=send_polygon_raw_transaction(signed.raw_transaction,w3)
                 receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=180)
                 if int(receipt.status)!=1: raise RuntimeError("Aave liquidation receipt reverted")
                 confirmation_deadline=time.monotonic()+180
@@ -208,6 +208,6 @@ def execute_aave_candidates(store,limit=2):
                        str(actual_gas),str(realised),str(net_realised),json.dumps(item,default=str)))
             outcomes.append(item); attempted+=1
         except Exception as exc:
-            outcomes.append({"borrower":str(borrower),"status":"blocked_or_failed","error":type(exc).__name__+": "+str(exc)[:250]})
+            outcomes.append({"borrower":str(borrower),"status":"blocked_or_failed","error":type(exc).__name__+": "+redact_secrets(exc)[:250]})
     return {"ok":True,"enabled":_enabled(),"broadcast":any(x.get("broadcast") for x in outcomes),
             "attempted":attempted,"outcomes":outcomes,"readiness":readiness}

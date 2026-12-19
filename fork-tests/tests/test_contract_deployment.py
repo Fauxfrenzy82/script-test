@@ -1,5 +1,9 @@
+import json
 import os
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from web3 import Web3
@@ -22,6 +26,23 @@ class FakePolygonWeb3:
 
 
 class ContractDeploymentGuardTests(unittest.TestCase):
+    def test_extract_deployment_reads_fresh_foundry_broadcast_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            folder=root/"broadcast"/"DeployKratosMorphoLiquidator.s.sol"/"137"
+            folder.mkdir(parents=True)
+            address="0x"+"11"*20
+            tx_hash="0x"+"22"*32
+            (folder/"run-latest.json").write_text(json.dumps({
+                "transactions":[{"transactionType":"CREATE",
+                    "contractName":"KratosMorphoLiquidator",
+                    "contractAddress":address,"hash":tx_hash}]
+            }))
+            with patch.object(deployment,"ROOT",root):
+                actual_address,actual_hash=deployment._extract_deployment("morpho","",time.time()-1)
+        self.assertEqual(actual_address,Web3.to_checksum_address(address))
+        self.assertEqual(actual_hash,tx_hash)
+
     def test_only_known_targets_are_accepted(self):
         with self.assertRaises(deployment.DeploymentError):
             deployment.readiness("arbitrary")
@@ -54,7 +75,8 @@ class ContractDeploymentGuardTests(unittest.TestCase):
             "POLYGON_EXECUTION_PRIVATE_KEY": private_key,
             "KRATOS_CONTRACT_DEPLOYMENTS_ENABLED": "true",
             "MORPHO_MAX_GAS_PRICE_WEI": "100000000000",
-        }, clear=True), patch.object(deployment, "_web3", return_value=FakePolygonWeb3()):
+        }, clear=True), patch.object(deployment, "_web3", return_value=FakePolygonWeb3()), \
+            patch.object(deployment, "_estimate_deployment", return_value=(100000,120000,6_000_000_000_000_000)):
             status = deployment.readiness("morpho")
         self.assertTrue(status["ok"])
         self.assertEqual(status["deployer_address"], expected)
