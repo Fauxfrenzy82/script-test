@@ -1,5 +1,9 @@
+import json
 import os
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from web3 import Web3
@@ -22,6 +26,23 @@ class FakePolygonWeb3:
 
 
 class ContractDeploymentGuardTests(unittest.TestCase):
+    def test_extract_deployment_reads_fresh_foundry_broadcast_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            folder=root/"broadcast"/"DeployKratosMorphoLiquidator.s.sol"/"137"
+            folder.mkdir(parents=True)
+            address="0x"+"11"*20
+            tx_hash="0x"+"22"*32
+            (folder/"run-latest.json").write_text(json.dumps({
+                "transactions":[{"transactionType":"CREATE",
+                    "contractName":"KratosMorphoLiquidator",
+                    "contractAddress":address,"hash":tx_hash}]
+            }))
+            with unittest.mock.patch.object(deployment,"ROOT",root):
+                actual_address,actual_hash=deployment._extract_deployment("morpho","",time.time()-1)
+        self.assertEqual(actual_address,Web3.to_checksum_address(address))
+        self.assertEqual(actual_hash,tx_hash)
+
     def test_only_known_targets_are_accepted(self):
         with self.assertRaises(deployment.DeploymentError):
             deployment.readiness("arbitrary")
