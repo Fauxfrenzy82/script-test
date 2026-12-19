@@ -22,6 +22,7 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
     def test_morpho_scanning_runs_only_on_continuous_block_lane(self):
         self.assertNotIn("morpho_liquidations",runner.SCHEDULE)
         self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_liquidations"],30)
+        self.assertIn("morpho_liquidations",runner.LAYER_LOCKS)
         import inspect
         self.assertIn('"morpho_liquidations": _morpho_liquidation_layer',
                       inspect.getsource(runner._continuous_block_received))
