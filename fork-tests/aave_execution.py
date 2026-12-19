@@ -7,8 +7,8 @@ from web3.middleware import ExtraDataToPOAMiddleware
 from collectors import http_json
 from wallet_keys import resolve_polygon_execution_key
 from private_tx import private_submission_status, send_private_raw_transaction
-from polygon_rpc import connect_polygon_web3
-from security_utils import redact_secrets, max_gas_price_wei
+from polygon_rpc import connect_polygon_web3, max_gas_price_wei
+from security_utils import redact_secrets
 
 CHAIN_ID=137
 POOL=Web3.to_checksum_address("0x794a61358D6845594F94dc1DB02A252b5b4814aD")
