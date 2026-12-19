@@ -261,8 +261,10 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  gas_limit=estimated+estimated//5
  max_gas_units=int(os.getenv("MORPHO_MAX_GAS_UNITS","900000"))
  if gas_limit>max_gas_units: return {"status":"skip","reason":"gas estimate exceeds configured cap"}
- gas_cost_native=gas_limit*gas_price
- if w3.eth.get_balance(account.address) < gas_cost_native:
+ # Use eth_estimateGas for profitability; padded gasLimit is only an inclusion ceiling.
+ gas_cost_native=estimated*gas_price
+ wallet_gas_required=gas_limit*gas_price
+ if w3.eth.get_balance(account.address) < wallet_gas_required:
   return {"status":"skip","reason":"insufficient POL balance for the estimated transaction gas"}
  if debt.lower()==WMATIC.lower():
   gas_cost_debt=gas_cost_native
@@ -371,11 +373,12 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
     json.dumps({"gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"debt_token":debt,
      "collateral_token":coll,"debt_token_decimals":debt_decimals,"collateral_token_decimals":coll_decimals,
      "native_price_usd":str(native_usd),"debt_price_usd":str(debt_usd),"price_basis":price_basis,
-     "uniswap_fee_tier":swap_fee,"quoted_output":str(collateral_quote),"amount_out_minimum":str(amount_out_min),
+     "swap_route_fee_tiers":swap_fees,"swap_route_tokens":swap_tokens,"swap_path":"0x"+swap_path.hex(),"quoted_output":str(collateral_quote),"amount_out_minimum":str(amount_out_min),
      "flash_loan_buffer":0,
      "gas_price_wei":str(int(receipt.effectiveGasPrice)),"slippage_bps":slippage_bps})))
  _candidate_status(store,market_id,borrower,"executed")
- return {"status":"confirmed","tx_hash":tx_hex,"block_number":int(receipt.blockNumber),
+ final_status="confirmed" if net_usd>0 else "confirmed_unprofitable"
+ return {"status":final_status,"tx_hash":tx_hex,"block_number":int(receipt.blockNumber),
   "gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"realized_net_profit_usd":str(net_usd),
   "counts_toward_ten":net_usd>0}
 
@@ -389,7 +392,7 @@ def execute_morpho_candidates(store, limit=50):
  key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not key or not address: raise RuntimeError("Missing Polygon signer or deployed Morpho executor")
- w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2))
+ w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER))
  account=w3.eth.account.from_key(key)
  executor_address=Web3.to_checksum_address(address)
  if not w3.eth.get_code(executor_address): raise RuntimeError("Morpho executor has no runtime bytecode")
@@ -569,7 +572,7 @@ def configure_morpho_allowlist(store, assets: list[str], allowed: bool = True) -
  key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not key or not address: raise RuntimeError("Missing Polygon signer or executor")
- w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,))
+ w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER))
  account=w3.eth.account.from_key(key)
  executor=w3.eth.contract(address=Web3.to_checksum_address(address),abi=EXECUTOR_ABI)
  if executor.functions.owner().call().lower()!=account.address.lower(): raise RuntimeError("Signer is not executor owner")
