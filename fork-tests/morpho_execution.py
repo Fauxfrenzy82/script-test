@@ -308,9 +308,23 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  with _NONCE_LOCK:
   tx["nonce"]=w3.eth.get_transaction_count(account.address,"pending")
   signed=w3.eth.account.sign_transaction(call.build_transaction(tx),private_key=raw)
-  tx_hash=send_private_raw_transaction(signed.raw_transaction)
+  tx_hash=send_polygon_raw_transaction(signed.raw_transaction,w3)
  tx_hex=tx_hash.hex()
  if not tx_hex.startswith("0x"): tx_hex="0x"+tx_hex
+ pending_evidence={"nonce":tx.get("nonce"),"signer":account.address,"debt_token":debt,
+  "debt_token_decimals":debt_decimals,"pretrade_debt_usd":str(debt_usd),
+  "pretrade_native_usd":str(native_usd),"gas_price_wei":str(gas_price),
+  "gas_limit":gas_limit,"estimated_net_profit_usd":str(estimated_net_profit_usd),
+  "repay_bps":bps,"swap_path":"0x"+swap_path.hex(),"swap_tokens":swap_tokens,
+  "swap_fees":swap_fees,"submission_mode":private_submission_status().get("mode")}
+ with store.connect() as conn:
+  conn.execute("""INSERT INTO morpho_liquidation_attempts
+   (market_id,borrower_address,status,tx_hash,contract_address,repay_shares,repay_assets,
+    flash_loan_amount,evidence)
+   VALUES(%s,%s,'broadcast_pending',%s,%s,%s,%s,%s,%s::jsonb)
+   ON CONFLICT(tx_hash) DO NOTHING""",
+   (market_id,borrower,tx_hex,executor.address,str(repay_shares),str(repay_assets),
+    str(flash_amount),json.dumps(pending_evidence,default=str)))
  receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
  if int(receipt.status)!=1:
   with store.connect() as conn:
