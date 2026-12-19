@@ -614,7 +614,9 @@ class ResearchStore:
         except Exception as exc:
             raise RuntimeError("Protocol evidence archive failed; refusing unarchived history write: "+type(exc).__name__) from exc
 
-        # Compatibility mode: without object storage, keep the previous bounded 24-hour deduplication.
+        # Compatibility mode: without object storage, keep the previous bounded 24-hour deduplication,
+        # but never grow a Neon database that is already near its hard storage ceiling.
+        self.require_neon_storage_headroom("database-only protocol observation write")
         inserted=0
         with self.connect() as conn, conn.cursor() as cur:
             for row in prepared:
