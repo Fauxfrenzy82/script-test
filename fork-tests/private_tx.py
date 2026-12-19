@@ -6,6 +6,8 @@ the public mempool and may increase liquidation competition/front-running risk.
 """
 import os
 from web3 import Web3
+from web3.middleware import ExtraDataToPOAMiddleware
+from polygon_rpc import polygon_rpc_urls
 
 CHAIN_ID=137
 
@@ -32,18 +34,53 @@ def private_submission_status():
     return {"ok":False,"configured":bool(url),"mode":"disabled","reason":private_error,
             "public_fallback_enabled":False}
 
+def _send_public_fallback(raw_transaction, web3=None):
+    expected_hash=Web3.keccak(raw_transaction)
+    errors=[]
+    providers=[]
+    if web3 is not None:
+        providers.append(web3)
+    seen=set()
+    for url in polygon_rpc_urls():
+        if url in seen: continue
+        seen.add(url)
+        try:
+            candidate=Web3(Web3.HTTPProvider(url,request_kwargs={"timeout":15}))
+            candidate.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
+            providers.append(candidate)
+        except Exception:
+            continue
+    for provider in providers:
+        try:
+            if int(provider.eth.chain_id)!=CHAIN_ID:
+                errors.append("wrong_chain")
+                continue
+            return provider.eth.send_raw_transaction(raw_transaction)
+        except Exception as exc:
+            message=str(exc).lower()
+            if "already known" in message or "known transaction" in message or "nonce too low" in message:
+                return expected_hash
+            errors.append(type(exc).__name__)
+    raise RuntimeError("Polygon public transaction submission failed across verified endpoints: "+",".join(errors[-8:]))
+
 def send_polygon_raw_transaction(raw_transaction, web3=None):
     status=private_submission_status()
     if not status["ok"]:
         raise RuntimeError(status.get("reason","Polygon transaction submission is disabled"))
     if status["mode"]=="private":
-        sender=Web3(Web3.HTTPProvider(os.getenv("POLYGON_PRIVATE_TX_RPC_URL"),request_kwargs={"timeout":20}))
-        return sender.eth.send_raw_transaction(raw_transaction)
+        try:
+            sender=Web3(Web3.HTTPProvider(os.getenv("POLYGON_PRIVATE_TX_RPC_URL"),request_kwargs={"timeout":20}))
+            return sender.eth.send_raw_transaction(raw_transaction)
+        except Exception:
+            if not _allow_public_fallback():
+                raise
+    if not _allow_public_fallback() and status["mode"]!="private":
+        raise RuntimeError("Public Polygon transaction fallback is disabled")
     if web3 is None:
         raise RuntimeError("Verified Polygon Web3 instance is required for public RPC fallback")
     if int(web3.eth.chain_id)!=CHAIN_ID:
         raise RuntimeError("Public transaction fallback refused: Web3 is not connected to Polygon")
-    return web3.eth.send_raw_transaction(raw_transaction)
+    return _send_public_fallback(raw_transaction,web3)
 
 # Backwards-compatible alias for existing adapters.
 def send_private_raw_transaction(raw_transaction, web3=None):
