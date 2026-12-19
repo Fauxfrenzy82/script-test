@@ -228,17 +228,16 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  coll_decimals=_token_decimals(w3,coll)
  debt_usd=_price_usd(debt)
  native_usd=_price_usd(WMATIC)
- collateral_quote,swap_fee,_=_best_quote(quoter,coll,debt,seized)
+ collateral_quote,swap_path,swap_fees,swap_quote_gas,swap_tokens=_best_route_quote(quoter,coll,debt,seized)
  slippage_bps=max(10,min(500,int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","100"))))
  amount_out_min=collateral_quote*(10000-slippage_bps)//10000
  # Flash principal must cover Morpho's rounded-up repayment amount.
  flash_amount=flash_loan_amount(repay_assets)
  deadline=int(w3.eth.get_block("latest").timestamp)+90
- # Gas conversion: native POL is 1:1 with WMATIC units; quote to debt token.
  provisional={
   "market":params,"borrower":Web3.to_checksum_address(borrower),"repaidShares":repay_shares,
   "flashLoanAmount":flash_amount,"amountOutMinimum":amount_out_min,"minProfit":1,
-  "uniswapFee":swap_fee,"deadline":deadline}
+  "uniswapFee":0,"deadline":deadline,"swapPath":swap_path}
  gas_price=int(w3.eth.gas_price)
  max_gas_price=max_gas_price_wei()
  if max_gas_price<=0 or gas_price>max_gas_price: return {"status":"skip","reason":"Polygon gas price exceeds the hard 300 Gwei ceiling or configured lower cap"}
@@ -246,8 +245,10 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   return {"status":"skip","reason":"signer is not executor owner"}
  if executor.functions.paused().call():
   return {"status":"skip","reason":"executor is paused"}
- if not executor.functions.allowedAsset(debt).call() or not executor.functions.allowedAsset(coll).call():
-  return {"status":"skip","reason":"loan/collateral token is not owner-allowlisted"}
+ missing_route_assets=[token for token in swap_tokens if not executor.functions.allowedAsset(token).call()]
+ if missing_route_assets:
+  return {"status":"skip","reason":"swap route contains owner-unallowlisted tokens",
+          "missing_route_assets":missing_route_assets}
  if executor.functions.morpho().call().lower()!=MORPHO.lower():
   raise RuntimeError("Executor Morpho address mismatch")
  tx={"from":account.address,"nonce":w3.eth.get_transaction_count(account.address,"pending"),
@@ -265,8 +266,11 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   return {"status":"skip","reason":"insufficient POL balance for the estimated transaction gas"}
  if debt.lower()==WMATIC.lower():
   gas_cost_debt=gas_cost_native
+  gas_cost_path=b""
  else:
-  gas_cost_debt,_,_=_best_quote(quoter,WMATIC,debt,gas_cost_native)
+  gas_cost_debt,gas_cost_path,gas_cost_fees,gas_quote_gas,gas_cost_route_tokens=_best_route_quote(
+   quoter,WMATIC,debt,gas_cost_native
+  )
  gas_cost_usd=(Decimal(gas_cost_native)/Decimal(10**18))*native_usd
  # Morpho Blue native flash loans are fee-free. Require only estimated gas coverage
  # plus one debt-token base unit, not an arbitrary USD profit floor or multiplier.
@@ -290,7 +294,10 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   return {"status":"simulated","repay_bps":bps,"estimated_net_profit_usd":str(estimated_net_profit_usd),
           "gas_cost_usd":str(gas_cost_usd),"gas_limit":gas_limit,"gas_price_wei":gas_price,
           "repay_shares":repay_shares,"repay_assets":repay_assets,
-          "flash_loan_amount":flash_amount,"quoted_output":collateral_quote,"amount_out_minimum":amount_out_min,"fee":swap_fee}
+          "flash_loan_amount":flash_amount,"quoted_output":collateral_quote,
+          "amount_out_minimum":amount_out_min,"swap_path":"0x"+swap_path.hex(),
+          "swap_tokens":swap_tokens,"swap_fees":swap_fees,"swap_quote_gas":swap_quote_gas,
+          "gas_conversion_path":"0x"+gas_cost_path.hex() if gas_cost_path else None}
  signing_key,_key_source=resolve_polygon_execution_key()
  if not signing_key: raise RuntimeError("No valid Polygon key found in supported secret variables")
  raw=bytes.fromhex(signing_key.removeprefix("0x"))
