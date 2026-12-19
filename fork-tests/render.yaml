@@ -34,7 +34,7 @@ services:
       - key: KRATOS_ARCHIVE_LEGACY
         value: "0"
       - key: KRATOS_ENABLE_EXTERNAL_ARCHIVE
-        value: "false"
+        value: "true"
       - key: ADVANCED_RESEARCH_INTERVAL_SECONDS
         value: "21600"
       - key: RAW_ARTIFACT_MAX_BYTES
@@ -79,6 +79,8 @@ services:
         value: "150000"
       - key: KRATOS_MAX_DEPLOYMENT_GAS_UNITS
         value: "2000000"
+      - key: KRATOS_NEON_WRITE_LIMIT_BYTES
+        value: "900000000"
       - key: MORPHO_ALLOWED_ASSETS
         sync: false
       - key: MORPHO_ALLOWED_MARKETS
