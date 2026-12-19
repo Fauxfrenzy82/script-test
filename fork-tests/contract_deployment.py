@@ -32,9 +32,11 @@ def _enabled():
     return os.getenv("KRATOS_CONTRACT_DEPLOYMENTS_ENABLED","false").lower() in ("1","true","yes")
 
 def _rpc():
-    urls=polygon_rpc_urls()
-    if not urls: raise DeploymentError("No Polygon RPC endpoint is available")
-    return urls[0]
+    try:
+        _w3, endpoint = connect_polygon_web3(timeout=20)
+        return endpoint
+    except Exception as exc:
+        raise DeploymentError("No verified Polygon RPC endpoint is available") from exc
 
 def _web3():
     try:
