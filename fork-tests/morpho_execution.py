@@ -499,11 +499,24 @@ def reconcile_pending_morpho_attempts(store,w3,limit=25):
 
 def execute_morpho_candidates(store, limit=50):
  enabled=_truth("KRATOS_MORPHO_EXECUTION_ENABLED")
+ reconciliation={"checked":0,"reconciled":[],"pending_remaining":0}
+ try:
+  reconcile_w3,_reconcile_rpc=connect_polygon_web3(timeout=10,require_code=(MORPHO,))
+  reconciliation=reconcile_pending_morpho_attempts(store,reconcile_w3)
+ except Exception as reconcile_exc:
+  reconciliation={"error":type(reconcile_exc).__name__,"pending_remaining":0}
+  if enabled:
+   return {"ok":False,"enabled":True,"broadcast":False,"status":"pending_reconciliation_unavailable",
+           "error":redact_secrets(reconcile_exc)[:250]}
+ if enabled and reconciliation.get("pending_remaining",0)>0:
+  return {"ok":True,"enabled":True,"broadcast":False,"status":"waiting_for_pending_transactions",
+          "reconciliation":reconciliation}
  readiness=morpho_execution_readiness(store,require_execution_enabled=enabled,require_private_submission=enabled)
  if not readiness.get("ok"):
   return {"ok":not enabled,"enabled":enabled,"broadcast":False,
           "status":"simulation_blocked_until_executor_ready" if not enabled else "execution_blocked",
-          "reason":"Morpho executor prerequisites are not complete","missing":readiness.get("missing",[])}
+          "reason":"Morpho executor prerequisites are not complete","missing":readiness.get("missing",[]),
+          "reconciliation":reconciliation}
  key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not key or not address: raise RuntimeError("Missing Polygon signer or deployed Morpho executor")
@@ -514,10 +527,6 @@ def execute_morpho_candidates(store, limit=50):
  executor=w3.eth.contract(address=executor_address,abi=EXECUTOR_ABI)
  morpho=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
  quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
- reconciliation=reconcile_pending_morpho_attempts(store,w3)
- if enabled and reconciliation.get("pending_remaining",0)>0:
-  return {"ok":True,"enabled":True,"broadcast":False,"status":"waiting_for_pending_transactions",
-          "reconciliation":reconciliation,"readiness":readiness}
  with store.connect() as conn:
   with conn.cursor() as cur:
    cur.execute("""SELECT c.market_id,c.borrower_address
