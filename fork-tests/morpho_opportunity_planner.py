@@ -148,7 +148,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 continue
             debt_decimals = _token_decimals(w3, debt)
             debt_usd = _debt_price_usd(w3, quoter, debt, debt_decimals)
-            native_usd = _price_usd(WMATIC)
+            native_usd = _debt_price_usd(w3, quoter, WMATIC, 18)
             gas_cost_usd = gas_native_units * native_usd
             if debt.lower() == WMATIC.lower():
                 gas_cost_debt = gas_native
