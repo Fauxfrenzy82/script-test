@@ -4,6 +4,7 @@ import json, os, re, subprocess, time, threading
 from pathlib import Path
 from web3 import Web3
 from wallet_keys import resolve_polygon_execution_key
+from polygon_rpc import connect_polygon_web3, polygon_rpc_urls, max_gas_price_wei
 
 ROOT=Path(__file__).resolve().parent
 CHAIN_ID=137
@@ -31,16 +32,16 @@ def _enabled():
     return os.getenv("KRATOS_CONTRACT_DEPLOYMENTS_ENABLED","false").lower() in ("1","true","yes")
 
 def _rpc():
-    value=os.getenv("POLYGON_RPC_URL")
-    if not value: raise DeploymentError("POLYGON_RPC_URL is not configured")
-    return value
+    urls=polygon_rpc_urls()
+    if not urls: raise DeploymentError("No Polygon RPC endpoint is available")
+    return urls[0]
 
 def _web3():
-    w3=Web3(Web3.HTTPProvider(_rpc(),request_kwargs={"timeout":20}))
-    if not w3.is_connected(): raise DeploymentError("Polygon RPC is unreachable")
-    actual=w3.eth.chain_id
-    if actual!=CHAIN_ID: raise DeploymentError(f"RPC chain mismatch: expected 137, got {actual}")
-    return w3
+    try:
+        w3,_source=connect_polygon_web3(timeout=20)
+        return w3
+    except Exception as exc:
+        raise DeploymentError("No verified Polygon RPC endpoint is reachable") from exc
 
 def _account_from_key(w3,key):
     if not key: raise DeploymentError("POLYGON_EXECUTION_PRIVATE_KEY is not configured")
@@ -55,7 +56,7 @@ def _deployer_account(w3):
 
 def _deployment_gas_quote(w3):
     price=int(w3.eth.gas_price)
-    cap=int(os.getenv("MORPHO_MAX_GAS_PRICE_WEI","0"))
+    cap=max_gas_price_wei()
     return price,cap
 
 
