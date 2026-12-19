@@ -585,6 +585,24 @@ class ResearchStore:
                 row.get("product_id"),row.get("contract_address"),row.get("status"),row.get("tvl_usd"),
                 row.get("apy"),row.get("apr"),row.get("last_harvest_block"),Jsonb(payload),digest,observation_key))
         if not prepared:return 0
+
+        # Do not archive or rewrite an unchanged snapshot on every scan. Neon keeps
+        # the latest row per observation key; R2 receives only genuinely changed payloads.
+        changed=[]
+        with self.connect() as conn, conn.cursor() as cur:
+            for row in prepared:
+                cur.execute("SELECT payload_sha256 FROM protocol_observations WHERE observation_key=%s",
+                            (row[14],))
+                previous=cur.fetchone()
+                if previous and previous[0] == row[13]:
+                    continue
+                changed.append(row)
+        prepared=changed
+        if not prepared:
+            return 0
+        changed_keys={row[14] for row in prepared}
+        archive_rows=[record for record in archive_rows if record["observation_key"] in changed_keys]
+
         try:
             from storage_archive import EvidenceArchive
             archive=EvidenceArchive()
