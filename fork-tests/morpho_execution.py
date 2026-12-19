@@ -57,6 +57,8 @@ EXECUTOR_ABI = [
  {"type":"function","name":"owner","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
  {"type":"function","name":"paused","stateMutability":"view","inputs":[],"outputs":[{"type":"bool"}]},
  {"type":"function","name":"allowedAsset","stateMutability":"view","inputs":[{"name":"asset","type":"address"}],"outputs":[{"type":"bool"}]},
+ {"type":"function","name":"allowedMarket","stateMutability":"view","inputs":[{"name":"marketId","type":"bytes32"}],"outputs":[{"type":"bool"}]},
+ {"type":"function","name":"setMarketAllowed","stateMutability":"nonpayable","inputs":[{"name":"marketId","type":"bytes32"},{"name":"allowed","type":"bool"}],"outputs":[]},
  {"type":"function","name":"morpho","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
  {"type":"function","name":"swapRouter","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
  {"type":"function","name":"setAssetAllowed","stateMutability":"nonpayable","inputs":[{"name":"asset","type":"address"},{"name":"allowed","type":"bool"}],"outputs":[]},
@@ -726,7 +728,10 @@ def morpho_execution_readiness(store,require_execution_enabled=True,require_priv
     approved_ids=[row[0] for row in cur.fetchall()]
    for market_id in approved_ids:
     try:
-     market_params=morpho_contract.functions.idToMarketParams(bytes.fromhex(market_id[2:])).call()
+     market_bytes=bytes.fromhex(market_id[2:])
+     market_params=morpho_contract.functions.idToMarketParams(market_bytes).call()
+     if not executor.functions.allowedMarket(market_bytes).call():
+      missing.append("Morpho market is not allowlisted on-chain: "+market_id)
      if not executor.functions.allowedAsset(market_params[0]).call() or not executor.functions.allowedAsset(market_params[1]).call():
       missing.append("market token assets not allowlisted: "+market_id)
     except Exception:
@@ -798,20 +803,69 @@ def morpho_profit_milestone(store) -> dict[str, Any]:
 
 def update_morpho_market_allowlist(store, market_ids: list[str], enabled: bool = True) -> dict[str, Any]:
  if not market_ids or len(market_ids)>100: raise ValueError("Provide 1 to 100 market IDs")
- normalized=[]
+ key,_key_source=resolve_polygon_execution_key()
+ address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
+ if not key or not address: raise RuntimeError("Missing Polygon signer or deployed Morpho executor")
+ w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER,MULTICALL3))
+ account=w3.eth.account.from_key(key)
+ executor=w3.eth.contract(address=Web3.to_checksum_address(address),abi=EXECUTOR_ABI)
+ morpho=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
+ if executor.functions.owner().call().lower()!=account.address.lower():
+  raise RuntimeError("Signer is not executor owner")
+ if executor.functions.morpho().call().lower()!=MORPHO.lower():
+  raise RuntimeError("Executor is connected to a different Morpho deployment")
+ results=[]
  for raw in market_ids:
-  value=str(raw).lower()
-  if not value.startswith("0x") or len(value)!=66:
-   raise ValueError("Invalid Morpho market ID: "+value[:80])
-  try: bytes.fromhex(value[2:])
+  market_id=str(raw).lower()
+  if not market_id.startswith("0x") or len(market_id)!=66:
+   raise ValueError("Invalid Morpho market ID: "+market_id[:80])
+  try: market_bytes=bytes.fromhex(market_id[2:])
   except ValueError: raise ValueError("Invalid Morpho market ID encoding")
-  normalized.append(value)
- with store.connect() as conn:
-  for market_id in normalized:
+  params=morpho.functions.idToMarketParams(market_bytes).call()
+  calculated=Web3.keccak(w3.codec.encode(
+   ["address","address","address","address","uint256"],list(params)
+  ))
+  if calculated!=market_bytes:
+   raise ValueError("Market ID does not match live Polygon Morpho parameters: "+market_id)
+  if enabled:
+   if not executor.functions.allowedAsset(params[0]).call() or not executor.functions.allowedAsset(params[1]).call():
+    raise RuntimeError("Allowlist both market tokens before approving this market: "+market_id)
+  current=bool(executor.functions.allowedMarket(market_bytes).call())
+  if current!=bool(enabled):
+   fn=executor.functions.setMarketAllowed(market_bytes,bool(enabled))
+   gas_price=int(w3.eth.gas_price); gas_cap=max_gas_price_wei()
+   if gas_cap<=0 or gas_price>gas_cap:
+    raise RuntimeError("Market allowlist transaction blocked by 300 Gwei Polygon gas-price ceiling")
+   tx={"from":account.address,"chainId":CHAIN_ID,
+       "nonce":w3.eth.get_transaction_count(account.address,"pending"),
+       "gasPrice":gas_price}
+   gas=int(fn.estimate_gas(tx))*6//5
+   max_units=int(os.getenv("MORPHO_ADMIN_MAX_GAS_UNITS","150000"))
+   if gas>max_units: raise RuntimeError("Market allowlist transaction exceeds configured gas-unit cap")
+   tx["gas"]=gas
+   if w3.eth.get_balance(account.address)<gas*gas_price:
+    raise RuntimeError("Insufficient POL for market allowlist transaction gas")
+   fn.call(tx)
+   with _NONCE_LOCK:
+    tx["nonce"]=w3.eth.get_transaction_count(account.address,"pending")
+    signed=w3.eth.account.sign_transaction(fn.build_transaction(tx),private_key=key)
+    tx_hash=send_polygon_raw_transaction(signed.raw_transaction,w3)
+   receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
+   if int(receipt.status)!=1: raise RuntimeError("On-chain Morpho market allowlist transaction reverted")
+   current=bool(executor.functions.allowedMarket(market_bytes).call())
+   if current!=bool(enabled): raise RuntimeError("On-chain market allowlist state did not verify")
+   txid=tx_hash.hex()
+   if not txid.startswith("0x"): txid="0x"+txid
+  else:
+   txid=None
+  with store.connect() as conn:
    conn.execute("""INSERT INTO morpho_market_allowlist(market_id,approved_at,approved_by,enabled)
     VALUES(%s,now(),'operator',%s) ON CONFLICT(market_id) DO UPDATE SET
-    enabled=EXCLUDED.enabled,approved_at=now()""",(market_id,bool(enabled)))
- return {"ok":True,"enabled":bool(enabled),"market_ids":normalized}
+    enabled=EXCLUDED.enabled,approved_at=now(),approved_by='operator'""",
+    (market_id,bool(enabled)))
+  results.append({"market_id":market_id,"status":"allowed" if enabled else "revoked",
+                  "onchain_allowed":current,"transaction_hash":txid})
+ return {"ok":True,"enabled":bool(enabled),"executor":address,"owner":account.address,"results":results}
 
 def list_morpho_market_allowlist(store) -> list[dict[str, Any]]:
  with store.connect() as conn, conn.cursor() as cur:
