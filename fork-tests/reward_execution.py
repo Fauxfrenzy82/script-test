@@ -14,6 +14,7 @@ import urllib.request
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from polygon_rpc import connect_polygon_web3, max_gas_price_wei
+from private_tx import send_polygon_raw_transaction
 
 MERKL_API = "https://api.merkl.xyz/v4"
 PRICE_API = "https://coins.llama.fi/prices/current"
@@ -313,7 +314,7 @@ def run_polygon_merkl_claim(*, store=None, run_id: str | None = None, allow_broa
                 "nonce": nonce, "gas": gas_limit, **fee_fields,
             })
             signed = account.sign_transaction(tx)
-            tx_hash = web3.eth.send_raw_transaction(signed.raw_transaction)
+            tx_hash = send_polygon_raw_transaction(signed.raw_transaction,web3)
             receipt = web3.eth.wait_for_transaction_receipt(
                 tx_hash, timeout=int(os.getenv("KRATOS_TX_RECEIPT_TIMEOUT_SECONDS", "180"))
             )
