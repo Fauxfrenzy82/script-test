@@ -15,6 +15,11 @@ class FakeFunctions:
 class FakeQuoter:
     functions=FakeFunctions()
 
+class FakeEth:
+    def contract(self,**kwargs): raise RuntimeError("multicall unavailable")
+class FakeWeb3:
+    eth=FakeEth()
+
 
 class MorphoRouteSearchTests(unittest.TestCase):
     def setUp(self):
@@ -28,7 +33,7 @@ class MorphoRouteSearchTests(unittest.TestCase):
              "MORPHO_INTERMEDIATE_TOKENS":self.mid_a+","+self.mid_b,
              "MORPHO_THREE_HOP_INTERMEDIATES":self.mid_a+","+self.mid_b}
         with patch.dict(os.environ,env,clear=False):
-            amount,path,fees,gas,tokens=_best_route_quote(FakeQuoter(),self.token_in,self.token_out,100)
+            amount,path,fees,gas,tokens=_best_route_quote(FakeWeb3(),FakeQuoter(),self.token_in,self.token_out,100)
         self.assertEqual(len(fees),3)
         self.assertEqual(len(tokens),4)
         self.assertEqual(len(path),89)
@@ -39,7 +44,7 @@ class MorphoRouteSearchTests(unittest.TestCase):
              "MORPHO_THREE_HOP_INTERMEDIATES":self.mid_a+","+self.mid_b}
         with patch.dict(os.environ,env,clear=False):
             amount,path,fees,gas,tokens=_best_route_quote(
-                FakeQuoter(),self.token_in,self.token_out,100,allow_three_hop=False
+                FakeWeb3(),FakeQuoter(),self.token_in,self.token_out,100,allow_three_hop=False
             )
         self.assertEqual(len(fees),2)
         self.assertEqual(len(tokens),3)
