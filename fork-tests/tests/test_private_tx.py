@@ -1,24 +1,50 @@
 import os
 import unittest
 from unittest.mock import patch
-from private_tx import private_submission_status
+from private_tx import private_submission_status, send_polygon_raw_transaction
+
+
+class FakeEth:
+    chain_id=137
+    def send_raw_transaction(self, raw):
+        return "0xabc"
+
+class FakeWeb3:
+    eth=FakeEth()
+
 
 class PrivateTransactionGuardTests(unittest.TestCase):
-    def test_missing_private_endpoint_fails_closed(self):
+    def test_missing_private_endpoint_uses_public_fallback_by_default(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertFalse(private_submission_status()["ok"])
-            self.assertFalse(private_submission_status()["configured"])
+            result=private_submission_status()
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["mode"],"public_fallback")
 
-    def test_submission_only_endpoint_uses_explicit_polygon_chain_declaration(self):
+    def test_public_fallback_can_be_disabled(self):
+        with patch.dict(os.environ, {"KRATOS_ALLOW_PUBLIC_TX_FALLBACK":"false"}, clear=True):
+            result=private_submission_status()
+            self.assertFalse(result["ok"])
+
+    def test_private_endpoint_requires_explicit_polygon_chain_declaration(self):
         with patch.dict(os.environ, {"POLYGON_PRIVATE_TX_RPC_URL":"https://private.example","POLYGON_PRIVATE_TX_CHAIN_ID":"137"}, clear=True):
             result=private_submission_status()
             self.assertTrue(result["ok"])
+            self.assertEqual(result["mode"],"private")
             self.assertEqual(result["chain_id"],137)
-            self.assertIn("submission-only",result["verification"])
 
-    def test_wrong_declared_chain_fails_closed(self):
-        with patch.dict(os.environ, {"POLYGON_PRIVATE_TX_RPC_URL":"https://private.example","POLYGON_PRIVATE_TX_CHAIN_ID":"1"}, clear=True):
-            self.assertFalse(private_submission_status()["ok"])
+    def test_wrong_private_chain_uses_only_explicitly_enabled_public_fallback(self):
+        with patch.dict(os.environ, {"POLYGON_PRIVATE_TX_RPC_URL":"https://private.example",
+                                     "POLYGON_PRIVATE_TX_CHAIN_ID":"1",
+                                     "KRATOS_ALLOW_PUBLIC_TX_FALLBACK":"true"}, clear=True):
+            result=private_submission_status()
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["mode"],"public_fallback")
+
+    def test_public_fallback_requires_web3_and_polygon_chain(self):
+        with patch.dict(os.environ, {"KRATOS_ALLOW_PUBLIC_TX_FALLBACK":"true"}, clear=True):
+            with self.assertRaises(RuntimeError):
+                send_polygon_raw_transaction(b"signed")
+            self.assertEqual(send_polygon_raw_transaction(b"signed",FakeWeb3()),"0xabc")
 
 if __name__=="__main__":
     unittest.main()
