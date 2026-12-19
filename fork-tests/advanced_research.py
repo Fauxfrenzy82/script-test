@@ -1,5 +1,6 @@
 """Polygon-only Morpho core readiness research; legacy cross-chain adapters are dormant."""
 from __future__ import annotations
+from security_utils import redact_secrets
 import hashlib
 import json
 import math
@@ -118,7 +119,7 @@ def collect_0x_research(store, run_id):
                 summary["quotes"]+=1
             except Exception as exc:
                 latency=(time.perf_counter()-started)*1000
-                payload={"status":"error","error_class":type(exc).__name__,"error":str(exc)[:500],"latency_ms":round(latency,2),"chain_id":config["chain_id"]}
+                payload={"status":"error","error_class":type(exc).__name__,"error":redact_secrets(exc)[:500],"latency_ms":round(latency,2),"chain_id":config["chain_id"]}
                 _record(store,run_id,"0x-price",chain,product_id,"0x Swap API","error",payload)
                 rows.append({"pair":label,"status":"error"})
                 summary["errors"].append(chain+":"+label+":"+type(exc).__name__)
@@ -167,7 +168,7 @@ def collect_base_market_research(store, run_id):
             pages.append({"page":page,"rows":len(rows),"ok":True})
         except Exception as exc:
             errors.append("page"+str(page)+":"+type(exc).__name__)
-            pages.append({"page":page,"ok":False,"error":str(exc)[:250]})
+            pages.append({"page":page,"ok":False,"error":redact_secrets(exc)[:250]})
     rpc_url=os.getenv("BASE_RPC_URL") or BASE_RPC_FALLBACK
     rpc_ready=False; rpc_chain=None; latest_block=None
     try:
@@ -308,7 +309,7 @@ def collect_morpho_base_markets(store, run_id):
                 if isinstance(seed,dict) and seed.get("market_id"):
                     market_by_id[MORPHO_BASE_SEED_MARKET_ID]=seed
             except Exception as exc:
-                summary["errors"].append("documented_seed_market:"+type(exc).__name__+":"+str(exc)[:180])
+                summary["errors"].append("documented_seed_market:"+type(exc).__name__+":"+redact_secrets(exc)[:180])
         ordered_ids=[MORPHO_BASE_SEED_MARKET_ID]+[str(m.get("market_id")) for m in markets if isinstance(m,dict) and m.get("market_id") and str(m.get("market_id"))!=MORPHO_BASE_SEED_MARKET_ID]
         market_ids=list(dict.fromkeys(ordered_ids))[:limit]
         token_cache={}
@@ -381,14 +382,14 @@ def collect_morpho_base_markets(store, run_id):
                     "utilization":metrics.get("utilization_fraction"),
                     "supply_apy_24h":metrics.get("supply_apy_24h_fraction"),"flags":flags})
             except Exception as exc:
-                summary["errors"].append(str(market_id)+":"+type(exc).__name__+":"+str(exc)[:180])
+                summary["errors"].append(str(market_id)+":"+type(exc).__name__+":"+redact_secrets(exc)[:180])
         summary["markets_observed"]=len(rows)
         summary["flagged_markets"]=sum(1 for row in rows if row["flags"])
         summary["research_watch_markets"]=len(rows)-summary["flagged_markets"]
         summary["markets"]=rows
         summary["ok"]=bool(rows)
     except Exception as exc:
-        summary["errors"].append(type(exc).__name__+":"+str(exc)[:400])
+        summary["errors"].append(type(exc).__name__+":"+redact_secrets(exc)[:400])
     store.artifact(run_id,"morpho_base_markets","morpho-base-markets.json",json.dumps(summary,sort_keys=True,default=str))
     return summary
 
@@ -556,14 +557,14 @@ def collect_morpho_polygon_markets(store, run_id):
                     "utilization":metrics.get("utilization_fraction"),
                     "supply_apy_24h":metrics.get("supply_apy_24h_fraction"),"flags":flags})
             except Exception as exc:
-                summary["errors"].append(market_id+":"+type(exc).__name__+":"+str(exc)[:180])
+                summary["errors"].append(market_id+":"+type(exc).__name__+":"+redact_secrets(exc)[:180])
         summary["markets_observed"]=len(rows)
         summary["flagged_markets"]=sum(1 for row in rows if row["flags"])
         summary["research_watch_markets"]=len(rows)-summary["flagged_markets"]
         summary["markets"]=rows
         summary["ok"]=bool(rows)
     except Exception as exc:
-        summary["errors"].append(type(exc).__name__+":"+str(exc)[:400])
+        summary["errors"].append(type(exc).__name__+":"+redact_secrets(exc)[:400])
     store.artifact(run_id,"morpho_polygon_markets","morpho-polygon-markets.json",
         json.dumps(summary,sort_keys=True,default=str))
     return summary
@@ -731,7 +732,7 @@ def collect_advanced_research(store, run_id, include_base_markets=False):
         try:
             results[name]=fn(store,run_id)
         except Exception as exc:
-            results[name]={"ok":False,"error_class":type(exc).__name__,"error":str(exc)[:600]}
+            results[name]={"ok":False,"error_class":type(exc).__name__,"error":redact_secrets(exc)[:600]}
     results["ok"]=all(isinstance(v,dict) and (v.get("ok",False) or v.get("skipped",False)) for k,v in results.items() if k!="scope")
     store.artifact(run_id,"advanced_research_summary","advanced-research.json",json.dumps(results,sort_keys=True,default=str))
     return results
