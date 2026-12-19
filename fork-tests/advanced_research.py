@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from datetime import datetime, timezone
 
 from polygon_rpc import connect_polygon_web3
@@ -23,7 +24,7 @@ def collect_morpho_polygon_readiness(store, run_id):
         result={"ok":chain_id==137 and bool(code),"chain_id":chain_id,"block_number":block,
                 "address":MORPHO_BLUE_POLYGON,"runtime_code_bytes":len(code),
                 "runtime_code_sha256":hashlib.sha256(bytes(code)).hexdigest() if code else None,
-                "runtime_code_keccak256":code_hash,"rpc_source":"configured" if rpc_url else "public_fallback",
+                "runtime_code_keccak256":code_hash,"rpc_source":"configured" if (os.getenv("POLYGON_RPC_URL") or "").strip()==rpc_url and (os.getenv("POLYGON_RPC_URL") or "").strip() else "public_fallback",
                 "observed_at":observed_at}
     except Exception as exc:
         result={"ok":False,"chain_id":None,"address":MORPHO_BLUE_POLYGON,
