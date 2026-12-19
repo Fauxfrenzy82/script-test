@@ -170,7 +170,6 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  coll_decimals=_token_decimals(w3,coll)
  debt_usd=_price_usd(debt)
  native_usd=_price_usd(WMATIC)
- min_profit_token=int(((min_profit_usd/debt_usd)*(Decimal(10)**debt_decimals)).to_integral_value(rounding=ROUND_CEILING))
  collateral_quote,swap_fee,_=_best_quote(quoter,coll,debt,seized)
  slippage_bps=max(10,min(500,int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","100"))))
  amount_out_min=collateral_quote*(10000-slippage_bps)//10000
@@ -363,14 +362,10 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
  key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"): missing.append("dedicated Morpho execution flag is disabled")
- if not rpc: missing.append("Configured Polygon RPC URL (public failover endpoints remain available)")
  private_status=private_submission_status()
  if not private_status["ok"]: missing.append("Polygon private transaction submission: "+private_status["reason"])
  if not key: missing.append("Polygon signer key")
  if not address: missing.append("deployed Morpho executor address")
- if not os.getenv("MORPHO_MAX_GAS_UNITS"): missing.append("explicit maximum gas units")
- if not os.getenv("MORPHO_MAX_SLIPPAGE_BPS"): missing.append("explicit maximum slippage")
- if not os.getenv("MORPHO_REPAY_BPS"): missing.append("explicit repayment fraction")
  if max_gas_price_wei()<=0: missing.append("positive gas-price ceiling (maximum 300 Gwei)")
  try:
   if int(os.getenv("MORPHO_MAX_GAS_UNITS","900000"))<=0: missing.append("positive MORPHO_MAX_GAS_UNITS")
@@ -383,7 +378,7 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
   missing.append("numeric slippage/repay configuration")
  result={"ok":False,"chain_id":CHAIN_ID,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
          "broadcast_enabled":False,"missing":missing}
- if rpc and key and address:
+ if key and address:
   try:
    w3,rpc_source=connect_polygon_web3(timeout=10,require_code=(MORPHO,QUOTER_V2))
    account=w3.eth.account.from_key(key)
@@ -436,7 +431,7 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
    approved_markets=int(cur.fetchone()[0])
   result["approved_markets"]=approved_markets
   if approved_markets<=0: missing.append("no explicitly approved Morpho markets")
-  elif rpc and address and "morpho_contract" in locals() and "executor" in locals():
+  elif address and "morpho_contract" in locals() and "executor" in locals():
    with store.connect() as conn, conn.cursor() as cur:
     cur.execute("SELECT market_id FROM morpho_market_allowlist WHERE enabled=true")
     approved_ids=[row[0] for row in cur.fetchall()]
