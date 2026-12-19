@@ -6,6 +6,7 @@ from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
 from wallet_keys import resolve_polygon_execution_key
 from private_tx import private_submission_status, send_private_raw_transaction
+from polygon_rpc import connect_polygon_web3, max_gas_price_wei
 
 CHAIN_ID=137
 MORPHO=Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
@@ -72,7 +73,7 @@ def arbitrage_execution_readiness(store):
     address=_executor_address(store);key,source=resolve_polygon_execution_key();missing=[]
     if not address:missing.append("verified Morpho arbitrage executor deployment")
     if not key:missing.append("Polygon execution signing key")
-    if not os.getenv("POLYGON_RPC_URL"):missing.append("Polygon RPC")
+    # Verified public Polygon RPC failover is supported.
     if not _enabled():missing.append("KRATOS_ARBITRAGE_EXECUTION_ENABLED is off")
     private_status=private_submission_status()
     if not private_status["ok"]:missing.append("Polygon private transaction submission: "+private_status["reason"])
@@ -112,13 +113,14 @@ def execute_arbitrage_candidates(store,limit=2):
     if _enabled() and not private_submission_status()["ok"]:
         return {"ok":True,"enabled":True,"broadcast":False,"readiness":readiness,"attempted":0}
     address=readiness.get("executor_address")
-    if not address or not os.getenv("POLYGON_RPC_URL"):
+    if not address:
         return {"ok":True,"enabled":_enabled(),"broadcast":False,"readiness":readiness,"attempted":0}
     key,key_source=resolve_polygon_execution_key()
     if not key:return {"ok":True,"enabled":_enabled(),"broadcast":False,"readiness":readiness,"attempted":0}
-    w3=Web3(Web3.HTTPProvider(os.getenv("POLYGON_RPC_URL"),request_kwargs={"timeout":20}))
-    w3.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
-    if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID:return {"ok":False,"error":"Polygon RPC unavailable or wrong chain","broadcast":False}
+    try:
+        w3,rpc_source=connect_polygon_web3(timeout=20,require_code=(MORPHO,QUOTER,address))
+    except Exception as exc:
+        return {"ok":False,"error":"Polygon RPC failover unavailable: "+type(exc).__name__,"broadcast":False}
     account=w3.eth.account.from_key(key)
     executor=w3.eth.contract(address=address,abi=EXECUTOR_ABI)
     if not w3.eth.get_code(address):return {"ok":False,"error":"Morpho arbitrage executor has no bytecode","broadcast":False}
@@ -131,15 +133,14 @@ def execute_arbitrage_candidates(store,limit=2):
         res=requests.get("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=12)
         res.raise_for_status();pol_usd=Decimal(str(res.json()["coins"]["coingecko:polygon-ecosystem-token"]["price"]))
     except Exception:return {"ok":True,"broadcast":False,"reason":"current POL/USD price unavailable"}
-    gas_cap=int(os.getenv("MORPHO_MAX_GAS_PRICE_WEI","100000000000"))
-    max_gas_usd=Decimal(os.getenv("MORPHO_MAX_GAS_USD","1.5"))
-    min_net_usd=Decimal(os.getenv("MORPHO_MIN_NET_PROFIT_USD","5"))
+    gas_cap=max_gas_price_wei()
+    min_net_usd=Decimal("0")
     with store.connect() as conn,conn.cursor() as cur:
         cur.execute("""SELECT product_id,payload,observed_at FROM protocol_observations
           WHERE source='cycle-arbitrage' AND chain_key='polygon' AND status='indicative_positive'
           AND observed_at>now()-interval '3 minutes'
-          AND (payload->>'net_profit_estimate_usd')::numeric >= %s
-          ORDER BY (payload->>'net_profit_estimate_usd')::numeric DESC LIMIT %s""",(str(min_net_usd),max(1,min(10,int(limit)))))
+          AND (payload->>'net_profit_estimate_usd')::numeric > 0
+          ORDER BY (payload->>'net_profit_estimate_usd')::numeric DESC LIMIT %s""",(max(1,min(10,int(limit))),))
         candidates=cur.fetchall()
     outcomes=[];attempted=0
     for opportunity_id,payload,observed_at in candidates:
@@ -181,22 +182,21 @@ def execute_arbitrage_candidates(store,limit=2):
             if current.lower()!=start.lower():raise ValueError("route is not a closed cycle")
             gas_limit_guess=21_000+len(route)*220_000
             gas_cost_usd=Decimal(gas_limit_guess*gas_price)/Decimal(10**18)*pol_usd
-            if gas_cost_usd>max_gas_usd:
-                outcomes.append({"opportunity_id":opportunity_id,"status":"blocked_gas_cost","gas_cost_usd":str(gas_cost_usd)});continue
-            provisional=int(((min_net_usd+gas_cost_usd)*Decimal(10**decimals)/start_price).to_integral_value(rounding=ROUND_CEILING))
+            provisional=1
             deadline=int(time.time())+90
             plan=(start,amount,provisional,deadline,route)
             fn=executor.functions.executeArbitrage(plan)
             gas_estimate=int(fn.estimate_gas({"from":account.address}))
             gas_limit=math.ceil(gas_estimate*1.20)
             gas_cost_usd=Decimal(gas_limit*gas_price)/Decimal(10**18)*pol_usd
-            if gas_cost_usd>max_gas_usd:outcomes.append({"opportunity_id":opportunity_id,"status":"blocked_gas_cost","gas_cost_usd":str(gas_cost_usd)});continue
-            minimum_profit=int(((min_net_usd+gas_cost_usd)*Decimal(10**decimals)/start_price).to_integral_value(rounding=ROUND_CEILING))
+            gas_cost_token=int((gas_cost_usd*Decimal(10**decimals)/start_price).to_integral_value(rounding=ROUND_CEILING))
+            minimum_profit=gas_cost_token+1
             plan=(start,amount,minimum_profit,deadline,route);fn=executor.functions.executeArbitrage(plan)
             fn.call({"from":account.address,"gas":gas_limit})
-            gross_usd=Decimal(amount_out-amount)/Decimal(10**decimals)*start_price
+            conservative_output=int(route[-1][5])
+            gross_usd=Decimal(conservative_output-amount)/Decimal(10**decimals)*start_price
             net_usd=gross_usd-gas_cost_usd
-            if net_usd<min_net_usd:
+            if net_usd<=0:
                 outcomes.append({"opportunity_id":opportunity_id,"status":"blocked_net_profit","net_profit_usd":str(net_usd)});continue
             item={"opportunity_id":opportunity_id,"status":"simulated","block":block,"asset":start,
               "flash_amount":str(amount),"quoted_output":str(amount_out),"gross_profit_usd":str(gross_usd),
