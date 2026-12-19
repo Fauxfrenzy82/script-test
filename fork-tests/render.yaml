@@ -136,7 +136,7 @@ services:
       - key: MORPHO_SCAN_BORROWERS_PER_MARKET
         value: "100"
       - key: MORPHO_EXECUTION_BATCH_LIMIT
-        value: "50"
+        value: "10"
       - key: MORPHO_PLANNER_CANDIDATE_LIMIT
         value: "2"
       - key: MORPHO_EVENT_MARKET_LIMIT
