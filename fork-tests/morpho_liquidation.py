@@ -6,6 +6,7 @@ never treated as authority to liquidate. Live execution remains disabled unless
 an independently verified executor, quote adapter, and all risk gates are present.
 """
 from __future__ import annotations
+from security_utils import redact_secrets
 
 import json
 import os
@@ -255,7 +256,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                     event_errors += 1
                     store.artifact(run_id,"morpho_event_index_error",f"{market_id}-events.json",
                                    json.dumps({"market_id":market_id,"error":type(event_exc).__name__,
-                                               "message":str(event_exc)[:300]}))
+                                               "message":redact_secrets(event_exc)[:300]}))
             market_bytes = bytes.fromhex(market_id[2:])
             params = _market_params(morpho.functions.idToMarketParams(market_bytes).call(block_identifier=block))
             health_context = _market_health_context(w3, morpho, market_bytes, params, block)
@@ -342,7 +343,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             if page_errors == 0:
                 _set_cursor(store, "borrowers:" + market_id, next_borrower_cursor)
         except Exception as exc:
-            message = str(exc)
+            message = redact_secrets(exc)
             lowered = message.lower()
             is_market_skip = (type(exc).__name__ == "BadFunctionCallOutput" or
                 "price too old" in lowered or "stale price" in lowered or
