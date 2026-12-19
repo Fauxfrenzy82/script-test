@@ -301,9 +301,9 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  gas_limit=estimated+estimated//5
  max_gas_units=int(os.getenv("MORPHO_MAX_GAS_UNITS","900000"))
  if gas_limit>max_gas_units: return {"status":"skip","reason":"gas estimate exceeds configured cap"}
- # Use eth_estimateGas for profitability; padded gasLimit is only an inclusion ceiling.
- gas_cost_native=estimated*gas_price
- wallet_gas_required=gas_limit*gas_price
+ # Reserve the padded gas limit itself; this is a gas ceiling, not a profit multiplier.
+ gas_cost_native=gas_limit*gas_price
+ wallet_gas_required=gas_cost_native
  if w3.eth.get_balance(account.address) < wallet_gas_required:
   return {"status":"skip","reason":"insufficient POL balance for the estimated transaction gas"}
  if debt.lower()==WMATIC.lower():
