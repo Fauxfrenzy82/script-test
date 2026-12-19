@@ -5,6 +5,7 @@ strategy contract, reads callReward(), simulates the exact harvest entry point,
 and persists conservative gas-adjusted caller economics.
 """
 from __future__ import annotations
+from security_utils import redact_secrets
 
 import json
 import os
@@ -420,5 +421,5 @@ def scan_polygon_beefy_harvests(store, run_id: str) -> dict:
             "broadcast": False, "transactions_submitted": False,
         }
     except Exception as exc:
-        return {"ok": False, "status": "scan_failed", "error": type(exc).__name__ + ": " + str(exc)[:500],
+        return {"ok": False, "status": "scan_failed", "error": type(exc).__name__ + ": " + redact_secrets(exc)[:500],
                 "chain": "polygon", "chain_id": POLYGON_CHAIN_ID, "broadcast": False}
