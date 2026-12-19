@@ -31,7 +31,11 @@ QUOTER_ABI = [{"type":"function","name":"quoteExactInputSingle","stateMutability
   {"name":"amountIn","type":"uint256"},{"name":"fee","type":"uint24"},
   {"name":"sqrtPriceLimitX96","type":"uint160"}]}],
  "outputs":[{"name":"amountOut","type":"uint256"},{"name":"sqrtPriceX96After","type":"uint160"},
-  {"name":"initializedTicksCrossed","type":"uint32"},{"name":"gasEstimate","type":"uint256"}]}]
+  {"name":"initializedTicksCrossed","type":"uint32"},{"name":"gasEstimate","type":"uint256"}]},
+ {"type":"function","name":"quoteExactInput","stateMutability":"nonpayable",
+  "inputs":[{"name":"path","type":"bytes"},{"name":"amountIn","type":"uint256"}],
+  "outputs":[{"name":"amountOut","type":"uint256"},{"name":"sqrtPriceX96AfterList","type":"uint160[]"},
+   {"name":"initializedTicksCrossedList","type":"uint32[]"},{"name":"gasEstimate","type":"uint256"}]}]
 MARKET_COMPONENTS = [
  {"name":"loanToken","type":"address"},{"name":"collateralToken","type":"address"},
  {"name":"oracle","type":"address"},{"name":"irm","type":"address"},{"name":"lltv","type":"uint256"}]
@@ -40,7 +44,7 @@ PLAN_COMPONENTS = [
  {"name":"borrower","type":"address"},{"name":"repaidShares","type":"uint256"},
  {"name":"flashLoanAmount","type":"uint256"},{"name":"amountOutMinimum","type":"uint256"},
  {"name":"minProfit","type":"uint256"},{"name":"uniswapFee","type":"uint24"},
- {"name":"deadline","type":"uint256"}]
+ {"name":"deadline","type":"uint256"},{"name":"swapPath","type":"bytes"}]
 EXECUTOR_ABI = [
  {"type":"function","name":"executeLiquidation","stateMutability":"nonpayable",
   "inputs":[{"name":"plan","type":"tuple","components":PLAN_COMPONENTS}],"outputs":[]},
@@ -110,18 +114,66 @@ def _price_usd(address: str) -> Decimal:
   raise RuntimeError("USD price unavailable or stale for token "+address)
  return Decimal(str(p))
 
-def _best_quote(quoter, token_in: str, token_out: str, amount: int):
- best = None
- for fee in (100,500,3000,10000):
+DEFAULT_INTERMEDIATE_TOKENS = (
+ "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",  # native USDC
+ "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",  # USDC.e
+ "0xc2132d05d31c914a87c6611c10748aeb04b58e8f",  # USDT
+ "0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270",  # WPOL
+ "0x7ceb23fd6bc0add59e62ac25578270cff1b9f619",  # WETH
+ "0x8f3cf7ad23cd3cadbd9735aff958023239c6a063",  # DAI
+)
+
+def _route_intermediates(token_in: str, token_out: str):
+ configured=os.getenv("MORPHO_INTERMEDIATE_TOKENS","")
+ raw=[x.strip() for x in configured.split(",") if x.strip()] if configured else list(DEFAULT_INTERMEDIATE_TOKENS)
+ tokens=[]
+ for value in raw:
   try:
-   result = quoter.functions.quoteExactInputSingle(
-    (token_in,token_out,int(amount),fee,0)).call()
-   candidate=(int(result[0]),fee,int(result[3]))
-   if candidate[0] > 0 and (best is None or candidate[0] > best[0]): best=candidate
+   address=Web3.to_checksum_address(value)
+   if address.lower() not in (token_in.lower(),token_out.lower()) and address.lower() not in [x.lower() for x in tokens]:
+    tokens.append(address)
   except Exception:
    continue
- if best is None: raise RuntimeError("No executable one-hop Uniswap V3 quote")
+ return tokens[:8]
+
+def _encode_v3_path(tokens, fees):
+ path=bytes.fromhex(tokens[0][2:])
+ for fee,token in zip(fees,tokens[1:]):
+  path+=int(fee).to_bytes(3,"big")+bytes.fromhex(token[2:])
+ return path
+
+def _best_route_quote(quoter, token_in: str, token_out: str, amount: int):
+ token_in=Web3.to_checksum_address(token_in); token_out=Web3.to_checksum_address(token_out)
+ if int(amount)<=0: raise ValueError("quote amount must be positive")
+ best=None
+ fee_tiers=(100,500,3000,10000)
+ for fee in fee_tiers:
+  tokens=[token_in,token_out]
+  path=_encode_v3_path(tokens,[fee])
+  try:
+   result=quoter.functions.quoteExactInput(path,int(amount)).call()
+   candidate=(int(result[0]),path,(fee,),int(result[3]),tokens)
+   if candidate[0]>0 and (best is None or candidate[0]>best[0]): best=candidate
+  except Exception:
+   continue
+ multi_fee_tiers=(500,3000)
+ for intermediate in _route_intermediates(token_in,token_out):
+  tokens=[token_in,intermediate,token_out]
+  for fee_a in multi_fee_tiers:
+   for fee_b in multi_fee_tiers:
+    path=_encode_v3_path(tokens,[fee_a,fee_b])
+    try:
+     result=quoter.functions.quoteExactInput(path,int(amount)).call()
+     candidate=(int(result[0]),path,(fee_a,fee_b),int(result[3]),tokens)
+     if candidate[0]>0 and (best is None or candidate[0]>best[0]): best=candidate
+    except Exception:
+     continue
+ if best is None: raise RuntimeError("No executable one-hop or two-hop Uniswap V3 route")
  return best
+
+def _best_quote(quoter, token_in: str, token_out: str, amount: int):
+ output,path,fees,gas_estimate,tokens=_best_route_quote(quoter,token_in,token_out,amount)
+ return output,(fees[0] if len(fees)==1 else 0),gas_estimate
 
 def _accrued_market(w3,morpho,market_id,params):
  state=morpho.functions.market(market_id).call()
