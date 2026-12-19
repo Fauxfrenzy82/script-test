@@ -144,15 +144,19 @@ def _startup_morpho_setup():
         if address:
             os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=str(address)
             STORE.set_setting("morpho_executor_address",str(address))
-        if not address and os.getenv("KRATOS_MORPHO_AUTO_DEPLOY","false").lower() in ("1","true","yes"):
+        if not address:
             from contract_deployment import deploy, readiness
             preflight=readiness("morpho")
             safe_preflight={k:preflight.get(k) for k in (
                 "ok","deployment_enabled","deployer_key_configured","deployer_key_valid","deployer_key_source",
                 "deployer_address","deployer_native_balance_wei","deployment_gas_price_wei",
-                "deployment_gas_price_cap_wei","missing")}
+                "deployment_gas_price_cap_wei","deployment_gas_estimate","deployment_gas_limit",
+                "deployment_cost_wei","deployment_cost_pol","missing")}
             log("[morpho-setup] deployment preflight: "+json.dumps(safe_preflight,default=str))
-            if not preflight.get("ok"):
+            auto_deploy=os.getenv("KRATOS_MORPHO_AUTO_DEPLOY","false").lower() in ("1","true","yes")
+            if not auto_deploy:
+                log("[morpho-setup] preflight only; automatic deployment is off and no transaction was broadcast")
+            elif not preflight.get("ok"):
                 log("[morpho-setup] deployment remains blocked; no transaction was broadcast")
             else:
                 log("[morpho-setup] guarded one-time Polygon executor deployment requested")
