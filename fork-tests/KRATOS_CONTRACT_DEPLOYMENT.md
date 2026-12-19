@@ -36,15 +36,15 @@ The deployment feature flag, exact confirmation phrase, authenticated request, f
 
 ## Morpho activation sequence
 
-1. Run the read-only Morpho event indexer and borrower discovery.
-2. Require positive net liquidation plans.
-3. Deploy the Morpho liquidation executor only after source review, CI, fork tests and owner verification.
-4. Configure loan, collateral and route-token allowlists on-chain.
+1. Run the read-only Morpho event indexer and borrower discovery; inspect the current market and borrower evidence.
+2. Dry-run candidate sizes and routes. A positive estimate is evidence, not market approval or a guarantee of realised profit.
+3. Deploy the Morpho liquidation executor only after source review, CI, fork tests, deployment gas preflight and owner verification.
+4. Configure the loan, collateral and route-token allowlists on-chain.
 5. Explicitly approve each Morpho market on-chain after its market ID and both assets are verified.
-6. Keep the executor paused until the private submission endpoint, market/token allowlists and signer checks pass; then use `POST /morpho/executor-pause` with `{"paused":false}` to unpause.
-7. Enable `KRATOS_MORPHO_EXECUTION_ENABLED=true` only after readiness is green.
-8. Run exact `eth_estimateGas` and final `eth_call` simulations.
-7. Only then consider enabling `KRATOS_MORPHO_EXECUTION_ENABLED`.
+6. Configure and verify the private Polygon transaction endpoint; public-mempool fallback remains off by default.
+7. Keep the executor paused until all signer, owner, bytecode, market, token and submission checks pass; then use `POST /morpho/executor-pause` with `{"paused":false}` to unpause.
+8. Enable `KRATOS_MORPHO_EXECUTION_ENABLED=true` only after readiness is green.
+9. For every candidate, re-read live state, run exact `eth_estimateGas` and final `eth_call`, and broadcast only when conservative estimated net profit is positive.
 
 The 300 Gwei ceiling is a hard maximum, not a target gas price. Morpho's native flash loan has no protocol fee, but transaction gas is paid in POL.
 
