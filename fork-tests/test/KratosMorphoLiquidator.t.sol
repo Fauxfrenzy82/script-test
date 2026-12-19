@@ -66,6 +66,18 @@ contract MockMorphoRouter {
         require(out >= p.amountOutMinimum, "min out");
         MockMorphoToken(p.tokenOut).mint(p.recipient,out);
     }
+    struct ExactInputParams { bytes path; address recipient; uint256 deadline; uint256 amountIn; uint256 amountOutMinimum; }
+    function exactInput(ExactInputParams calldata p) external payable returns(uint256 out) {
+        address tokenIn=_pathAddress(p.path,0);
+        address tokenOut=_pathAddress(p.path,p.path.length-20);
+        MockMorphoToken(tokenIn).transferFrom(msg.sender,address(this),p.amountIn);
+        out=p.amountIn*rate;
+        require(out>=p.amountOutMinimum,"min out");
+        MockMorphoToken(tokenOut).mint(p.recipient,out);
+    }
+    function _pathAddress(bytes calldata path,uint256 offset) internal pure returns(address token) {
+        assembly { token := shr(96, calldataload(add(path.offset,offset))) }
+    }
     struct ExactInputSingleParams {
         address tokenIn; address tokenOut; uint24 fee; address recipient;
         uint256 deadline; uint256 amountIn; uint256 amountOutMinimum; uint160 sqrtPriceLimitX96;
@@ -166,6 +178,21 @@ contract KratosMorphoLiquidatorTest is Test {
         vm.prank(owner);
         vm.expectRevert(KratosMorphoLiquidator.Paused.selector);
         executor.executeLiquidation(_plan());
+    }
+
+    function testMultiHopSwapPathUsesExactInputAndPaysOwner() public {
+        MockMorphoToken intermediate = new MockMorphoToken("MID");
+        vm.prank(owner);
+        executor.setAssetAllowed(address(intermediate),true);
+        KratosMorphoLiquidator.LiquidationPlan memory p = _plan();
+        p.swapPath = abi.encodePacked(
+            address(collateral), uint24(3000), address(intermediate),
+            uint24(500), address(loan)
+        );
+        vm.prank(owner);
+        executor.executeLiquidation(p);
+        assertEq(loan.balanceOf(owner),80);
+        assertEq(loan.balanceOf(address(executor)),0);
     }
 
     function testRejectsWrongChain() public {
