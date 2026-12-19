@@ -475,9 +475,14 @@ def execute_morpho_candidates(store, limit=50):
 
 def morpho_execution_readiness(store,require_execution_enabled=True,require_private_submission=True) -> dict[str, Any]:
  missing=[]
- rpc=os.getenv("POLYGON_RPC_URL")
  key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
+ w3=None
+ rpc_source=None
+ try:
+  w3,rpc_source=connect_polygon_web3(timeout=10,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER))
+ except Exception as rpc_exc:
+  missing.append("verified Polygon RPC unavailable: "+type(rpc_exc).__name__)
  if require_execution_enabled and not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"):
   missing.append("dedicated Morpho execution flag is disabled")
  private_status=private_submission_status()
@@ -497,9 +502,8 @@ def morpho_execution_readiness(store,require_execution_enabled=True,require_priv
   missing.append("numeric slippage/repay configuration")
  result={"ok":False,"chain_id":CHAIN_ID,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
          "private_submission":private_status,"broadcast_enabled":False,"missing":missing}
- if key and address:
+ if key and address and w3 is not None:
   try:
-   w3,rpc_source=connect_polygon_web3(timeout=10,require_code=(MORPHO,QUOTER_V2))
    account=w3.eth.account.from_key(key)
    code=w3.eth.get_code(Web3.to_checksum_address(address))
    if not code: raise RuntimeError("Executor has no runtime bytecode")
