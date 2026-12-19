@@ -18,8 +18,8 @@ TARGETS={
             "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator",
             "artifact":"out/KratosMorphoLiquidator.sol/KratosMorphoLiquidator.json"},
 }
-ADDRESS_RE=re.compile(r"Deployed to:\s*(0x[a-fA-F0-9]{40})")
-TX_RE=re.compile(r"Transaction hash:\s*(0x[a-fA-F0-9]{64})")
+ADDRESS_RE=re.compile(r"(?:Deployed to:|Contract Address:)\\s*(0x[a-fA-F0-9]{40})")
+TX_RE=re.compile(r"(?:Transaction hash:|Transaction Hash:|Hash:)\\s*(0x[a-fA-F0-9]{64})")
 _DEPLOY_LOCK=threading.Lock()
 
 class DeploymentError(RuntimeError): pass
@@ -107,6 +107,73 @@ def readiness(kind):
     result["ok"]=not result["missing"]
     return result
 
+
+def _extract_deployment(kind, output, started_at):
+    config=TARGETS[kind]
+    script_name=Path(config["script"].split(":")[0]).name
+    broadcast_dir=ROOT/"broadcast"/script_name/str(CHAIN_ID)
+    candidates=[]
+    latest=broadcast_dir/"run-latest.json"
+    files=[latest] if latest.is_file() else []
+    if not files and broadcast_dir.is_dir():
+        files=sorted(broadcast_dir.glob("run-*.json"),key=lambda p:p.stat().st_mtime,reverse=True)[:3]
+    for path in files:
+        try:
+            if path.stat().st_mtime < started_at-2:
+                continue
+            payload=json.loads(path.read_text())
+            txs=payload.get("transactions",[]) or []
+            receipts=payload.get("receipts",[]) or []
+            for tx in txs:
+                if str(tx.get("transactionType","")).upper() not in ("CREATE","CREATE2"):
+                    continue
+                if tx.get("contractName") not in (None,config["contract"]):
+                    continue
+                address=tx.get("contractAddress")
+                tx_hash=tx.get("hash") or tx.get("transactionHash")
+                if address and tx_hash:
+                    candidates.append((address,tx_hash))
+            if not candidates:
+                for receipt in receipts:
+                    address=receipt.get("contractAddress")
+                    tx_hash=receipt.get("transactionHash") or receipt.get("hash")
+                    if address and tx_hash:
+                        candidates.append((address,tx_hash))
+        except Exception:
+            continue
+    if candidates:
+        unique={(str(a).lower(),str(h).lower()) for a,h in candidates}
+        if len(unique)==1:
+            address,tx_hash=next(iter(unique))
+            return Web3.to_checksum_address(address),tx_hash
+        raise DeploymentError("Foundry broadcast record contains multiple ambiguous contract creations")
+    address_match=ADDRESS_RE.search(output or "")
+    hash_match=TX_RE.search(output or "")
+    if address_match and hash_match:
+        return Web3.to_checksum_address(address_match.group(1)),hash_match.group(1)
+    raise DeploymentError("No fresh Foundry deployment record with contract address and transaction hash was found")
+
+
+def _existing_verified_deployment(store, kind, w3):
+    with store.connect() as conn, conn.cursor() as cur:
+        cur.execute("""SELECT contract_address,owner_address,transaction_hash,bytecode_hash,block_number
+          FROM contract_deployments WHERE contract_key=%s AND chain_id=137 AND status='verified'
+          ORDER BY deployed_at DESC LIMIT 1""",(kind,))
+        row=cur.fetchone()
+    if not row:
+        return None
+    address=Web3.to_checksum_address(row[0])
+    code=w3.eth.get_code(address)
+    if not code:
+        raise DeploymentError("Existing verified deployment registry entry has no on-chain bytecode; manual reconciliation required")
+    code_hash=Web3.keccak(code).hex()
+    if str(row[3]).lower().removeprefix("0x")!=code_hash.lower().removeprefix("0x"):
+        raise DeploymentError("Existing verified deployment bytecode hash mismatch; refusing duplicate deployment")
+    return {"ok":True,"status":"already_verified","contract":TARGETS[kind]["contract"],
+            "chain_id":137,"address":address,"owner":row[1],"transaction_hash":row[2],
+            "block_number":row[4],"runtime_bytecode_bytes":len(code),"runtime_bytecode_hash":code_hash}
+
+
 def _run(cmd,env,timeout):
     proc=subprocess.run(cmd,cwd=ROOT,env=env,text=True,stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,timeout=timeout)
@@ -125,6 +192,10 @@ def deploy(store,kind,confirmation):
 def _deploy_locked(store,kind,confirmation):
     if kind not in TARGETS: raise DeploymentError("Unsupported contract target")
     if confirmation!="DEPLOY_POLYGON_MAINNET": raise DeploymentError("Explicit deployment confirmation phrase missing")
+    w3=_web3()
+    existing=_existing_verified_deployment(store,kind,w3)
+    if existing:
+        return existing
     status=readiness(kind)
     if not status["ok"]: raise DeploymentError("Deployment blocked: "+", ".join(status["missing"]))
     config=TARGETS[kind]
@@ -132,7 +203,6 @@ def _deploy_locked(store,kind,confirmation):
     signing_key,_key_source=resolve_polygon_execution_key()
     if not signing_key: raise DeploymentError("No valid Polygon key found in supported Render secret variables")
     env["DEPLOYER_PRIVATE_KEY"]=signing_key
-    w3=_web3()
     account=_deployer_account(w3)
     # The same key that signs deployment is deliberately the contract owner.
     env["EXECUTOR_OWNER"]=account.address
@@ -145,19 +215,12 @@ def _deploy_locked(store,kind,confirmation):
     if balance<=0: raise DeploymentError("Deployer wallet has no POL for gas")
     command=["forge","script",config["script"],"--rpc-url",_rpc(),"--gas-price",str(status["deployment_gas_price_wei"]),"--broadcast","-vvvv"]
     output=_run(command,env,1200)
-    match=ADDRESS_RE.search(output)
-    if not match:
-        raise DeploymentError("Broadcast returned without a parseable deployment address; inspect deployment logs")
-    address=Web3.to_checksum_address(match.group(1))
-    tx_match=TX_RE.search(output)
-    if not tx_match:
-        raise DeploymentError("Broadcast output did not include a transaction hash; refusing to register an unverified deployment")
-    tx_hash=tx_match.group(1)
+    address,tx_hash=_extract_deployment(kind,output,started)
     receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
-    if receipt.status != 1:
+    if int(receipt.status) != 1:
         raise DeploymentError("Deployment transaction receipt reports failure")
-    if receipt.contractAddress and Web3.to_checksum_address(receipt.contractAddress)!=address:
-        raise DeploymentError("Receipt contract address does not match Foundry deployment output")
+    if not receipt.contractAddress or Web3.to_checksum_address(receipt.contractAddress)!=address:
+        raise DeploymentError("Receipt contract address does not match Foundry deployment record")
     code=w3.eth.get_code(address)
     if not code:
         raise DeploymentError("Deployment address has no runtime bytecode; not registering as deployed")
