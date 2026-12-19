@@ -2,10 +2,14 @@ import os
 import unittest
 from unittest.mock import patch
 
+from morpho_liquidation import _market_identifier
 from morpho_liquidation import _truth, _market_params, CHAIN_ID, MORPHO_POLYGON
 from morpho_execution import liquidation_incentive_factor_wad, shares_to_assets_up, seized_assets_for_repay, flash_loan_amount
 
 class MorphoLiquidationTests(unittest.TestCase):
+    def test_market_identifier_prefers_morpho_market_id_field(self):
+        market_id="0x"+"ab"*32
+        self.assertEqual(_market_identifier({"market_id":market_id,"id":"wrong"}),market_id)
     def test_polygon_constants(self):
         self.assertEqual(CHAIN_ID, 137)
         self.assertEqual(len(MORPHO_POLYGON), 42)
