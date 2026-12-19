@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from research_store import ResearchStore
+from security_utils import redact_secrets
 from market_discovery import collect_market_discovery, collect_market_quotes
 from opportunity_engine import collect_opportunities
 from advanced_research import collect_advanced_research
@@ -85,11 +86,7 @@ def redact(text):
     return value
 
 def safe_error(exc):
-    msg=str(exc)
-    for key in ("DATABASE_URL","MAINNET_RPC_URL","BEEFY_RPC_URL","BEEFY_RPC_URL_POLYGON","BEEFY_RPC_URL_ETHEREUM","ARBITRUM_RPC_URL","BASE_RPC_URL","OPTIMISM_RPC_URL","POLYGON_RPC_URL"):
-        value=os.getenv(key)
-        if value: msg=msg.replace(value,"[REDACTED]")
-    return (type(exc).__name__+": "+msg)[:1500]
+    return redact_secrets(type(exc).__name__ + ": " + str(exc))[:1500]
 
 
 def _storage_guard():
