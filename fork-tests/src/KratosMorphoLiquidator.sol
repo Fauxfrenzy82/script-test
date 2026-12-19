@@ -73,6 +73,8 @@ contract KratosMorphoLiquidator {
 
     IMorphoBlueKratos public immutable morpho;
     IUniswapV3RouterMorphoKratos public immutable swapRouter;
+    uint256 public constant MAX_GAS_PRICE_WEI = 300 gwei;
+
     address public owner;
     address public pendingOwner;
     bool public paused;
@@ -218,6 +220,7 @@ contract KratosMorphoLiquidator {
     function executeLiquidation(LiquidationPlan calldata plan) external onlyOwner {
         if (block.chainid != POLYGON_CHAIN_ID) revert UnsupportedChain(block.chainid);
         if (paused) revert Paused();
+        if (tx.gasprice > MAX_GAS_PRICE_WEI) revert GasPriceTooHigh();
         if (_guard != 1) revert Busy();
         _validatePlan(plan);
 
