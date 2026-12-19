@@ -14,7 +14,7 @@ class MorphoPlannerPriceTests(unittest.TestCase):
 
         with patch.object(planner, "_price_usd", side_effect=primary_price), patch.object(
             planner, "_best_route_quote",
-            return_value=(6200, b"\\x01", [3000], 100000, [planner.JPYC, planner.USDC]),
+            return_value=(62, b"\\x01", [3000], 100000, [planner.JPYC, planner.USDC]),
         ) as quote:
             price = planner._debt_price_usd(None, None, planner.JPYC, 18)
 
