@@ -144,7 +144,7 @@ def _candidate_status(store, market_id: str, borrower: str, status: str) -> None
   conn.execute("UPDATE morpho_liquidation_candidates SET status=%s,observed_at=now() WHERE market_id=%s AND borrower_address=%s",
                (status,market_id,borrower))
 
-def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,position):
+def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,position,repay_bps=None,allow_broadcast=False):
  market_bytes=bytes.fromhex(market_id[2:])
  params=tuple(morpho.functions.idToMarketParams(market_bytes).call())
  state,borrow_assets=_accrued_market(w3,morpho,market_bytes,params)
@@ -160,8 +160,8 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  if current_max_borrow>=current_debt:
   _candidate_status(store,market_id,borrower,"healthy")
   return {"status":"skip","reason":"position is healthy at current on-chain state"}
- # Start with a bounded 20% share liquidation; do not round to zero.
- bps=max(100,min(5000,int(os.getenv("MORPHO_REPAY_BPS","2000"))))
+ # Test several repayment sizes; the caller chooses the best positive net result.
+ bps=max(100,min(10000,int(repay_bps if repay_bps is not None else os.getenv("MORPHO_REPAY_BPS","2000"))))
  repay_shares=max(1,borrow_shares*bps//10000)
  repay_shares=min(repay_shares,borrow_shares)
  repay_assets=shares_to_assets_up(repay_shares,borrow_assets,int(state[3]))
@@ -234,8 +234,8 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  except Exception as exc:
   return {"status":"skip","reason":"final eth_call simulation reverted: "+type(exc).__name__}
  # Do not submit unless the dedicated Morpho flag is explicitly enabled.
- if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"):
-  return {"status":"simulated","estimated_net_profit_usd":str(estimated_net_profit_usd),
+ if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED") or not allow_broadcast:
+  return {"status":"simulated","repay_bps":bps,"estimated_net_profit_usd":str(estimated_net_profit_usd),
           "gas_cost_usd":str(gas_cost_usd),"gas_limit":gas_limit,"gas_price_wei":gas_price,
           "repay_shares":repay_shares,"repay_assets":repay_assets,
           "flash_loan_amount":flash_amount,"quoted_output":collateral_quote,"amount_out_minimum":amount_out_min,"fee":swap_fee}
@@ -321,11 +321,10 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   "counts_toward_ten":net_usd>0}
 
 def execute_morpho_candidates(store, limit=50):
- if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"):
-  return {"ok":True,"enabled":False,"broadcast":False,"reason":"dedicated Morpho execution flag is off"}
- readiness=morpho_execution_readiness(store)
+ enabled=_truth("KRATOS_MORPHO_EXECUTION_ENABLED")
+ readiness=morpho_execution_readiness(store,require_execution_enabled=enabled,require_private_submission=enabled)
  if not readiness.get("ok"):
-  return {"ok":False,"enabled":True,"broadcast":False,"reason":"execution readiness failed","missing":readiness.get("missing",[])}
+  return {"ok":False,"enabled":enabled,"broadcast":False,"reason":"Morpho planning/execution readiness failed","missing":readiness.get("missing",[])}
  key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  if not key or not address: raise RuntimeError("Missing Polygon signer or deployed Morpho executor")
@@ -348,28 +347,76 @@ def execute_morpho_candidates(store, limit=50):
     ORDER BY c.observed_at DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
  results=[]
+ best=None
+ best_context=None
+ size_options=tuple(int(x) for x in os.getenv("MORPHO_REPAY_BPS_OPTIONS","1000,2500,5000,7500,10000").split(",") if x.strip())
+ size_options=tuple(x for x in size_options if 100<=x<=10000)
+ if not size_options: size_options=(1000,2500,5000,7500,10000)
+ with store.connect() as conn:
+  conn.execute("""CREATE TABLE IF NOT EXISTS morpho_liquidation_simulations (
+   simulation_id bigserial PRIMARY KEY,created_at timestamptz NOT NULL DEFAULT now(),
+   market_id text NOT NULL,borrower_address text NOT NULL,repay_bps integer NOT NULL,
+   status text NOT NULL,estimated_net_profit_usd numeric,gas_cost_usd numeric,
+   gas_price_wei numeric(78,0),gas_limit numeric(78,0),evidence jsonb NOT NULL DEFAULT '{}'::jsonb)""")
  for market_id,borrower in rows:
   try:
    mid=bytes.fromhex(str(market_id)[2:])
    position=morpho.functions.position(mid,Web3.to_checksum_address(borrower)).call()
    if int(position[1])<=0: continue
-   results.append(_execute_one(store,w3,account,executor,quoter,morpho,str(market_id),
-                               borrower,position))
+   size_results=[]
+   for bps in size_options:
+    item=_execute_one(store,w3,account,executor,quoter,morpho,str(market_id),
+                      borrower,position,repay_bps=bps,allow_broadcast=False)
+    item["repay_bps"]=bps
+    size_results.append(item)
+    with store.connect() as conn:
+     conn.execute("""INSERT INTO morpho_liquidation_simulations
+      (market_id,borrower_address,repay_bps,status,estimated_net_profit_usd,gas_cost_usd,
+       gas_price_wei,gas_limit,evidence)
+      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
+      (str(market_id),str(borrower),bps,item.get("status"),
+       item.get("estimated_net_profit_usd"),item.get("gas_cost_usd"),
+       str(item.get("gas_price_wei")) if item.get("gas_price_wei") is not None else None,
+       item.get("gas_limit"),json.dumps(item,default=str)))
+   positive=[x for x in size_results if x.get("status")=="simulated" and Decimal(str(x.get("estimated_net_profit_usd","0")))>0]
+   if positive:
+    candidate=max(positive,key=lambda x:Decimal(str(x["estimated_net_profit_usd"])))
+    results.append({"market_id":str(market_id),"borrower":str(borrower),"status":"profitable_simulation",
+                    "best_size":candidate,"sizes_tested":len(size_results)})
+    if best is None or Decimal(str(candidate["estimated_net_profit_usd"]))>Decimal(str(best["estimated_net_profit_usd"])):
+     best=candidate
+     best_context=(str(market_id),str(borrower),position,int(candidate["repay_bps"]))
+   else:
+    results.append({"market_id":str(market_id),"borrower":str(borrower),"status":"no_positive_net_size",
+                    "sizes_tested":len(size_results),"size_results":size_results})
   except Exception as exc:
    results.append({"status":"error","market_id":str(market_id),"borrower":str(borrower),
                    "error":type(exc).__name__,"message":redact_secrets(exc)[:300]})
- return {"ok":True,"enabled":True,"broadcast":any(x.get("status") in ("confirmed","reverted") for x in results),
-         "processed":len(results),"results":results}
+ if best_context is None:
+  return {"ok":True,"enabled":enabled,"broadcast":False,"processed":len(results),
+          "profitable_simulations":0,"results":results,"readiness":readiness}
+ if enabled:
+  market_id,borrower,position,bps=best_context
+  final=_execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,
+                     position,repay_bps=bps,allow_broadcast=True)
+  return {"ok":final.get("status") not in ("error","reverted"),"enabled":True,
+          "broadcast":bool(final.get("status")=="confirmed"),"best_simulation":best,
+          "execution":final,"processed":len(results),"results":results,"readiness":readiness}
+ return {"ok":True,"enabled":False,"broadcast":False,"best_simulation":best,
+         "processed":len(results),"profitable_simulations":sum(1 for x in results if x.get("status")=="profitable_simulation"),
+         "results":results,"readiness":readiness}
 
 
-def morpho_execution_readiness(store) -> dict[str, Any]:
+def morpho_execution_readiness(store,require_execution_enabled=True,require_private_submission=True) -> dict[str, Any]:
  missing=[]
  rpc=os.getenv("POLYGON_RPC_URL")
  key,_key_source=resolve_polygon_execution_key()
  address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
- if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"): missing.append("dedicated Morpho execution flag is disabled")
+ if require_execution_enabled and not _truth("KRATOS_MORPHO_EXECUTION_ENABLED"):
+  missing.append("dedicated Morpho execution flag is disabled")
  private_status=private_submission_status()
- if not private_status["ok"]: missing.append("Polygon private transaction submission: "+private_status["reason"])
+ if require_private_submission and not private_status["ok"]:
+  missing.append("Polygon private transaction submission: "+private_status["reason"])
  if not key: missing.append("Polygon signer key")
  if not address: missing.append("deployed Morpho executor address")
  if max_gas_price_wei()<=0: missing.append("positive gas-price ceiling (maximum 300 Gwei)")
@@ -383,7 +430,7 @@ def morpho_execution_readiness(store) -> dict[str, Any]:
  except ValueError:
   missing.append("numeric slippage/repay configuration")
  result={"ok":False,"chain_id":CHAIN_ID,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
-         "broadcast_enabled":False,"missing":missing}
+         "private_submission":private_status,"broadcast_enabled":False,"missing":missing}
  if key and address:
   try:
    w3,rpc_source=connect_polygon_web3(timeout=10,require_code=(MORPHO,QUOTER_V2))
