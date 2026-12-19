@@ -410,7 +410,6 @@ SCHEDULE = {
     "morpho_liquidations": _interval("MORPHO_SCAN_INTERVAL_SECONDS", 120),
     "morpho_deployment": _interval("MORPHO_DEPLOY_RETRY_INTERVAL_SECONDS", 600),
     # Independent Polygon cross-DEX / triangular-cycle discovery. Read-only; no signer.
-    "opportunities": _interval("OPPORTUNITY_SCAN_INTERVAL_SECONDS", 120),
     "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 300),
     # Public pool discovery refreshes evidence consumed by the faster cycle scanner.
     "market_discovery": _interval("MARKET_DISCOVERY_INTERVAL_SECONDS", 300),
@@ -430,7 +429,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in SCHEDULE}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "opportunities", "aave_liquidations", "market_discovery", "strategy_activation")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "aave_liquidations", "market_discovery", "strategy_activation")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -684,14 +683,13 @@ def scheduler():
         "advanced_research": _advanced_research_layer,
         "morpho_liquidations": _morpho_liquidation_layer,
         "morpho_deployment": _morpho_deployment_layer,
-        "opportunities": _opportunity_layer,
         "aave_liquidations": _aave_liquidation_layer,
         "market_discovery": _market_discovery_layer,
         "strategy_activation": _strategy_activation_layer,
     }
     # Refresh the pool universe first, stagger RPC-heavy scans, and run gated activation separately.
     offsets = {"market_discovery": 0, "morpho_liquidations": 30,
-               "opportunities": 60, "aave_liquidations": 180, "strategy_activation": 300}
+               "aave_liquidations": 180, "strategy_activation": 300}
     now = time.monotonic()
     due = {name: now + offsets.get(name, SCHEDULE[name]) for name in operations}
 
@@ -755,7 +753,8 @@ class Handler(BaseHTTPRequestHandler):
                 "supported_chains":{"polygon":137},"network_lock":"polygon_only",
                 "rpc_configured":bool(os.getenv("POLYGON_RPC_URL")),
                 "reward_source":"merkl","cross_chain_enabled":False,"cross_dex_enabled":True,
-                "opportunity_scanner":"polygon_cycle_arbitrage","opportunity_interval_seconds":SCHEDULE["opportunities"],
+                "opportunity_scanner":"disabled_by_scope","opportunity_interval_seconds":0,
+                "cross_dex_enabled":False,"cross_chain_enabled":False,
                 "opportunity_execution_enabled":False,"aave_liquidation_discovery_enabled":True,
                 "aave_liquidation_execution_enabled":os.getenv("KRATOS_AAVE_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
                 "arbitrage_execution_enabled":os.getenv("KRATOS_ARBITRAGE_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
