@@ -46,7 +46,7 @@ services:
       - key: POLYGON_WSS_RPC_URL
         sync: false
       - key: CONTINUOUS_BLOCK_POLL_SECONDS
-        value: "2"
+        value: "5"
       - key: CONTINUOUS_MERKL_REFRESH_SECONDS
         value: "15"
       - key: CONTINUOUS_PROFITABILITY_REFRESH_SECONDS
@@ -62,6 +62,8 @@ services:
       - key: KRATOS_CONTRACT_DEPLOYMENTS_ENABLED
         value: "false"
       - key: KRATOS_MORPHO_EXECUTION_ENABLED
+        value: "false"
+      - key: KRATOS_AAVE_EXECUTION_ENABLED
         value: "false"
       - key: KRATOS_ALLOW_PUBLIC_TX_FALLBACK
         value: "true"
