@@ -52,6 +52,29 @@ class PrivateTransactionGuardTests(unittest.TestCase):
             self.assertTrue(result["ok"])
             self.assertEqual(result["mode"],"public_fallback")
 
+
+    def test_ambiguous_private_relay_timeout_returns_hash_for_reconciliation(self):
+        expected=b"\\x12"*32
+        class PrivateEth:
+            chain_id=137
+            def send_raw_transaction(self,raw):
+                raise TimeoutError("request timed out")
+            def get_transaction(self,tx_hash):
+                raise LookupError("not propagated yet")
+        class PrivateClient:
+            eth=PrivateEth()
+        class FakePrivateWeb3:
+            @staticmethod
+            def keccak(raw): return expected
+            @staticmethod
+            def HTTPProvider(url,request_kwargs=None): return object()
+            def __new__(cls,provider): return PrivateClient()
+        with patch.dict(os.environ, {"POLYGON_PRIVATE_TX_RPC_URL":"https://private.example",
+                                     "POLYGON_PRIVATE_TX_CHAIN_ID":"137",
+                                     "KRATOS_ALLOW_PUBLIC_TX_FALLBACK":"false"}, clear=True):
+            with patch("private_tx.Web3",FakePrivateWeb3):
+                self.assertEqual(send_polygon_raw_transaction(b"signed"),expected)
+
     def test_public_fallback_requires_web3_and_polygon_chain(self):
         with patch.dict(os.environ, {"KRATOS_ALLOW_PUBLIC_TX_FALLBACK":"true"}, clear=True):
             with self.assertRaises(RuntimeError):
