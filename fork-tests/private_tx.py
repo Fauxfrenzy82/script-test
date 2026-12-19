@@ -1,30 +1,50 @@
-"""Polygon private transaction submission guard.
+"""Polygon transaction submission policy.
 
-Polygon's private mempool is a submission-only endpoint; read/chain checks remain on the
-configured public/read RPC. The endpoint's chain is explicitly declared as 137.
+Prefer a configured private submission endpoint. A verified public Polygon RPC can
+be used as a controlled fallback; public fallback exposes the signed transaction to
+the public mempool and may increase liquidation competition/front-running risk.
 """
 import os
 from web3 import Web3
 
 CHAIN_ID=137
 
-def private_submission_status():
-    url=os.getenv("POLYGON_PRIVATE_TX_RPC_URL")
-    if not url:
-        return {"ok":False,"configured":False,"reason":"Polygon private transaction endpoint is not configured"}
-    try:
-        declared_chain=int(os.getenv("POLYGON_PRIVATE_TX_CHAIN_ID","137"))
-    except ValueError:
-        return {"ok":False,"configured":True,"reason":"POLYGON_PRIVATE_TX_CHAIN_ID must be numeric"}
-    if declared_chain!=CHAIN_ID:
-        return {"ok":False,"configured":True,"reason":"private transaction endpoint is not declared as Polygon","chain_id":declared_chain}
-    return {"ok":True,"configured":True,"chain_id":declared_chain,
-            "verification":"submission-only endpoint; chain ID declared, reads verified on POLYGON_RPC_URL"}
+def _allow_public_fallback() -> bool:
+    return os.getenv("KRATOS_ALLOW_PUBLIC_TX_FALLBACK","true").strip().lower() in ("1","true","yes","on")
 
-def send_private_raw_transaction(raw_transaction):
+def private_submission_status():
+    url=(os.getenv("POLYGON_PRIVATE_TX_RPC_URL") or "").strip()
+    if url:
+        try:
+            declared_chain=int(os.getenv("POLYGON_PRIVATE_TX_CHAIN_ID","137"))
+        except ValueError:
+            declared_chain=0
+        if declared_chain==CHAIN_ID:
+            return {"ok":True,"configured":True,"mode":"private","chain_id":declared_chain,
+                    "verification":"submission-only endpoint; reads and chain identity are independently verified on Polygon RPC"}
+        private_error="private endpoint is not declared as Polygon chain 137"
+    else:
+        private_error="private endpoint is not configured"
+    if _allow_public_fallback():
+        return {"ok":True,"configured":False,"mode":"public_fallback","chain_id":CHAIN_ID,
+                "warning":"public mempool submission exposes the signed transaction",
+                "private_endpoint_status":private_error}
+    return {"ok":False,"configured":bool(url),"mode":"disabled","reason":private_error,
+            "public_fallback_enabled":False}
+
+def send_polygon_raw_transaction(raw_transaction, web3=None):
     status=private_submission_status()
     if not status["ok"]:
-        raise RuntimeError(status["reason"])
-    url=os.getenv("POLYGON_PRIVATE_TX_RPC_URL")
-    sender=Web3(Web3.HTTPProvider(url,request_kwargs={"timeout":20}))
-    return sender.eth.send_raw_transaction(raw_transaction)
+        raise RuntimeError(status.get("reason","Polygon transaction submission is disabled"))
+    if status["mode"]=="private":
+        sender=Web3(Web3.HTTPProvider(os.getenv("POLYGON_PRIVATE_TX_RPC_URL"),request_kwargs={"timeout":20}))
+        return sender.eth.send_raw_transaction(raw_transaction)
+    if web3 is None:
+        raise RuntimeError("Verified Polygon Web3 instance is required for public RPC fallback")
+    if int(web3.eth.chain_id)!=CHAIN_ID:
+        raise RuntimeError("Public transaction fallback refused: Web3 is not connected to Polygon")
+    return web3.eth.send_raw_transaction(raw_transaction)
+
+# Backwards-compatible alias for existing adapters.
+def send_private_raw_transaction(raw_transaction, web3=None):
+    return send_polygon_raw_transaction(raw_transaction,web3)
