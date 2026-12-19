@@ -77,6 +77,8 @@ services:
         value: "300000000000"
       - key: MORPHO_ADMIN_MAX_GAS_UNITS
         value: "150000"
+      - key: KRATOS_MAX_DEPLOYMENT_GAS_UNITS
+        value: "2000000"
       - key: MORPHO_ALLOWED_ASSETS
         sync: false
       - key: MORPHO_ALLOWED_MARKETS
