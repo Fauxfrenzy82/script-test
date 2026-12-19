@@ -182,7 +182,7 @@ def _strategy_activation_layer(run_id, network=None):
         return {"ok":True,"status":"disabled_by_default","broadcast":False}
     from contract_deployment import readiness as deployment_readiness, deploy as deploy_contract
     outcomes=[]
-    for kind,deploy_kind,flag in (("aave","AAVE","KRATOS_AAVE_AUTO_DEPLOY"),):
+    for kind,deploy_kind,flag in (("aave","aave","KRATOS_AAVE_AUTO_DEPLOY"),):
         if os.getenv(flag,"false").strip().lower() not in ("1","true","yes","on"):
             outcomes.append({"contract":kind,"status":"not_authorized_by_flag"}); continue
         with STORE.connect() as conn,conn.cursor() as cur:
@@ -621,6 +621,12 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("mode")=="preflight":
                     self.respond(200,json.dumps({"ok":True,"readiness":readiness(kind)},default=str)); return
                 result=deploy(STORE,kind,body.get("confirmation"))
+                if result.get("status") in ("verified","already_verified") and result.get("address"):
+                    if kind=="morpho":
+                        os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=result["address"]
+                        STORE.set_setting("morpho_executor_address",result["address"])
+                    elif kind=="aave":
+                        STORE.set_setting("aave_executor_address",result["address"])
                 log("[contract-deploy] "+json.dumps({k:v for k,v in result.items() if k!="broadcast_output"},default=str))
                 self.respond(200,json.dumps(result,default=str))
             except Exception as exc:
