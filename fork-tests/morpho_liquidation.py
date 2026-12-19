@@ -18,6 +18,7 @@ from urllib.parse import quote
 import requests
 from web3 import Web3
 from polygon_rpc import connect_polygon_web3
+from morpho_event_indexer import sync_morpho_market_events, set_known_borrower_active
 
 MORPHO_API = os.getenv("MORPHO_READ_API_URL", "https://api.morpho.org").rstrip("/")
 MORPHO_POLYGON = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
@@ -216,6 +217,15 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     markets, next_market_cursor = _markets(market_limit, market_cursor)
     block = w3.eth.block_number
     seen = verified = unhealthy = errors = market_skips = markets_processed = 0
+    event_indexers = []
+    event_market_limit = max(1,min(20,int(os.getenv("MORPHO_EVENT_MARKET_LIMIT","5"))))
+    event_market_index = int(_get_cursor(store,"event_market_index") or 0)
+    selected_event_markets = []
+    if markets:
+        selected_event_markets = [markets[(event_market_index+i) % len(markets)]
+                                  for i in range(min(event_market_limit,len(markets)))]
+        _set_cursor(store,"event_market_index",str((event_market_index+len(selected_event_markets)) % len(markets)))
+    event_market_ids = {str(x.get("uniqueKey") or x.get("id") or "").lower() for x in selected_event_markets}
     for market in markets:
         raw_market_id = str(market.get("market_id") or market.get("id") or market.get("uniqueKey") or "")
         # API variants may expose a chain-qualified selector; persist only the bytes32 id.
@@ -227,16 +237,41 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         try:
             borrower_cursor = _get_cursor(store, "borrowers:" + market_id)
             borrowers, indexed_block, next_borrower_cursor = _borrowers(market_id, borrower_limit, borrower_cursor)
+            event_sync = None
+            if market_id.lower() in event_market_ids:
+                try:
+                    event_sync = sync_morpho_market_events(
+                        store, market_id, limit=max(100,min(1000,int(os.getenv("MORPHO_EVENT_PAGE_SIZE","500"))))
+                    )
+                    event_indexers.append(event_sync)
+                    event_tip = event_sync.get("indexed_tip_block")
+                    if event_tip is not None:
+                        indexed_block = max(indexed_block or 0,int(event_tip))
+                except Exception as event_exc:
+                    errors += 1
+                    store.artifact(run_id,"morpho_event_index_error",f"{market_id}-events.json",
+                                   json.dumps({"market_id":market_id,"error":type(event_exc).__name__,
+                                               "message":str(event_exc)[:300}))
             market_bytes = bytes.fromhex(market_id[2:])
             params = _market_params(morpho.functions.idToMarketParams(market_bytes).call(block_identifier=block))
             health_context = _market_health_context(w3, morpho, market_bytes, params, block)
             markets_processed += 1
             loan_meta = _token_metadata(w3, params[0], block)
             collateral_meta = _token_metadata(w3, params[1], block)
+            merged = {}
+            for row in borrowers:
+                if isinstance(row,dict) and row.get("borrower_address"):
+                    merged[str(row["borrower_address"]).lower()] = row
+            if event_sync:
+                for event_address in event_sync.get("borrowers_to_recheck",[]):
+                    merged.setdefault(str(event_address).lower(),{
+                        "borrower_address":event_address,"borrow_shares":None,"collateral_assets":None,
+                        "source":"morpho_market_transactions"
+                    })
             valid_borrowers = []
             addresses = []
             page_errors = 0
-            for row in borrowers:
+            for row in merged.values():
                 try:
                     address = Web3.to_checksum_address(row["borrower_address"])
                     valid_borrowers.append(row)
@@ -264,7 +299,9 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                               status='no_debt',observed_at=now()
                               WHERE market_id=%s AND borrower_address=%s""",
                               (str(collateral),indexed_block,block,market_id,address))
+                        set_known_borrower_active(store,market_id,address,False)
                         continue
+                    set_known_borrower_active(store,market_id,address,True)
                     seen += 1
                     healthy, health_evidence = _health_from_context(health_context, params, pos)
                     verified += 1
@@ -321,6 +358,10 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         "markets_scanned":len(markets), "markets_processed":markets_processed,
         "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
         "market_errors":errors, "market_skips":market_skips,
+        "event_markets_indexed":len(event_indexers),
+        "event_transactions_seen":sum(int(x.get("recent_events",0))+int(x.get("backfill_events",0)) for x in event_indexers),
+        "event_borrowers_rechecked":sum(int(x.get("borrowers_to_recheck",0).__len__()) for x in event_indexers),
+        "event_indexer":event_indexers,
         "execution_enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
         "broadcast":False, "note":"Discovery is read-only. The separate guarded executor rechecks health, sizes, quotes, simulates and enforces gas/profit gates before any broadcast."}
 
