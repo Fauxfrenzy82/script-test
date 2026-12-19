@@ -18,8 +18,8 @@ TARGETS={
             "test":"test/KratosMorphoLiquidator.t.sol","contract":"KratosMorphoLiquidator",
             "artifact":"out/KratosMorphoLiquidator.sol/KratosMorphoLiquidator.json"},
 }
-ADDRESS_RE=re.compile(r"(?:Deployed to:|Contract Address:)\\s*(0x[a-fA-F0-9]{40})")
-TX_RE=re.compile(r"(?:Transaction hash:|Transaction Hash:|Hash:)\\s*(0x[a-fA-F0-9]{64})")
+ADDRESS_RE=re.compile(r"(?:Deployed to:|Contract Address:)\s*(0x[a-fA-F0-9]{40})")
+TX_RE=re.compile(r"(?:Transaction hash:|Transaction Hash:|Hash:)\s*(0x[a-fA-F0-9]{64})")
 _DEPLOY_LOCK=threading.Lock()
 
 class DeploymentError(RuntimeError): pass
