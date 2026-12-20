@@ -23,11 +23,11 @@ contract CallbackRouter {
     CallbackToken public collateral;
     uint256 public output=115;
     constructor(address d,address c){debt=CallbackToken(d);collateral=CallbackToken(c);}
-    function exactInputSingle(ExactInputSingleParams calldata p) external payable returns(uint256){
+    function exactInputSingle(IUniV3KratosCallback.ExactInputSingleParams calldata p) external payable returns(uint256){
         require(collateral.transferFrom(msg.sender,address(this),p.amountIn));
         require(output>=p.amountOutMinimum);debt.mint(p.recipient,output);return output;
     }
-    function exactInput(ExactInputParams calldata) external payable returns(uint256){revert("unused");}
+    function exactInput(IUniV3KratosCallback.ExactInputParams calldata) external payable returns(uint256){revert("unused");}
 }
 contract CallbackMorpho {
     struct MarketParams {address loanToken;address collateralToken;address oracle;address irm;uint256 lltv;}
