@@ -103,6 +103,7 @@ contract KratosMorphoCallbackLiquidator {
         address debt=plan.market.loanToken; address collateral=plan.market.collateralToken;
         baselineDebt=IERC20KratosCallback(debt).balanceOf(address(this));
         baselineCollateral=IERC20KratosCallback(collateral).balanceOf(address(this));
+        if(baselineDebt!=0||baselineCollateral!=0) revert InvalidPlan();
         bytes memory data=abi.encode(plan,nonce,baselineDebt,baselineCollateral);
         activeHash=keccak256(data); activeDebt=debt; activeCollateral=collateral; guard=2;
 
@@ -115,7 +116,7 @@ contract KratosMorphoCallbackLiquidator {
         guard=1; activeHash=bytes32(0); activeDebt=address(0); activeCollateral=address(0);
         baselineDebt=0; baselineCollateral=0; nonce++;
         _safeTransfer(debt,owner,profit);
-        if(IERC20KratosCallback(debt).balanceOf(address(this))!=0) {
+        if(IERC20KratosCallback(debt).balanceOf(address(this))!=baselineDebt) {
             // The executor is intentionally inventory-free; unexpected residuals fail closed.
             revert ProfitTransferFailure();
         }
