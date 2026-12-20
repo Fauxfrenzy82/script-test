@@ -12,7 +12,7 @@ import requests
 from web3 import Web3
 from wallet_keys import resolve_polygon_execution_key
 from private_tx import private_submission_status, send_polygon_raw_transaction
-from polygon_rpc import connect_polygon_web3, max_gas_price_wei
+from polygon_rpc import connect_polygon_web3, max_gas_price_wei, live_polygon_fee_data
 from security_utils import redact_secrets
 from web3.middleware import ExtraDataToPOAMiddleware
 
@@ -269,6 +269,10 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  debt=Web3.to_checksum_address(params[0]); coll=Web3.to_checksum_address(params[1])
  debt_decimals=_token_decimals(w3,debt)
  coll_decimals=_token_decimals(w3,coll)
+ if debt_decimals < 0 or debt_decimals > 36 or coll_decimals < 0 or coll_decimals > 36:
+  return {\"status\":\"skip\",\"reason\":\"token decimals outside supported 0..36 range\"}
+ if not w3.eth.get_code(debt) or not w3.eth.get_code(coll):
+  return {\"status\":\"skip\",\"reason\":\"loan or collateral token has no Polygon bytecode\"}
  debt_usd=_price_usd(debt)
  native_usd=_price_usd(WMATIC)
  collateral_quote,swap_path,swap_fees,swap_quote_gas,swap_tokens=_best_route_quote(w3,quoter,coll,debt,seized)
@@ -281,7 +285,8 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   "market":params,"borrower":Web3.to_checksum_address(borrower),"repaidShares":repay_shares,
   "flashLoanAmount":flash_amount,"amountOutMinimum":amount_out_min,"minProfit":1,
   "uniswapFee":0,"deadline":deadline,"swapPath":swap_path}
- gas_price=int(w3.eth.gas_price)
+ fee_data=live_polygon_fee_data(w3)
+ gas_price=int(fee_data[\"gas_price_wei\"])
  max_gas_price=max_gas_price_wei()
  if max_gas_price<=0 or gas_price>max_gas_price: return {"status":"skip","reason":"Polygon gas price exceeds the hard 300 Gwei ceiling or configured lower cap"}
  if executor.functions.owner().call().lower()!=account.address.lower():
