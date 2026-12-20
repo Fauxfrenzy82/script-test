@@ -162,9 +162,9 @@ def _best_route_quote(w3,quoter,token_in: str,token_out: str,amount: int,allow_t
   for fee_a in multi_fee_tiers:
    for fee_b in multi_fee_tiers:
     routes.append((token_in,mid,token_out,(fee_a,fee_b)))
- if allow_three_hop and os.getenv("MORPHO_ROUTE_THREE_HOP_ENABLED","false").strip().lower() in ("1","true","yes","on"):
+ if allow_three_hop and os.getenv("MORPHO_ROUTE_THREE_HOP_ENABLED","true").strip().lower() in ("1","true","yes","on"):
   raw_three=os.getenv("MORPHO_THREE_HOP_INTERMEDIATES",
-   "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359,0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270")
+   "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359,0x2791bca1f2de4661ed88a30c99a7a9449aa84174,0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270,0x7ceb23fd6bc0add59e62ac25578270cff1b9f619")
   three_tokens=[]
   for value in raw_three.split(","):
    try:
