@@ -344,9 +344,42 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
           "minimum_profit_floor_usd":str(minimum_profit_usd),"minimum_margin_bps":minimum_margin_bps}
  provisional["minProfit"]=required_profit
  call=executor.functions.executeLiquidation(provisional)
+ try:
+  # Re-estimate after minProfit is inserted: this is the final liquidation calldata.
+  final_estimated=int(call.estimate_gas(tx))
+ except Exception as exc:
+  return {"status":"skip","reason":"final calldata gas estimation failed: "+type(exc).__name__}
+ final_gas_limit=final_estimated+final_estimated//5
+ if final_gas_limit>max_gas_units:
+  return {"status":"skip","reason":"final calldata gas estimate exceeds configured cap","gas_estimate":final_estimated}
+ if final_gas_limit!=gas_limit:
+  gas_limit=final_gas_limit
+  gas_cost_native=gas_limit*gas_price
+  if debt.lower()==WMATIC.lower():
+   gas_cost_debt=gas_cost_native
+   gas_cost_path=b""
+  else:
+   gas_cost_debt,gas_cost_path,gas_cost_fees,gas_quote_gas,gas_cost_route_tokens=_best_route_quote(
+    w3,quoter,WMATIC,debt,gas_cost_native,allow_three_hop=False
+   )
+   gas_cost_debt=(int(gas_cost_debt)*10000+(10000-slippage_bps)-1)//(10000-slippage_bps)
+  gas_cost_usd=(Decimal(gas_cost_native)/Decimal(10**18))*native_usd
+  if w3.eth.get_balance(account.address)<gas_cost_native:
+   return {"status":"skip","reason":"insufficient POL balance for final gas estimate"}
+  conservative_net_token=amount_out_min-flash_amount-gas_cost_debt
+  if conservative_net_token<=0:
+   return {"status":"skip","reason":"final gas estimate removes all conservative net profit"}
+  estimated_net_profit_usd=Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd
+  repay_notional_usd=Decimal(repay_assets)/Decimal(10**debt_decimals)*debt_usd
+  required_net_usd=max(minimum_profit_usd,repay_notional_usd*Decimal(minimum_margin_bps)/Decimal(10000))
+  if estimated_net_profit_usd<required_net_usd:
+   return {"status":"skip","reason":"final gas estimate puts net profit below economic minimum",
+           "estimated_net_profit_usd":str(estimated_net_profit_usd),"minimum_net_profit_usd":str(required_net_usd)}
+  provisional["minProfit"]=gas_cost_debt+1
+  call=executor.functions.executeLiquidation(provisional)
  tx.update({"gas":gas_limit})
  try:
-  # Exact eth_call simulation with final calldata, sender, nonce and gas budget.
+  # Final state simulation with exact calldata, live fee fields and padded gas.
   call.call(tx)
  except Exception as exc:
   return {"status":"skip","reason":"final eth_call simulation reverted: "+type(exc).__name__}
