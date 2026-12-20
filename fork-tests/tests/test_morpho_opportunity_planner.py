@@ -38,6 +38,25 @@ class MorphoPlannerPriceTests(unittest.TestCase):
         quote.assert_called_once()
         self.assertEqual(quote.call_args.args[4], 10**16)
 
+
+    def test_high_live_gas_blocks_execution_but_not_research(self):
+        gate = planner._execution_gas_gate(394_726_492_977, 300_000_000_000)
+        self.assertFalse(gate["eligible"])
+        self.assertTrue(gate["research_continues"])
+        self.assertFalse(gate["broadcast"])
+        self.assertIn("research continues", gate["reason"])
+
+    def test_live_gas_below_execution_ceiling_is_eligible(self):
+        gate = planner._execution_gas_gate(80_000_000_000, 300_000_000_000)
+        self.assertTrue(gate["eligible"])
+        self.assertTrue(gate["research_continues"])
+        self.assertFalse(gate["broadcast"])
+
+    def test_zero_gas_ceiling_fails_closed_for_execution(self):
+        gate = planner._execution_gas_gate(1, 0)
+        self.assertFalse(gate["eligible"])
+        self.assertTrue(gate["research_continues"])
+
     def test_unknown_token_without_route_fails_closed(self):
         unknown = "0x1111111111111111111111111111111111111111"
 
