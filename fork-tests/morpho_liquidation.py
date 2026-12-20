@@ -378,7 +378,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             # Market-specific stale/invalid oracle states are skips, not worker failures.
             store.artifact(run_id, artifact_type, f"{market_id}.json",
                            json.dumps({"market_id":market_id,"error":type(exc).__name__,"message":message[:500]}))
-    if errors == 0:
+    if markets_processed + market_skips > 0:
         for tier_name, next_cursor in next_market_cursors.items():
             _set_cursor(store, "markets:" + tier_name, next_cursor)
     return {"ok": markets_processed > 0 or not markets, "chain_id":137, "block_number":block,
