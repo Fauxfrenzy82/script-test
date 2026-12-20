@@ -144,6 +144,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 continue
             debt_decimals = _token_decimals(w3, debt)
             debt_usd = _debt_price_usd(w3, quoter, debt, debt_decimals)
+            native_usd = _debt_price_usd(w3, quoter, WMATIC, 18)
             gas_cost_usd = None
             gas_cost_debt = None
             gas_path = b""
