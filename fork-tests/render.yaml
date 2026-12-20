@@ -92,15 +92,15 @@ services:
       - key: MORPHO_REPAY_BPS
         value: "2000"
       - key: MORPHO_SCAN_MARKET_LIMIT
-        value: "50"
+        value: "120"
       - key: MORPHO_SCAN_BORROWERS_PER_MARKET
-        value: "100"
+        value: "500"
       - key: MORPHO_EXECUTION_BATCH_LIMIT
-        value: "5"
+        value: "50"
       - key: MORPHO_PLANNER_CANDIDATE_LIMIT
-        value: "5"
+        value: "50"
       - key: MORPHO_EVENT_MARKET_LIMIT
-        value: "5"
+        value: "10"
       - key: MORPHO_EVENT_PAGE_SIZE
         value: "500"
       - key: MORPHO_REPAY_BPS_OPTIONS
@@ -110,11 +110,11 @@ services:
       - key: MORPHO_ROUTE_THREE_HOP_ENABLED
         value: "true"
       - key: MORPHO_THREE_HOP_INTERMEDIATES
-        value: "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359,0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270"
-      - key: MORPHO_ESTIMATED_GAS_UNITS
-        value: "750000"
-      - key: MORPHO_GAS_ESTIMATE_MARGIN_BPS
-        value: "12000"
+        value: "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359,0x2791bca1f2de4661ed88a30c99a7a9449aa84174,0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270,0x7ceb23fd6bc0add59e62ac25578270cff1b9f619"
+      - key: MORPHO_MIN_NET_PROFIT_USD
+        value: "0.01"
+      - key: MORPHO_MIN_NET_MARGIN_BPS
+        value: "25"
       - key: CONTINUOUS_MORPHO_REFRESH_SECONDS
         value: "30"
       - key: AAVE_MAX_ACCOUNTS_PER_SCAN
