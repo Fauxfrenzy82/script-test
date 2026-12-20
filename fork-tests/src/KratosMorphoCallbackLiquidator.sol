@@ -136,6 +136,7 @@ contract KratosMorphoCallbackLiquidator {
         uint256 collateralBalance=IERC20KratosCallback(activeCollateral).balanceOf(address(this));
         if(collateralBalance<=collateralBase) revert NoCollateral();
         uint256 received=collateralBalance-collateralBase;
+        uint256 debtBeforeSwap=IERC20KratosCallback(activeDebt).balanceOf(address(this));
         _safeApprove(activeCollateral,address(router),received);
         uint256 output;
         if(plan.swapPath.length==0) {
@@ -154,7 +155,8 @@ contract KratosMorphoCallbackLiquidator {
         }
         _safeApprove(activeCollateral,address(router),0);
         uint256 debtBalance=IERC20KratosCallback(activeDebt).balanceOf(address(this));
-        if(debtBalance<debtBase||output<plan.amountOutMinimum
+        if(debtBalance<debtBeforeSwap||debtBalance-debtBeforeSwap!=output
+            ||debtBalance<debtBase||output<plan.amountOutMinimum
             ||debtBalance<debtBase+repaidAssets+plan.minProfit) revert InsufficientOutput();
         if(IERC20KratosCallback(activeCollateral).balanceOf(address(this))!=collateralBase) revert CollateralDust();
         // Morpho pulls exactly repaidAssets after this callback returns. No flash loan is used.
