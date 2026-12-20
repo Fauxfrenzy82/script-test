@@ -144,7 +144,6 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 continue
             debt_decimals = _token_decimals(w3, debt)
             debt_usd = _debt_price_usd(w3, quoter, debt, debt_decimals)
-            native_usd = _debt_price_usd(w3, quoter, WMATIC, 18)
             gas_cost_usd = None
             gas_cost_debt = None
             gas_path = b""
@@ -201,7 +200,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                        gas_cost_native,gas_cost_debt_token,gross_profit_usd,gas_cost_usd,net_profit_usd,evidence)
                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
                       (market_id,borrower,repay_bps,status,str(repay_shares),str(repay_assets),str(seized),
-                       str(quoted),str(amount_out_min),str(gas_price),str(gas_limit),str(gas_native),
+                       str(quoted),str(amount_out_min),str(gas_price),gas_limit,gas_native,
                        str(gas_cost_debt) if gas_cost_debt is not None else None,str(gross_usd),gas_cost_usd,net_usd,
                        json.dumps(evidence,default=str)))
                 market_plans.append({"repay_bps":repay_bps,"status":status,
