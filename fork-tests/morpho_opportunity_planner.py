@@ -68,6 +68,19 @@ def _debt_price_usd(w3, quoter, address: str, decimals: int) -> Decimal:
             raise RuntimeError("on-chain token/USDC price quote was zero")
         return price
 
+def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int) -> dict[str, Any]:
+    eligible = gas_cap_wei > 0 and gas_price_wei <= gas_cap_wei
+    return {
+        "eligible": eligible,
+        "gas_price_wei": int(gas_price_wei),
+        "gas_price_cap_wei": int(gas_cap_wei),
+        "reason": None if eligible else
+            "live Polygon gas exceeds the execution ceiling; research continues, execution remains blocked",
+        "research_continues": True,
+        "broadcast": False,
+    }
+
+
 def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -> dict[str, Any]:
     if os.getenv("ACTIVE_CHAIN", "polygon").lower() != "polygon":
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho planner",
@@ -82,15 +95,8 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
     # Research must continue when gas is expensive. The cap is an execution
     # guard only; exact transaction gas and net economics are evaluated later
     # against final executor calldata. Never discard discovery because of gas.
-    execution_gas_eligible = gas_cap > 0 and gas_price <= gas_cap
-    execution_gas_gate = {
-        "eligible": execution_gas_eligible,
-        "gas_price_wei": gas_price,
-        "gas_price_cap_wei": gas_cap,
-        "reason": None if execution_gas_eligible else "live Polygon gas exceeds the execution ceiling; research continues, execution remains blocked",
-        "research_continues": True,
-        "broadcast": False,
-    }
+    execution_gas_gate = _execution_gas_gate(gas_price, gas_cap)
+    execution_gas_eligible = execution_gas_gate["eligible"]
     morpho = w3.eth.contract(address=MORPHO, abi=MORPHO_ABI)
     quoter = w3.eth.contract(address=QUOTER_V2, abi=QUOTER_ABI)
     # Exact gas is estimated from final executor calldata in morpho_execution.py.
