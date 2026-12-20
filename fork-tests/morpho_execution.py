@@ -596,6 +596,12 @@ def execute_morpho_candidates(store, limit=50):
  morpho=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
  quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
  with store.connect() as conn:
+  conn.execute("""CREATE TABLE IF NOT EXISTS morpho_liquidation_simulations (
+   simulation_id bigserial PRIMARY KEY,created_at timestamptz NOT NULL DEFAULT now(),
+   market_id text NOT NULL,borrower_address text NOT NULL,repay_bps integer NOT NULL,
+   status text NOT NULL,estimated_net_profit_usd numeric,gas_cost_usd numeric,
+   gas_price_wei numeric(78,0),gas_limit numeric(78,0),evidence jsonb NOT NULL DEFAULT '{}'::jsonb)""")
+ with store.connect() as conn:
   with conn.cursor() as cur:
    cur.execute("""SELECT c.market_id,c.borrower_address
     FROM morpho_liquidation_candidates c
@@ -604,7 +610,11 @@ def execute_morpho_candidates(store, limit=50):
     AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_attempts a
       WHERE a.market_id=c.market_id AND a.borrower_address=c.borrower_address
       AND (a.status='broadcast_pending' OR a.created_at>now()-interval '5 minutes'))
-    ORDER BY c.observed_at DESC LIMIT %s""",(int(limit),))
+    ORDER BY (
+      SELECT s.estimated_net_profit_usd FROM morpho_liquidation_simulations s
+      WHERE s.market_id=c.market_id AND s.borrower_address=c.borrower_address
+      ORDER BY s.created_at DESC LIMIT 1
+    ) DESC NULLS LAST,c.observed_at DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
  results=[]
  best=None
