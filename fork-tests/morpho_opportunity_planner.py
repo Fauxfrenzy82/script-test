@@ -68,6 +68,19 @@ def _debt_price_usd(w3, quoter, address: str, decimals: int) -> Decimal:
             raise RuntimeError("on-chain token/USDC price quote was zero")
         return price
 
+def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int) -> dict[str, Any]:
+    eligible = gas_cap_wei > 0 and gas_price_wei <= gas_cap_wei
+    return {
+        "eligible": eligible,
+        "gas_price_wei": int(gas_price_wei),
+        "gas_price_cap_wei": int(gas_cap_wei),
+        "reason": None if eligible else
+            "live Polygon gas exceeds the execution ceiling; research continues, execution remains blocked",
+        "research_continues": True,
+        "broadcast": False,
+    }
+
+
 def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -> dict[str, Any]:
     if os.getenv("ACTIVE_CHAIN", "polygon").lower() != "polygon":
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho planner",
@@ -79,10 +92,11 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
     fee_data = live_polygon_fee_data(w3)
     gas_price = int(fee_data["gas_price_wei"])
     gas_cap = max_gas_price_wei()
-    if gas_cap <= 0 or gas_price > gas_cap:
-        return {"ok": True, "status": "gas_price_above_ceiling", "block_number": block,
-                "gas_price_wei": gas_price, "gas_price_cap_wei": gas_cap,
-                "execution_authorized": False, "broadcast": False, "plans": []}
+    # Research must continue when gas is expensive. The cap is an execution
+    # guard only; exact transaction gas and net economics are evaluated later
+    # against final executor calldata. Never discard discovery because of gas.
+    execution_gas_gate = _execution_gas_gate(gas_price, gas_cap)
+    execution_gas_eligible = execution_gas_gate["eligible"]
     morpho = w3.eth.contract(address=MORPHO, abi=MORPHO_ABI)
     quoter = w3.eth.contract(address=QUOTER_V2, abi=QUOTER_ABI)
     # Exact gas is estimated from final executor calldata in morpho_execution.py.
@@ -192,6 +206,8 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                     "quoter_gas_estimate": quote_gas, "slippage_bps": slippage_bps,
                     "market_lltv_wad": str(params[4]), "oracle_price_1e36": str(oracle_price),
                     "rpc_source": "configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
+                    "execution_gas_eligible": execution_gas_eligible,
+                    "execution_gas_gate_reason": execution_gas_gate["reason"],
                     "execution_authorized": False, "broadcast": False,
                 }
                 with store.connect() as conn:
@@ -220,8 +236,10 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
               "gross_positive_candidates":sum(1 for x in plans if x["best_size"]["status"]=="awaiting_exact_transaction_simulation"),
               "top_opportunities":plans[:10],
               "errors":errors,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
-              "gas_price_cap_wei":gas_cap,"gas_limit_estimate":None,
-              "gas_estimate_is_exact":False,"net_profit_authority":"morpho_execution_exact_simulation","execution_authorized":False,"broadcast":False}
+              "gas_price_cap_wei":gas_cap,"execution_gas_gate":execution_gas_gate,
+              "gas_limit_estimate":None,"gas_estimate_is_exact":False,
+              "net_profit_authority":"morpho_execution_exact_simulation",
+              "execution_authorized":False,"broadcast":False}
     if store is not None and run_id:
         store.artifact(run_id,"morpho_liquidation_planner","morpho-liquidation-plans.json",
                        json.dumps(result,sort_keys=True,default=str))

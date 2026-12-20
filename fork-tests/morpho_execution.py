@@ -598,8 +598,59 @@ def _resolve_executor_address(store):
   address=row[0] if row else None
  return Web3.to_checksum_address(address) if address else None
 
+def _ensure_morpho_simulation_schema(store) -> None:
+ with store.connect() as conn:
+  conn.execute("""CREATE TABLE IF NOT EXISTS morpho_liquidation_simulations (
+   simulation_id bigserial PRIMARY KEY,created_at timestamptz NOT NULL DEFAULT now(),
+   market_id text NOT NULL,borrower_address text NOT NULL,repay_bps integer NOT NULL,
+   status text NOT NULL,estimated_net_profit_usd numeric,gas_cost_usd numeric,
+   gas_price_wei numeric(78,0),gas_limit numeric(78,0),evidence jsonb NOT NULL DEFAULT '{}'::jsonb)""")
+
+
+def _record_readiness_blocked_simulations(store, readiness: dict[str, Any]) -> int:
+ """Persist per-borrower planner evidence even when executor gates prevent eth_call."""
+ _ensure_morpho_simulation_schema(store)
+ blockers = list(readiness.get("missing") or [])
+ with store.connect() as conn, conn.cursor() as cur:
+  cur.execute("""SELECT p.market_id,p.borrower_address,p.repay_bps,p.gas_price_wei,p.evidence
+   FROM morpho_liquidation_plans p
+   JOIN morpho_liquidation_candidates c
+    ON c.market_id=p.market_id AND c.borrower_address=p.borrower_address
+   WHERE c.status='unhealthy_candidate'
+    AND p.created_at > now()-interval '30 minutes'
+    AND NOT EXISTS (
+     SELECT 1 FROM morpho_liquidation_simulations s
+     WHERE s.market_id=p.market_id AND s.borrower_address=p.borrower_address
+      AND s.repay_bps=p.repay_bps AND s.status='blocked_by_readiness'
+      AND s.created_at > now()-interval '2 minutes'
+    )
+   ORDER BY p.created_at DESC""")
+  plans = cur.fetchall()
+ written = 0
+ for market_id, borrower, repay_bps, gas_price_wei, planner_evidence in plans:
+  evidence = {
+   "simulation_performed": False,
+   "status_reason": "Executor readiness gates prevented exact transaction simulation",
+   "readiness_missing": blockers,
+   "planner_evidence": planner_evidence if isinstance(planner_evidence, dict) else {},
+   "execution_enabled": _truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
+   "broadcast": False,
+  }
+  with store.connect() as conn:
+   conn.execute("""INSERT INTO morpho_liquidation_simulations
+    (market_id,borrower_address,repay_bps,status,estimated_net_profit_usd,
+     gas_cost_usd,gas_price_wei,gas_limit,evidence)
+    VALUES(%s,%s,%s,'blocked_by_readiness',NULL,NULL,%s,NULL,%s::jsonb)""",
+    (str(market_id),str(borrower),int(repay_bps),
+     str(gas_price_wei) if gas_price_wei is not None else None,
+     json.dumps(evidence,default=str)))
+  written += 1
+ return written
+
+
 def execute_morpho_candidates(store, limit=50):
  enabled=_truth("KRATOS_MORPHO_EXECUTION_ENABLED")
+ _ensure_morpho_simulation_schema(store)
  reconciliation={"checked":0,"reconciled":[],"pending_remaining":0}
  try:
   reconcile_w3,_reconcile_rpc=connect_polygon_web3(timeout=10,require_code=(MORPHO,))
@@ -614,9 +665,12 @@ def execute_morpho_candidates(store, limit=50):
           "reconciliation":reconciliation}
  readiness=morpho_execution_readiness(store,require_execution_enabled=enabled,require_private_submission=enabled)
  if not readiness.get("ok"):
+  diagnostics_written = _record_readiness_blocked_simulations(store, readiness)
   return {"ok":not enabled,"enabled":enabled,"broadcast":False,
           "status":"simulation_blocked_until_executor_ready" if not enabled else "execution_blocked",
           "reason":"Morpho executor prerequisites are not complete","missing":readiness.get("missing",[]),
+          "diagnostic_rows_persisted":diagnostics_written,
+          "diagnostic_status":"blocked_by_readiness; exact gas/net simulation not performed",
           "reconciliation":reconciliation}
  key,_key_source=resolve_polygon_execution_key()
  address=_resolve_executor_address(store)
