@@ -71,10 +71,6 @@ contract KratosMorphoCallbackLiquidatorTest is Test {
         executor.setPaused(false);
         vm.stopPrank();
     }
-    function _plan(uint256 minProfit) internal view returns(KratosMorphoCallbackLiquidator.Plan memory p){
-        p.market=IMorphoKratosCallback.MarketParams(address(debt),address(collateral),
-            address(morpho.idToMarketParams(bytes32(0))[2]),address(0),8e17);
-    }
     function testNoBorrowCallbackSettlesAndPaysProfit() public {
         // Construct exact market parameters used by the mock.
         (address l,address c,address o,address i,uint256 ll)=morpho.idToMarketParams(bytes32(0));
