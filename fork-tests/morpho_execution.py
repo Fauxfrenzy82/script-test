@@ -270,9 +270,9 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  debt_decimals=_token_decimals(w3,debt)
  coll_decimals=_token_decimals(w3,coll)
  if debt_decimals < 0 or debt_decimals > 36 or coll_decimals < 0 or coll_decimals > 36:
-  return {\"status\":\"skip\",\"reason\":\"token decimals outside supported 0..36 range\"}
+  return {"status":"skip","reason":"token decimals outside supported 0..36 range"}
  if not w3.eth.get_code(debt) or not w3.eth.get_code(coll):
-  return {\"status\":\"skip\",\"reason\":\"loan or collateral token has no Polygon bytecode\"}
+  return {"status":"skip","reason":"loan or collateral token has no Polygon bytecode"}
  debt_usd=_price_usd(debt)
  native_usd=_price_usd(WMATIC)
  collateral_quote,swap_path,swap_fees,swap_quote_gas,swap_tokens=_best_route_quote(w3,quoter,coll,debt,seized)
@@ -286,7 +286,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   "flashLoanAmount":flash_amount,"amountOutMinimum":amount_out_min,"minProfit":1,
   "uniswapFee":0,"deadline":deadline,"swapPath":swap_path}
  fee_data=live_polygon_fee_data(w3)
- gas_price=int(fee_data[\"gas_price_wei\"])
+ gas_price=int(fee_data["gas_price_wei"])
  max_gas_price=max_gas_price_wei()
  if max_gas_price<=0 or gas_price>max_gas_price: return {"status":"skip","reason":"Polygon gas price exceeds the hard 300 Gwei ceiling or configured lower cap"}
  if executor.functions.owner().call().lower()!=account.address.lower():
@@ -300,7 +300,8 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  if executor.functions.morpho().call().lower()!=MORPHO.lower():
   raise RuntimeError("Executor Morpho address mismatch")
  tx={"from":account.address,"nonce":w3.eth.get_transaction_count(account.address,"pending"),
-     "chainId":CHAIN_ID,"gasPrice":gas_price}
+     "chainId":CHAIN_ID}
+ tx.update(fee_data["tx_params"])
  call=executor.functions.executeLiquidation(provisional)
  try:
   estimated=int(call.estimate_gas(tx))
@@ -333,6 +334,14 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   return {"status":"skip","reason":"conservative net profit is not positive after gas",
           "estimated_net_profit_usd":str(Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd)}
  estimated_net_profit_usd=Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd
+ minimum_profit_usd=Decimal(os.getenv("MORPHO_MIN_NET_PROFIT_USD","0.01"))
+ minimum_margin_bps=max(0,min(10000,int(os.getenv("MORPHO_MIN_NET_MARGIN_BPS","25"))))
+ repay_notional_usd=Decimal(repay_assets)/Decimal(10**debt_decimals)*debt_usd
+ required_net_usd=max(minimum_profit_usd,repay_notional_usd*Decimal(minimum_margin_bps)/Decimal(10000))
+ if estimated_net_profit_usd < required_net_usd:
+  return {"status":"skip","reason":"net profit below configured economic minimum",
+          "estimated_net_profit_usd":str(estimated_net_profit_usd),"minimum_net_profit_usd":str(required_net_usd),
+          "minimum_profit_floor_usd":str(minimum_profit_usd),"minimum_margin_bps":minimum_margin_bps}
  provisional["minProfit"]=required_profit
  call=executor.functions.executeLiquidation(provisional)
  tx.update({"gas":gas_limit})
@@ -344,7 +353,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  # Do not submit unless the dedicated Morpho flag is explicitly enabled.
  if not _truth("KRATOS_MORPHO_EXECUTION_ENABLED") or not allow_broadcast:
   return {"status":"simulated","repay_bps":bps,"estimated_net_profit_usd":str(estimated_net_profit_usd),
-          "gas_cost_usd":str(gas_cost_usd),"gas_limit":gas_limit,"gas_price_wei":gas_price,
+          "gas_cost_usd":str(gas_cost_usd),"gas_limit":gas_limit,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
           "repay_shares":repay_shares,"repay_assets":repay_assets,
           "flash_loan_amount":flash_amount,"quoted_output":collateral_quote,
           "amount_out_minimum":amount_out_min,"swap_path":"0x"+swap_path.hex(),
@@ -361,7 +370,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  if not tx_hex.startswith("0x"): tx_hex="0x"+tx_hex
  pending_evidence={"nonce":tx.get("nonce"),"signer":account.address,"debt_token":debt,
   "debt_token_decimals":debt_decimals,"pretrade_debt_usd":str(debt_usd),
-  "pretrade_native_usd":str(native_usd),"gas_price_wei":str(gas_price),
+  "pretrade_native_usd":str(native_usd),"gas_price_wei":str(gas_price),"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
   "gas_limit":gas_limit,"estimated_net_profit_usd":str(estimated_net_profit_usd),
   "repay_bps":bps,"swap_path":"0x"+swap_path.hex(),"swap_tokens":swap_tokens,
   "swap_fees":swap_fees,"submission_policy":private_submission_status()}
