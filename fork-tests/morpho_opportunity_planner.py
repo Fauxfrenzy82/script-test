@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 from web3 import Web3
-from polygon_rpc import connect_polygon_web3, max_gas_price_wei
+from polygon_rpc import connect_polygon_web3, max_gas_price_wei, live_polygon_fee_data
 from security_utils import redact_secrets
 
 from morpho_execution import (
@@ -76,7 +76,8 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
         conn.execute(DDL)
     w3, rpc_source = connect_polygon_web3(timeout=15, require_code=(MORPHO, QUOTER_V2, MULTICALL3))
     block = int(w3.eth.block_number)
-    gas_price = int(w3.eth.gas_price)
+    fee_data = live_polygon_fee_data(w3)
+    gas_price = int(fee_data["gas_price_wei"])
     gas_cap = max_gas_price_wei()
     if gas_cap <= 0 or gas_price > gas_cap:
         return {"ok": True, "status": "gas_price_above_ceiling", "block_number": block,
@@ -84,21 +85,16 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 "execution_authorized": False, "broadcast": False, "plans": []}
     morpho = w3.eth.contract(address=MORPHO, abi=MORPHO_ABI)
     quoter = w3.eth.contract(address=QUOTER_V2, abi=QUOTER_ABI)
-    base_gas = max(100_000, int(os.getenv("MORPHO_ESTIMATED_GAS_UNITS", "750000")))
-    gas_margin_bps = max(10_000, min(15_000, int(os.getenv("MORPHO_GAS_ESTIMATE_MARGIN_BPS", "12000"))))
-    gas_limit = math.ceil(base_gas * gas_margin_bps / 10_000)
-    max_gas_units = int(os.getenv("MORPHO_MAX_GAS_UNITS", "900000"))
-    if gas_limit > max_gas_units:
-        return {"ok": True, "status": "gas_units_above_ceiling", "gas_limit_estimate": gas_limit,
-                "max_gas_units": max_gas_units, "execution_authorized": False, "broadcast": False, "plans": []}
-    gas_native = gas_limit * gas_price
-    gas_native_units = Decimal(gas_native) / Decimal(10**18)
+    # Exact gas is estimated from final executor calldata in morpho_execution.py.
+    gas_limit = None
+    gas_native = None
+    gas_native_units = None
     slippage_bps = max(10, min(500, int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS", "100"))))
     size_options = tuple(int(x) for x in os.getenv(
         "MORPHO_REPAY_BPS_OPTIONS", "1000,2500,5000,7500,10000"
     ).split(",") if x.strip())
     size_options = tuple(x for x in size_options if 100 <= x <= 10_000) or (1000,2500,5000,7500,10000)
-    candidate_limit = max(1, min(50, int(limit)))
+    candidate_limit = max(1, min(200, int(limit)))
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute("""SELECT c.market_id,c.borrower_address
           FROM morpho_liquidation_candidates c
@@ -149,14 +145,12 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
             debt_decimals = _token_decimals(w3, debt)
             debt_usd = _debt_price_usd(w3, quoter, debt, debt_decimals)
             native_usd = _debt_price_usd(w3, quoter, WMATIC, 18)
-            gas_cost_usd = gas_native_units * native_usd
-            if debt.lower() == WMATIC.lower():
-                gas_cost_debt = gas_native
-            else:
-                gas_cost_debt, gas_path, gas_fees, gas_quote_gas, gas_route_tokens = _best_route_quote(
-                    w3, quoter, WMATIC, debt, gas_native, allow_three_hop=False
-                )
-                gas_cost_debt=(int(gas_cost_debt)*10_000 + (10_000-slippage_bps)-1)//(10_000-slippage_bps)
+            gas_cost_usd = None
+            gas_cost_debt = None
+            gas_path = b""
+            gas_fees = []
+            gas_quote_gas = None
+            gas_route_tokens = []
             lif = liquidation_incentive_factor_wad(int(params[4]))
             market_plans = []
             for repay_bps in size_options:
@@ -174,10 +168,9 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                 amount_out_min = quoted * (10_000 - slippage_bps) // 10_000
                 flash_amount = flash_loan_amount(repay_assets)
                 gross_token = amount_out_min - flash_amount
-                net_token = gross_token - gas_cost_debt
                 gross_usd = Decimal(gross_token) / Decimal(10**debt_decimals) * debt_usd
-                net_usd = gross_usd - gas_cost_usd
-                status = "profitable_estimate" if net_token > 0 and net_usd > 0 else "unprofitable_estimate"
+                net_usd = None
+                status = "awaiting_exact_transaction_simulation" if gross_token > 0 else "gross_unprofitable_estimate"
                 evidence = {
                     "chain_id": 137, "block_number": block, "market_id": market_id,
                     "borrower": borrower, "repay_bps": repay_bps,
@@ -186,17 +179,16 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                     "quoted_output": str(quoted), "minimum_output_after_slippage": str(amount_out_min),
                     "flash_loan_principal": str(flash_amount), "flash_loan_fee": "0",
                     "gas_price_wei": str(gas_price), "gas_price_gwei": str(Decimal(gas_price)/Decimal(10**9)),
-                    "gas_limit_estimate": gas_limit, "gas_estimate_source": "conservative_configured_baseline",
-                    "gas_estimate_is_exact": False, "gas_cost_native": str(gas_native_units),
-                    "gas_cost_debt_token": str(gas_cost_debt), "gas_cost_usd": str(gas_cost_usd),
-                    "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": str(net_usd),
+                    "gas_fee_source": fee_data["source"], "gas_fee_sampled_at": fee_data["sampled_at"],
+                    "gas_limit_estimate": None, "gas_estimate_source": "exact_executor_simulation_required",
+                    "gas_estimate_is_exact": False, "gas_cost_native": None,
+                    "gas_cost_debt_token": None, "gas_cost_usd": None,
+                    "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": None,
                     "debt_token": debt, "collateral_token": collateral_token,
                     "debt_token_decimals": debt_decimals, "debt_token_price_usd": str(debt_usd),
                     "native_price_usd": str(native_usd), "swap_route_tokens": route_tokens,
                     "swap_route_fee_tiers": route_fees, "swap_path": "0x"+swap_path.hex(),
-                    "gas_conversion_route_tokens": gas_route_tokens if debt.lower()!=WMATIC.lower() else [WMATIC],
-                    "gas_conversion_fee_tiers": gas_fees if debt.lower()!=WMATIC.lower() else [],
-                    "gas_conversion_path": "0x"+gas_path.hex() if debt.lower()!=WMATIC.lower() else None,
+                    "gas_conversion_route_tokens": [], "gas_conversion_fee_tiers": [], "gas_conversion_path": None,
                     "quoter_gas_estimate": quote_gas, "slippage_bps": slippage_bps,
                     "market_lltv_wad": str(params[4]), "oracle_price_1e36": str(oracle_price),
                     "rpc_source": "configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
@@ -210,26 +202,26 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
                       (market_id,borrower,repay_bps,status,str(repay_shares),str(repay_assets),str(seized),
                        str(quoted),str(amount_out_min),str(gas_price),str(gas_limit),str(gas_native),
-                       str(gas_cost_debt),str(gross_usd),str(gas_cost_usd),str(net_usd),
+                       str(gas_cost_debt) if gas_cost_debt is not None else None,str(gross_usd),gas_cost_usd,net_usd,
                        json.dumps(evidence,default=str)))
                 market_plans.append({"repay_bps":repay_bps,"status":status,
-                                     "estimated_net_profit_usd":str(net_usd),"evidence":evidence})
+                                     "gross_profit_usd":str(gross_usd),"estimated_net_profit_usd":None,"evidence":evidence})
             if market_plans:
-                best = max(market_plans,key=lambda x:Decimal(x["estimated_net_profit_usd"]))
+                best = max(market_plans,key=lambda x:Decimal(x["gross_profit_usd"]))
                 plans.append({"market_id":market_id,"borrower":borrower,"best_size":best,
                               "sizes_tested":len(market_plans)})
         except Exception as exc:
             error = {"market_id":market_id,"borrower":borrower,"error":type(exc).__name__,
                      "message":redact_secrets(exc)[:300]}
             errors.append(error)
-    plans.sort(key=lambda x:Decimal(x["best_size"]["estimated_net_profit_usd"]),reverse=True)
+    plans.sort(key=lambda x:Decimal(x["best_size"]["gross_profit_usd"]),reverse=True)
     result = {"ok":True,"chain_id":137,"block_number":block,"rpc_source":"configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
               "candidates_considered":len(candidates),"plans_created":sum(x["sizes_tested"] for x in plans),
-              "profitable_candidates":sum(1 for x in plans if x["best_size"]["status"]=="profitable_estimate"),
+              "gross_positive_candidates":sum(1 for x in plans if x["best_size"]["status"]=="awaiting_exact_transaction_simulation"),
               "top_opportunities":plans[:10],
-              "errors":errors,"gas_price_wei":gas_price,
-              "gas_price_cap_wei":gas_cap,"gas_limit_estimate":gas_limit,
-              "gas_estimate_is_exact":False,"execution_authorized":False,"broadcast":False}
+              "errors":errors,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
+              "gas_price_cap_wei":gas_cap,"gas_limit_estimate":None,
+              "gas_estimate_is_exact":False,"net_profit_authority":"morpho_execution_exact_simulation","execution_authorized":False,"broadcast":False}
     if store is not None and run_id:
         store.artifact(run_id,"morpho_liquidation_planner","morpho-liquidation-plans.json",
                        json.dumps(result,sort_keys=True,default=str))
