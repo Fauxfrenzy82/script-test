@@ -944,6 +944,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                     "debt_token": debt, "collateral_token": collateral_token,
                     "collateral_asset_diagnostic": collateral_diagnostic,
                     "oracle_asset_diagnostic": oracle_diagnostic,
+                    "historical_liquidation_diagnostics": historical_liquidation_diagnostics,
                     "debt_token_decimals": debt_decimals, "debt_token_price_usd": str(debt_usd),
                     "native_price_usd": str(native_usd), "swap_venue": route_venue,
                     "swap_route_tokens": route_tokens,
@@ -1009,6 +1010,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                             "debt_token": debt, "collateral_token": collateral_token,
                             "collateral_asset_diagnostic": collateral_diagnostic,
                             "oracle_asset_diagnostic": oracle_diagnostic,
+                            "historical_liquidation_diagnostics": historical_liquidation_diagnostics,
                             "route_quote_failures": candidate_route_errors,
                             "simulation_performed": False, "broadcast": False,
                         }, default=str))
