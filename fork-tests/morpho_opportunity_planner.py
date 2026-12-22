@@ -203,7 +203,7 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
         morpho_address = Web3.to_checksum_address(str(MORPHO))
         balance_raw = _asset_call(
             w3, token, "balanceOf(address)",
-            bytes.fromhex(morpho_address[2:]).rjust(32, bytes(1)), block
+            bytes(12) + bytes.fromhex(morpho_address[2:]), block
         )
         if balance_raw is None or len(balance_raw) < 32:
             raise RuntimeError("balanceOf(Morpho) returned no uint256")
@@ -212,8 +212,7 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
         if morpho_balance > 0:
             transfer_data = (
                 Web3.keccak(text="transfer(address,uint256)")[:4]
-                + bytes.fromhex("000000000000000000000000000000000000dEaD".lower())
-                .rjust(32, bytes(1))
+                + bytes(12) + bytes.fromhex("000000000000000000000000000000000000dEaD")
                 + (1).to_bytes(32, "big")
             )
             try:
@@ -395,6 +394,28 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
             )
             vault_results[label] = vault_data
     result["oracle_vaults"] = vault_results
+
+    try:
+        price_word = int(result.get("price_raw") or "0").to_bytes(32, "big").hex()
+        result["price_embedded_in_runtime_bytecode"] = bool(price_word.strip("0") and price_word in code.hex())
+    except Exception:
+        result["price_embedded_in_runtime_bytecode"] = None
+    oracle_push20_targets = []
+    for offset, opcode in enumerate(code[:-20]):
+        if opcode == 0x73:
+            target = code[offset + 1:offset + 21]
+            if len(target) == 20 and int.from_bytes(target, "big") != 0:
+                oracle_push20_targets.append(Web3.to_checksum_address("0x" + target.hex()))
+    result["push20_targets"] = list(dict.fromkeys(oracle_push20_targets))[:12]
+    storage_words = {}
+    for slot in range(8):
+        try:
+            value = int.from_bytes(bytes(w3.eth.get_storage_at(oracle, slot, block_identifier=block)), "big")
+            if value:
+                storage_words[str(slot)] = hex(value)
+        except Exception:
+            pass
+    result["nonzero_storage_slots_0_7"] = storage_words
 
     round_raw = _asset_call(w3, oracle, "latestRoundData()", block=block)
     if round_raw and len(round_raw) >= 160:
