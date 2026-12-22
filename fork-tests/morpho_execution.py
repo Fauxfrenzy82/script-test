@@ -822,20 +822,24 @@ def execute_morpho_candidates(store, limit=50):
    gas_price_wei numeric(78,0),gas_limit numeric(78,0),evidence jsonb NOT NULL DEFAULT '{}'::jsonb)""")
  with store.connect() as conn:
   with conn.cursor() as cur:
-   cur.execute("""SELECT p.market_id,p.borrower_address
-    FROM morpho_liquidation_plans p
-    JOIN morpho_liquidation_candidates c
-      ON c.market_id=p.market_id AND lower(c.borrower_address)=lower(p.borrower_address)
-    WHERE p.status IN ('awaiting_exact_transaction_simulation','gas_estimate_unavailable','gas_conversion_unavailable','net_unprofitable_estimate')
-      AND p.repay_bps>0 AND p.created_at>now()-interval '30 minutes'
-      AND COALESCE((p.evidence->>'gross_profit_usd')::numeric,0)>0
-      AND c.status='unhealthy_candidate'
-      AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_attempts a
-        WHERE a.market_id=p.market_id AND lower(a.borrower_address)=lower(p.borrower_address)
-        AND (a.status='broadcast_pending' OR a.created_at>now()-interval '5 minutes'))
-    GROUP BY p.market_id,p.borrower_address
-    ORDER BY MAX(COALESCE(NULLIF(p.evidence->>'current_debt_usd','')::numeric,0)) DESC,
-             MAX(c.observed_at) DESC LIMIT %s""",(int(limit),))
+   cur.execute("""WITH ranked AS (
+     SELECT p.market_id,p.borrower_address,p.repay_bps,p.evidence,
+       COALESCE(NULLIF(p.evidence->>'current_debt_usd','')::numeric,0) AS debt_usd,
+       ROW_NUMBER() OVER(PARTITION BY p.market_id,lower(p.borrower_address)
+         ORDER BY p.net_profit_usd DESC NULLS LAST,p.gross_profit_usd DESC NULLS LAST,p.created_at DESC) AS rn
+     FROM morpho_liquidation_plans p
+     JOIN morpho_liquidation_candidates c
+       ON c.market_id=p.market_id AND lower(c.borrower_address)=lower(p.borrower_address)
+     WHERE p.status IN ('awaiting_exact_transaction_simulation','gas_estimate_unavailable','gas_conversion_unavailable','net_unprofitable_estimate')
+       AND p.repay_bps>0 AND p.created_at>now()-interval '30 minutes'
+       AND COALESCE((p.evidence->>'gross_profit_usd')::numeric,0)>0
+       AND c.status='unhealthy_candidate'
+       AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_attempts a
+         WHERE a.market_id=p.market_id AND lower(a.borrower_address)=lower(p.borrower_address)
+         AND (a.status='broadcast_pending' OR a.created_at>now()-interval '5 minutes'))
+    )
+    SELECT market_id,borrower_address,repay_bps,evidence
+    FROM ranked WHERE rn=1 ORDER BY debt_usd DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
  if not rows:
   return {"ok":True,"enabled":enabled,"broadcast":False,
@@ -859,57 +863,48 @@ def execute_morpho_candidates(store, limit=50):
  results=[]
  best=None
  best_context=None
- size_options=tuple(int(x) for x in os.getenv("MORPHO_REPAY_BPS_OPTIONS","1000,2500,5000,7500,10000").split(",") if x.strip())
- size_options=tuple(x for x in size_options if 100<=x<=10000)
- if not size_options: size_options=(1000,2500,5000,7500,10000)
- with store.connect() as conn:
-  conn.execute("""CREATE TABLE IF NOT EXISTS morpho_liquidation_simulations (
-   simulation_id bigserial PRIMARY KEY,created_at timestamptz NOT NULL DEFAULT now(),
-   market_id text NOT NULL,borrower_address text NOT NULL,repay_bps integer NOT NULL,
-   status text NOT NULL,estimated_net_profit_usd numeric,gas_cost_usd numeric,
-   gas_price_wei numeric(78,0),gas_limit numeric(78,0),evidence jsonb NOT NULL DEFAULT '{}'::jsonb)""")
  try:
-  for market_id,borrower in rows:
+  for market_id,borrower,planned_bps,plan_evidence in rows:
    try:
+    if isinstance(plan_evidence,str):
+     plan_evidence=json.loads(plan_evidence)
     mid=bytes.fromhex(str(market_id)[2:])
     _allow_local_market_for_simulation(w3,executor,morpho,str(market_id),owner)
     position=morpho.functions.position(mid,Web3.to_checksum_address(borrower)).call()
     if int(position[1])<=0:
      results.append({"market_id":str(market_id),"borrower":str(borrower),"status":"position_no_longer_borrowing"})
      continue
-    size_results=[]
-    for bps in size_options:
-     item=_execute_one(store,w3,account,executor,quoter,morpho,str(market_id),
-                       borrower,position,repay_bps=bps,allow_broadcast=False)
-     item["repay_bps"]=bps
-     item["simulation_environment"]="anvil_polygon_mainnet_fork"
-     item["simulation_fork_block"]=fork_block
-     item["simulation_executor_version"]="uncapped_v2_local_deployment"
-     item["simulation_executor_code_hash"]=local_executor_hash
-     item["simulation_executor_address"]=executor.address
-     item["mainnet_executor_address"]=executor_address
-     item["broadcast"]=False
-     size_results.append(item)
-     with store.connect() as conn:
-      conn.execute("""INSERT INTO morpho_liquidation_simulations
-       (market_id,borrower_address,repay_bps,status,estimated_net_profit_usd,gas_cost_usd,
-        gas_price_wei,gas_limit,evidence)
-       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
-       (str(market_id),str(borrower),bps,item.get("status"),
-        item.get("estimated_net_profit_usd"),item.get("gas_cost_usd"),
-        str(item.get("gas_price_wei")) if item.get("gas_price_wei") is not None else None,
-        item.get("gas_limit"),json.dumps(item,default=str)))
-    positive=[x for x in size_results if x.get("status")=="simulated" and Decimal(str(x.get("estimated_net_profit_usd","0")))>0]
-    if positive:
-     candidate=max(positive,key=lambda x:Decimal(str(x["estimated_net_profit_usd"])))
-     results.append({"market_id":str(market_id),"borrower":str(borrower),"status":"profitable_simulation",
-                     "best_size":candidate,"sizes_tested":len(size_results)})
-     if best is None or Decimal(str(candidate["estimated_net_profit_usd"]))>Decimal(str(best["estimated_net_profit_usd"])):
-      best=candidate
-      best_context=(str(market_id),str(borrower),int(candidate["repay_bps"]))
-    else:
-     results.append({"market_id":str(market_id),"borrower":str(borrower),"status":"no_positive_net_size",
-                     "sizes_tested":len(size_results),"size_results":size_results})
+    bps=int(planned_bps)
+    item=_execute_one(store,w3,account,executor,quoter,morpho,str(market_id),
+                      borrower,position,repay_bps=bps,allow_broadcast=False,
+                      planned_route=plan_evidence)
+    item["repay_bps"]=bps
+    item["planned_estimated_net_profit_usd"]=plan_evidence.get("estimated_net_profit_usd")
+    item["planned_gas_cost_usd"]=plan_evidence.get("gas_cost_usd")
+    item["planned_gas_limit_estimate"]=plan_evidence.get("gas_limit_estimate")
+    item["simulation_environment"]="anvil_polygon_mainnet_fork"
+    item["simulation_fork_block"]=fork_block
+    item["simulation_executor_version"]="uncapped_v2_local_deployment"
+    item["simulation_executor_code_hash"]=local_executor_hash
+    item["simulation_executor_address"]=executor.address
+    item["mainnet_executor_address"]=executor_address
+    item["broadcast"]=False
+    with store.connect() as conn:
+     conn.execute("""INSERT INTO morpho_liquidation_simulations
+      (market_id,borrower_address,repay_bps,status,estimated_net_profit_usd,gas_cost_usd,
+       gas_price_wei,gas_limit,evidence)
+      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
+      (str(market_id),str(borrower),bps,item.get("status"),
+       item.get("estimated_net_profit_usd"),item.get("gas_cost_usd"),
+       str(item.get("gas_price_wei")) if item.get("gas_price_wei") is not None else None,
+       item.get("gas_limit"),json.dumps(item,default=str)))
+    results.append({"market_id":str(market_id),"borrower":str(borrower),
+                    "status":"profitable_simulation" if item.get("status")=="simulated" and Decimal(str(item.get("estimated_net_profit_usd","0")))>0 else "exact_simulation_not_profitable",
+                    "best_size":item,"sizes_tested":1})
+    if item.get("status")=="simulated" and Decimal(str(item.get("estimated_net_profit_usd","0")))>0:
+     if best is None or Decimal(str(item["estimated_net_profit_usd"]))>Decimal(str(best["estimated_net_profit_usd"])):
+      best=item
+      best_context=(str(market_id),str(borrower),bps,item)
    except Exception as exc:
     results.append({"status":"error","market_id":str(market_id),"borrower":str(borrower),
                     "error":type(exc).__name__,"message":redact_secrets(exc)[:300]})
