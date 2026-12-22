@@ -439,14 +439,31 @@ def _morpho_execution_layer(run_id, network=None):
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho execution", "broadcast": False}
     batch_limit = int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "50"))
+    # First drain already-planned candidates before the slower economic refresh.
+    # This prevents a large planner pass from delaying an opportunity already in the DB.
+    log("[morpho-fast-lane] checking existing plans before planner refresh")
+    pre_execution = execute_morpho_candidates(STORE, limit=batch_limit)
+    log("[morpho-fast-lane] existing-plan pass: " + json.dumps({
+        "status": pre_execution.get("status"),
+        "processed": pre_execution.get("processed"),
+        "broadcast": pre_execution.get("broadcast"),
+        "profitable_simulations": pre_execution.get("profitable_simulations"),
+    }, default=str))
     planner = plan_morpho_liquidations(STORE, run_id)
-    execution = execute_morpho_candidates(STORE, limit=batch_limit)
+    log("[morpho-fast-lane] planner refresh completed: " + json.dumps({
+        "ok": planner.get("ok"), "status": planner.get("status"),
+        "planned": planner.get("planned"), "candidates": planner.get("candidates"),
+    }, default=str))
+    # Immediately consume any new plan rows produced by this refresh.
+    post_execution = execute_morpho_candidates(STORE, limit=batch_limit)
+    execution = post_execution if post_execution.get("processed", 0) or post_execution.get("broadcast") else pre_execution
     enabled = os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED", "false").strip().lower() in ("1","true","yes","on")
     execution_ok = execution.get("ok") is not False
     if not enabled:
         execution_ok = True
     return {"ok": planner.get("ok") is not False and execution_ok,
-            "planner": planner, "execution": execution,
+            "planner": planner, "pre_execution": pre_execution,
+            "post_execution": post_execution, "execution": execution,
             "profit_milestone": morpho_profit_milestone(STORE),
             "broadcast": bool(execution.get("broadcast"))}
 
