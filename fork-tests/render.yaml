@@ -94,9 +94,9 @@ services:
       - key: MORPHO_EXECUTION_BATCH_LIMIT
         value: "50"
       - key: MORPHO_PLANNER_CANDIDATE_LIMIT
-        value: "100"
+        value: "0" # 0 = unlimited; planner processes every eligible candidate
       - key: MORPHO_PLANNER_PRIORITY_POOL_LIMIT
-        value: "5000"
+        value: "0" # 0 = unlimited; no priority-pool truncation
       - key: MORPHO_EVENT_MARKET_LIMIT
         value: "30"
       - key: MORPHO_EVENT_PAGE_SIZE
