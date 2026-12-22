@@ -363,6 +363,142 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
             )
             result["wrapped1155_multi_token_diagnostic"] = multi_diag
 
+            # If the backing ERC1155 is Polymarket CTF, identify the market,
+            # check its on-chain payout vector, and measure live CLOB exit depth.
+            polymarket_ctf = "0x4d97dcd97ec945f40cf65f87097ace5ea0476045"
+            if wrapped_multi_token.lower() == polymarket_ctf:
+                poly_diag: dict[str, Any] = {
+                    "classification": "polymarket_conditional_tokens",
+                    "token_id": str(wrapped_token_id),
+                }
+                try:
+                    gamma_response = requests.get(
+                        "https://gamma-api.polymarket.com/markets/keyset",
+                        params={
+                            "clob_token_ids": str(wrapped_token_id),
+                            "closed": "any", "limit": 5,
+                        },
+                        timeout=(3, 8),
+                    )
+                    gamma_response.raise_for_status()
+                    gamma_payload = gamma_response.json()
+                    market_list = gamma_payload.get("markets", []) if isinstance(gamma_payload, dict) else gamma_payload
+                    market = market_list[0] if market_list else None
+                    if market:
+                        def _poly_list(value):
+                            if isinstance(value, list):
+                                return value
+                            if isinstance(value, str):
+                                try:
+                                    parsed = json.loads(value)
+                                    return parsed if isinstance(parsed, list) else []
+                                except Exception:
+                                    return []
+                            return []
+                        clob_ids = [str(value) for value in _poly_list(market.get("clobTokenIds"))]
+                        outcomes = _poly_list(market.get("outcomes"))
+                        outcome_prices = _poly_list(market.get("outcomePrices"))
+                        token_index = clob_ids.index(str(wrapped_token_id)) if str(wrapped_token_id) in clob_ids else None
+                        poly_diag.update({
+                            "market_id": market.get("id"),
+                            "question": market.get("question"),
+                            "slug": market.get("slug"),
+                            "condition_id": market.get("conditionId") or market.get("condition_id"),
+                            "closed": market.get("closed"),
+                            "active": market.get("active"),
+                            "end_date": market.get("endDate") or market.get("end_date"),
+                            "outcomes": outcomes,
+                            "outcome_prices": outcome_prices,
+                            "clob_token_ids": clob_ids,
+                            "outcome_index": token_index,
+                            "outcome": outcomes[token_index] if token_index is not None and token_index < len(outcomes) else None,
+                            "gamma_outcome_price": outcome_prices[token_index] if token_index is not None and token_index < len(outcome_prices) else None,
+                            "gamma_status": "matched",
+                        })
+                        condition_id = poly_diag.get("condition_id")
+                        if isinstance(condition_id, str) and condition_id.startswith("0x") and len(condition_id) == 66:
+                            condition_bytes = bytes.fromhex(condition_id[2:])
+                            denominator_raw = _asset_call(
+                                w3, wrapped_multi_token, "payoutDenominator(bytes32)",
+                                condition_bytes, block
+                            )
+                            denominator = (
+                                int.from_bytes(denominator_raw[-32:], "big")
+                                if denominator_raw and len(denominator_raw) >= 32 else None
+                            )
+                            poly_diag["payout_denominator"] = str(denominator) if denominator is not None else None
+                            numerator = None
+                            if token_index is not None:
+                                numerator_raw = _asset_call(
+                                    w3, wrapped_multi_token, "payoutNumerators(bytes32,uint256)",
+                                    condition_bytes + token_index.to_bytes(32, "big"), block
+                                )
+                                numerator = (
+                                    int.from_bytes(numerator_raw[-32:], "big")
+                                    if numerator_raw and len(numerator_raw) >= 32 else None
+                                )
+                            poly_diag["payout_numerator_for_outcome"] = str(numerator) if numerator is not None else None
+                            poly_diag["condition_resolved"] = bool(denominator) if denominator is not None else None
+                            if denominator and numerator is not None:
+                                poly_diag["redemption_fraction"] = numerator / denominator
+                                poly_diag["full_supply_redemption_usdc"] = (
+                                    float(result.get("total_supply") or 0) / 1_000_000
+                                    * numerator / denominator
+                                )
+                    else:
+                        poly_diag["gamma_status"] = "no_market_match"
+                except Exception as gamma_exc:
+                    poly_diag["gamma_status"] = "lookup_failed"
+                    poly_diag["gamma_error"] = type(gamma_exc).__name__
+
+                try:
+                    book_response = requests.get(
+                        "https://clob.polymarket.com/book",
+                        params={"token_id": str(wrapped_token_id)},
+                        timeout=(3, 8),
+                    )
+                    book_response.raise_for_status()
+                    book = book_response.json()
+                    bids = sorted(
+                        ({"price": float(level["price"]), "size": float(level["size"])}
+                         for level in book.get("bids", []) if level.get("price") and level.get("size")),
+                        key=lambda level: level["price"], reverse=True
+                    )
+                    asks = sorted(
+                        ({"price": float(level["price"]), "size": float(level["size"])}
+                         for level in book.get("asks", []) if level.get("price") and level.get("size")),
+                        key=lambda level: level["price"]
+                    )
+                    shares = float(result.get("total_supply") or 0) / 1_000_000
+                    remaining = shares
+                    proceeds = 0.0
+                    filled = 0.0
+                    for level in bids:
+                        take = min(remaining, level["size"])
+                        proceeds += take * level["price"]
+                        filled += take
+                        remaining -= take
+                        if remaining <= 0:
+                            break
+                    poly_diag["clob_best_bid"] = bids[0]["price"] if bids else None
+                    poly_diag["clob_best_ask"] = asks[0]["price"] if asks else None
+                    poly_diag["clob_bid_levels"] = len(bids)
+                    poly_diag["clob_ask_levels"] = len(asks)
+                    poly_diag["clob_full_supply_fillable_shares"] = filled
+                    poly_diag["clob_full_supply_fill_fraction"] = filled / shares if shares else None
+                    poly_diag["clob_full_supply_gross_proceeds_usdc"] = proceeds
+                    poly_diag["clob_remaining_unfilled_shares"] = remaining
+                    poly_diag["clob_status"] = "quoted"
+                except Exception as book_exc:
+                    poly_diag["clob_status"] = "lookup_failed"
+                    poly_diag["clob_error"] = type(book_exc).__name__
+                result["polymarket_exit_diagnostic"] = poly_diag
+            else:
+                result["polymarket_exit_diagnostic"] = {
+                    "classification": "not_polymarket_ctf",
+                    "multi_token_address": wrapped_multi_token,
+                }
+
             # Verify the factory resolves these exact wrapper parameters before
             # simulating burn + ERC1155 transfer. This avoids guessing metadata.
             result["wrapped1155_factory_resolves_clone"] = None
