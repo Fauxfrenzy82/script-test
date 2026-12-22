@@ -131,7 +131,9 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
         ? 'gas_price_cap_exceeded'
         : !marketDataFresh
           ? 'market_data_stale'
-          : uncertaintyBufferUsd === null
+          : grossProfitUsd === null
+            ? 'economics_incomplete'
+            : uncertaintyBufferUsd === null
             ? 'uncertainty_cost_missing'
             : netProfitUsd !== null && netProfitUsd > 0
           ? 'positive_net_estimate'
@@ -164,6 +166,7 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
       ...(gasUnits === null ? ['No gas-unit estimate for this opportunity'] : ['Gas units are a route-level estimate, not eth_estimateGas for final transaction calldata']),
       ...(!withinGasCap ? ['Live gas price exceeds the 300 Gwei ceiling'] : []),
       ...(!marketDataFresh ? ['Underlying opportunity quote is missing a timestamp or older than 15 minutes; it cannot be treated as a current opportunity'] : []),
+      ...(grossProfitUsd === null ? ['Gross edge is missing; net profit cannot be reconstructed safely'] : []),
       ...(uncertaintyBufferUsd === null ? ['Uncertainty buffer is missing; net profit is not classified'] : []),
       ...(netProfitUsd === null ? ['Net profit cannot be established from complete live gas inputs'] : netProfitUsd <= 0 ? ['Net profit is not positive after live gas and uncertainty buffer'] : []),
       'Exact router calldata simulation, wallet checks and execution authorization remain separate requirements',
