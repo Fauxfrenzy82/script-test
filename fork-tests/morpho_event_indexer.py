@@ -120,8 +120,9 @@ def sync_morpho_market_events(store, market_id: str, limit: int = 500) -> dict[s
               cursor_value=EXCLUDED.cursor_value,updated_at=now()""",(cursor_key,next_backfill))
     all_borrowers=sorted(set(recent_borrowers)|set(backfill_borrowers))
     with store.connect() as conn, conn.cursor() as cur:
+        recheck_limit = max(1, min(250, int(os.getenv("MORPHO_EVENT_BORROWER_RECHECK_LIMIT", "100"))))
         cur.execute("""SELECT borrower_address FROM morpho_known_borrowers
-          WHERE market_id=%s AND active=true ORDER BY updated_at DESC LIMIT 250""",(market_id,))
+          WHERE market_id=%s AND active=true ORDER BY updated_at DESC LIMIT %s""",(market_id,recheck_limit))
         known=[row[0] for row in cur.fetchall()]
     return {"market_id":market_id,"indexed_tip_block":recent_tip,
             "recent_events":len(recent_rows),"backfill_events":len(backfill_rows),
