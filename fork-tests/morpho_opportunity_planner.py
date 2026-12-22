@@ -369,6 +369,8 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
             if wrapped_multi_token.lower() == polymarket_ctf:
                 poly_diag: dict[str, Any] = {
                     "classification": "polymarket_conditional_tokens",
+                    "multi_token_address": wrapped_multi_token,
+                    "factory_address": wrapped_factory,
                     "token_id": str(wrapped_token_id),
                 }
                 try:
