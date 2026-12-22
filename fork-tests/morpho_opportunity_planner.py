@@ -1100,6 +1100,108 @@ def _inspect_historical_liquidations(w3, store, block: int) -> list[dict[str, An
     return results
 
 
+
+def _polymarket_exit_quote(
+    diagnostic: dict[str, Any], seized: int, debt_decimals: int,
+    flash_amount: int, slippage_bps: int,
+) -> tuple[str, int, int, bytes, list, int, list, dict[str, Any]] | None:
+    """Value Wrapped1155 collateral through its real Polymarket CTF exit."""
+    if diagnostic.get("classification") != "polymarket_conditional_tokens":
+        return None
+    condition_resolved = bool(diagnostic.get("condition_resolved"))
+    route_tokens = [
+        str(diagnostic.get("multi_token_address") or "0x4d97dcd97ec945f40cf65f87097ace5ea0476045"),
+    ]
+    assessment: dict[str, Any] = {
+        "asset_class": "polymarket_conditional_token",
+        "condition_id": diagnostic.get("condition_id"),
+        "outcome": diagnostic.get("outcome"),
+        "outcome_index": diagnostic.get("outcome_index"),
+        "condition_resolved": condition_resolved,
+        "atomic_exit": False,
+    }
+    if condition_resolved:
+        denominator = int(diagnostic.get("payout_denominator") or 0)
+        numerator = int(diagnostic.get("payout_numerator_for_outcome") or 0)
+        if denominator <= 0:
+            assessment.update({"status": "ctf_resolution_data_invalid", "payout_fraction": None})
+            return ("polymarket_ctf_redeem", 0, 0, b"", [], 0, route_tokens, assessment)
+        payout_fraction = Decimal(numerator) / Decimal(denominator)
+        quoted = int(Decimal(seized) * payout_fraction)
+        assessment.update({
+            "status": "resolved_losing_outcome" if numerator == 0 else "ctf_redeem_route_found_unverified",
+            "payout_numerator": numerator, "payout_denominator": denominator,
+            "payout_fraction": str(payout_fraction),
+            "estimated_output_raw": str(quoted),
+            "estimated_output_usd": str(Decimal(quoted) / Decimal(10**debt_decimals)),
+            "atomic_exit": True,
+        })
+        return ("polymarket_ctf_redeem", quoted, quoted, b"", [], 0, route_tokens, assessment)
+
+    bid_levels = diagnostic.get("clob_bid_levels_detail") or []
+    remaining_shares = Decimal(seized) / Decimal(10**debt_decimals)
+    requested_shares = remaining_shares
+    proceeds_usd = Decimal(0)
+    filled_shares = Decimal(0)
+    for level in bid_levels:
+        try:
+            price = Decimal(str(level.get("price")))
+            size = Decimal(str(level.get("size")))
+        except Exception:
+            continue
+        if price <= 0 or size <= 0:
+            continue
+        take = min(remaining_shares, size)
+        proceeds_usd += take * price
+        filled_shares += take
+        remaining_shares -= take
+        if remaining_shares <= 0:
+            break
+
+    if not bid_levels:
+        best_bid = diagnostic.get("clob_best_bid")
+        if best_bid is not None:
+            proceeds_usd = requested_shares * Decimal(str(best_bid))
+            # Without level detail, do not assert depth beyond the known full-supply quote.
+            full_fill_fraction = Decimal(str(diagnostic.get("clob_full_supply_fill_fraction") or 0))
+            depth_sufficient = full_fill_fraction >= 1
+            if depth_sufficient:
+                filled_shares = requested_shares
+                remaining_shares = Decimal(0)
+        else:
+            depth_sufficient = False
+    else:
+        depth_sufficient = remaining_shares <= 0
+
+    quoted = int(proceeds_usd * Decimal(10**debt_decimals))
+    amount_out_min = quoted * (10_000 - slippage_bps) // 10_000
+    gross_recovery_ratio = (
+        Decimal(quoted) / Decimal(flash_amount) if flash_amount > 0 else Decimal(0)
+    )
+    if not depth_sufficient:
+        status = "clob_depth_insufficient"
+    elif quoted <= flash_amount:
+        status = "market_exit_unprofitable"
+    else:
+        # CLOB matching is operator-driven/off-chain; this is not atomic with Morpho's flashloan.
+        status = "clob_exit_positive_non_atomic"
+    assessment.update({
+        "status": status,
+        "clob_best_bid": diagnostic.get("clob_best_bid"),
+        "clob_best_ask": diagnostic.get("clob_best_ask"),
+        "requested_shares": str(requested_shares),
+        "filled_shares": str(filled_shares),
+        "remaining_unfilled_shares": str(remaining_shares),
+        "depth_sufficient": depth_sufficient,
+        "estimated_output_raw": str(quoted),
+        "estimated_output_usd": str(proceeds_usd),
+        "flash_loan_principal_raw": str(flash_amount),
+        "gross_recovery_ratio": str(gross_recovery_ratio),
+        "atomic_exit": False,
+        "non_atomic_reason": "Polymarket CLOB orders are matched off-chain and settled by the exchange operator",
+    })
+    return ("polymarket_clob", quoted, amount_out_min, b"", [], 0, route_tokens, assessment)
+
 def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int | None = None) -> dict[str, Any]:
     # Compatibility helper for callers/tests. The supplied legacy cap is ignored.
     eligible = int(gas_price_wei) > 0
@@ -1387,32 +1489,45 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                 seized = seized_assets_for_repay(repay_assets, lif, oracle_price)
                 if seized <= 0 or seized > collateral:
                     continue
-                route_venue = "uniswap_v3"
-                try:
-                    quoted, swap_path, route_fees, quote_gas, route_tokens = _best_route_quote(
-                        w3, quoter, collateral_token, debt, seized
-                    )
-                except Exception as uniswap_exc:
+                polymarket_exit_assessment = None
+                polymarket_diagnostic = (
+                    collateral_diagnostic.get("polymarket_exit_diagnostic")
+                    if isinstance(collateral_diagnostic, dict) else None
+                )
+                polymarket_quote = _polymarket_exit_quote(
+                    polymarket_diagnostic, seized, debt_decimals,
+                    flash_loan_amount(repay_assets), slippage_bps
+                ) if isinstance(polymarket_diagnostic, dict) else None
+                if polymarket_quote is not None:
+                    (route_venue, quoted, amount_out_min, swap_path, route_fees,
+                     quote_gas, route_tokens, polymarket_exit_assessment) = polymarket_quote
+                else:
+                    route_venue = "uniswap_v3"
                     try:
-                        quoted, swap_path, quote_gas, route_tokens = _best_quickswap_v2_route(
-                            w3, collateral_token, debt, seized
+                        quoted, swap_path, route_fees, quote_gas, route_tokens = _best_route_quote(
+                            w3, quoter, collateral_token, debt, seized
                         )
-                        route_fees = []
-                        route_venue = "quickswap_v2"
-                    except Exception as quickswap_exc:
-                        route_error = {
-                            "market_id": market_id, "borrower": borrower,
-                            "stage": "route_quote", "repay_bps": repay_bps,
-                            "error": type(quickswap_exc).__name__,
-                            "message": (
-                                "Uniswap V3: " + redact_secrets(uniswap_exc)[:120] +
-                                "; QuickSwap V2: " + redact_secrets(quickswap_exc)[:120]
-                            ),
-                        }
-                        candidate_route_errors.append(route_error)
-                        errors.append(route_error)
-                        continue
-                amount_out_min = quoted * (10_000 - slippage_bps) // 10_000
+                    except Exception as uniswap_exc:
+                        try:
+                            quoted, swap_path, quote_gas, route_tokens = _best_quickswap_v2_route(
+                                w3, collateral_token, debt, seized
+                            )
+                            route_fees = []
+                            route_venue = "quickswap_v2"
+                        except Exception as quickswap_exc:
+                            route_error = {
+                                "market_id": market_id, "borrower": borrower,
+                                "stage": "route_quote", "repay_bps": repay_bps,
+                                "error": type(quickswap_exc).__name__,
+                                "message": (
+                                    "Uniswap V3: " + redact_secrets(uniswap_exc)[:120] +
+                                    "; QuickSwap V2: " + redact_secrets(quickswap_exc)[:120]
+                                ),
+                            }
+                            candidate_route_errors.append(route_error)
+                            errors.append(route_error)
+                            continue
+                    amount_out_min = quoted * (10_000 - slippage_bps) // 10_000
                 flash_amount = flash_loan_amount(repay_assets)
                 gross_token = amount_out_min - flash_amount
                 gross_usd = Decimal(gross_token) / Decimal(10**debt_decimals) * debt_usd
@@ -1440,7 +1555,22 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                 all_in_transaction_cost_usd = (
                     repay_cost_usd + gas_cost_usd if gas_cost_usd is not None else None
                 )
-                if gross_token <= 0:
+                if polymarket_exit_assessment is not None:
+                    exit_status = polymarket_exit_assessment.get("status")
+                    if exit_status in (
+                        "resolved_losing_outcome", "market_exit_unprofitable",
+                        "clob_depth_insufficient", "clob_exit_positive_non_atomic",
+                        "ctf_resolution_data_invalid",
+                    ):
+                        status = exit_status
+                    elif exit_status == "ctf_redeem_route_found_unverified":
+                        status = (
+                            "ctf_redeem_route_found_unverified"
+                            if gross_token > 0 else "ctf_redemption_unprofitable"
+                        )
+                    else:
+                        status = "polymarket_exit_unverified"
+                elif gross_token <= 0:
                     status = "gross_unprofitable_estimate"
                 elif route_venue == "quickswap_v2":
                     # QuickSwap V2 is quote-discovered only until the dedicated
@@ -1480,13 +1610,18 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                     "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": str(net_usd) if net_usd is not None else None,
                     "debt_token": debt, "collateral_token": collateral_token,
                     "collateral_asset_diagnostic": collateral_diagnostic,
+                    "polymarket_exit_assessment": polymarket_exit_assessment,
                     "oracle_asset_diagnostic": oracle_diagnostic,
                     "historical_liquidation_diagnostics": historical_liquidation_diagnostics,
                     "debt_token_decimals": debt_decimals, "debt_token_price_usd": str(debt_usd),
                     "native_price_usd": str(native_usd), "swap_venue": route_venue,
                     "swap_route_tokens": route_tokens,
                     "swap_route_fee_tiers": route_fees,
-                    "swap_path_format": "uniswap_v3_packed_fees" if route_venue == "uniswap_v3" else "quickswap_v2_packed_addresses",
+                    "swap_path_format": (
+                        "uniswap_v3_packed_fees" if route_venue == "uniswap_v3"
+                        else "quickswap_v2_packed_addresses" if route_venue == "quickswap_v2"
+                        else "none"
+                    ),
                     "swap_path": ("0x"+swap_path.hex()) if route_venue == "uniswap_v3" else None,
                     "gas_conversion_route_tokens": [], "gas_conversion_fee_tiers": [], "gas_conversion_path": None,
                     "quoter_gas_estimate": quote_gas, "slippage_bps": slippage_bps,
