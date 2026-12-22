@@ -170,7 +170,7 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
     try:
         balance_data = Web3.keccak(text="balanceOf(address)")[:4] + bytes.fromhex(
             MORPHO.removeprefix("0x")
-        ).rjust(32, b"\\x00")
+        ).rjust(32, bytes(1))
         balance_raw = w3.eth.call(
             {"to": token, "data": balance_data}, block_identifier=block
         )
