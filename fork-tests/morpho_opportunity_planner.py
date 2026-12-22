@@ -127,11 +127,37 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
         "block_number": int(block),
         "contract_code_bytes": len(code),
         "code_hash": Web3.keccak(code).hex() if code else None,
+        "runtime_code_hex": code.hex() if code else None,
         "has_code": bool(code),
     }
     if not code:
         result["classification"] = "no_contract_code"
         return result
+
+    # EIP-1167-style clones are not EIP-1967 proxies. Extract PUSH20 targets
+    # from very small runtime bytecode so the shared token implementation can
+    # be fingerprinted independently.
+    push20_targets = []
+    for offset, opcode in enumerate(code[:-20]):
+        if opcode == 0x73:
+            target = code[offset + 1:offset + 21]
+            if len(target) == 20 and int.from_bytes(target, "big") != 0:
+                push20_targets.append(Web3.to_checksum_address("0x" + target.hex()))
+    result["push20_targets"] = list(dict.fromkeys(push20_targets))
+    result["minimal_proxy_implementation"] = (
+        result["push20_targets"][0]
+        if len(code) <= 64 and len(result["push20_targets"]) == 1 else None
+    )
+    if result["minimal_proxy_implementation"]:
+        implementation = result["minimal_proxy_implementation"]
+        implementation_code = bytes(w3.eth.get_code(implementation, block_identifier=block))
+        result["implementation_code_bytes"] = len(implementation_code)
+        result["implementation_code_hash"] = (
+            Web3.keccak(implementation_code).hex() if implementation_code else None
+        )
+        result["implementation_runtime_code_hex"] = (
+            implementation_code.hex() if implementation_code else None
+        )
 
     for label, selector in (
         ("name", "name()"), ("symbol", "symbol()"),
@@ -174,19 +200,20 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
     # from Morpho to a burn address. eth_call is non-persistent: it cannot move
     # the collateral, but can reveal transfer restrictions on the actual sender.
     try:
-        balance_data = Web3.keccak(text="balanceOf(address)")[:4] + bytes.fromhex(
-            MORPHO.removeprefix("0x")
-        ).rjust(32, bytes(1))
-        balance_raw = w3.eth.call(
-            {"to": token, "data": balance_data}, block_identifier=block
+        morpho_address = Web3.to_checksum_address(str(MORPHO))
+        balance_raw = _asset_call(
+            w3, token, "balanceOf(address)",
+            bytes.fromhex(morpho_address[2:]).rjust(32, bytes(1)), block
         )
+        if balance_raw is None or len(balance_raw) < 32:
+            raise RuntimeError("balanceOf(Morpho) returned no uint256")
         morpho_balance = int.from_bytes(balance_raw[-32:], "big")
         result["morpho_custody_balance_raw"] = str(morpho_balance)
         if morpho_balance > 0:
             transfer_data = (
                 Web3.keccak(text="transfer(address,uint256)")[:4]
                 + bytes.fromhex("000000000000000000000000000000000000dEaD".lower())
-                .rjust(32, b"\\x00")
+                .rjust(32, bytes(1))
                 + (1).to_bytes(32, "big")
             )
             try:
@@ -207,6 +234,7 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
         result["morpho_custody_balance_raw"] = None
         result["morpho_transfer_dry_run"] = "check_failed"
         result["morpho_transfer_error"] = type(balance_exc).__name__
+        result["morpho_transfer_error_message"] = redact_secrets(balance_exc)[:240]
     for label, signature in (("preview_redeem_raw", "previewRedeem(uint256)"),
                              ("convert_to_assets_raw", "convertToAssets(uint256)")):
         raw = _asset_call(w3, token, signature, amount_word, block)
@@ -281,6 +309,7 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
         "address": oracle, "block_number": int(block),
         "contract_code_bytes": len(code),
         "code_hash": Web3.keccak(code).hex() if code else None,
+        "runtime_code_hex": code.hex() if code else None,
         "has_code": bool(code),
     }
     if not code:
