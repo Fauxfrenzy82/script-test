@@ -992,6 +992,44 @@ def _inspect_historical_liquidations(w3, store, block: int) -> list[dict[str, An
                     ))
                     item[label + "_code_bytes"] = len(code)
                     item[label + "_code_hash"] = Web3.keccak(code).hex() if code else None
+                    if len(code) <= 512:
+                        item[label + "_runtime_code_hex"] = code.hex() if code else None
+                    push20_targets = []
+                    push4_selectors = []
+                    for offset, opcode in enumerate(code[:-20]):
+                        if opcode == 0x73:
+                            target = code[offset + 1:offset + 21]
+                            if len(target) == 20 and int.from_bytes(target, "big") != 0:
+                                push20_targets.append(Web3.to_checksum_address("0x" + target.hex()))
+                    for offset, opcode in enumerate(code[:-4]):
+                        if opcode == 0x63:
+                            push4_selectors.append("0x" + code[offset + 1:offset + 5].hex())
+                    item[label + "_push20_targets"] = list(dict.fromkeys(push20_targets))[:8]
+                    item[label + "_push4_selectors"] = list(dict.fromkeys(push4_selectors))[:40]
+                    if len(push20_targets) == 1:
+                        implementation = push20_targets[0]
+                        try:
+                            implementation_code = bytes(w3.eth.get_code(
+                                implementation, block_identifier=tx_block
+                            ))
+                            item[label + "_implementation"] = implementation
+                            item[label + "_implementation_code_bytes"] = len(implementation_code)
+                            item[label + "_implementation_code_hash"] = (
+                                Web3.keccak(implementation_code).hex() if implementation_code else None
+                            )
+                            if len(implementation_code) <= 20000:
+                                item[label + "_implementation_runtime_code_hex"] = implementation_code.hex()
+                            implementation_selectors = []
+                            for offset, opcode in enumerate(implementation_code[:-4]):
+                                if opcode == 0x63:
+                                    implementation_selectors.append(
+                                        "0x" + implementation_code[offset + 1:offset + 5].hex()
+                                    )
+                            item[label + "_implementation_push4_selectors"] = list(
+                                dict.fromkeys(implementation_selectors)
+                            )[:80]
+                        except Exception:
+                            item[label + "_implementation"] = implementation
                 except Exception:
                     item[label + "_code_bytes"] = None
                     item[label + "_code_hash"] = None
