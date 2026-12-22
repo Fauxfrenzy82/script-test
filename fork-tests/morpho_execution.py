@@ -838,6 +838,7 @@ def execute_morpho_candidates(store, limit=50):
   with conn.cursor() as cur:
    cur.execute("""WITH ranked AS (
      SELECT p.market_id,p.borrower_address,p.repay_bps,p.evidence,
+       p.net_profit_usd AS planned_net_usd,
        COALESCE(NULLIF(p.evidence->>'current_debt_usd','')::numeric,0) AS debt_usd,
        ROW_NUMBER() OVER(PARTITION BY p.market_id,lower(p.borrower_address),p.repay_bps
          ORDER BY p.created_at DESC) AS rn
@@ -857,7 +858,7 @@ def execute_morpho_candidates(store, limit=50):
     )
     SELECT market_id,borrower_address,repay_bps,evidence
     FROM ranked WHERE rn=1
-    ORDER BY debt_usd DESC,repay_bps DESC LIMIT %s""",(int(limit),))
+    ORDER BY planned_net_usd DESC NULLS LAST,debt_usd DESC,repay_bps DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
  if not rows:
   return {"ok":True,"enabled":enabled,"broadcast":False,
@@ -936,9 +937,10 @@ def execute_morpho_candidates(store, limit=50):
                     "status":"profitable_simulation" if item.get("status")=="simulated" and Decimal(str(item.get("estimated_net_profit_usd","0")))>0 else "exact_simulation_not_profitable",
                     "best_size":item,"sizes_tested":1})
     if item.get("status")=="simulated" and Decimal(str(item.get("estimated_net_profit_usd","0")))>0:
-     if best is None or Decimal(str(item["estimated_net_profit_usd"]))>Decimal(str(best["estimated_net_profit_usd"])):
-      best=item
-      best_context=(str(market_id),str(borrower),bps,item)
+     best=item
+     best_context=(str(market_id),str(borrower),bps,item)
+     print(f"[morpho-simulation] positive exact net found; handing off immediately market={market_id} borrower={borrower} net_usd={item.get('estimated_net_profit_usd')}",flush=True)
+     break
    except Exception as exc:
     diagnostic={"simulation_environment":"anvil_polygon_mainnet_fork",
       "simulation_fork_block":fork_block,"error":type(exc).__name__,
