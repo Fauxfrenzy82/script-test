@@ -360,6 +360,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   final_estimated=int(call.estimate_gas(tx))
  except Exception as exc:
   return {"status":"skip","reason":"final calldata gas estimation failed: "+type(exc).__name__}
+ estimated_gas_units=final_estimated
  final_gas_limit=final_estimated+final_estimated//5
  if final_gas_limit!=gas_limit:
   gas_limit=final_gas_limit
@@ -375,10 +376,13 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   if w3.eth.get_balance(account.address)<gas_cost_native:
    return {"status":"skip","reason":"insufficient POL balance for final gas estimate"}
   conservative_net_token=amount_out_min-flash_amount-gas_cost_debt
-  if conservative_net_token<=0:
-   return {"status":"skip","reason":"final gas estimate removes all conservative net profit"}
+  if conservative_net_token<=0 and not force_exact_simulation:
+   return {"status":"skip","reason":"final gas estimate removes all conservative net profit",
+           "estimated_net_profit_usd":str(Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd),
+           "gas_price_wei":str(gas_price),"gas_limit":gas_limit,
+           "gas_cost_native":str(gas_cost_native),"gas_cost_usd":str(gas_cost_usd)}
   estimated_net_profit_usd=Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd
-  provisional["minProfit"]=gas_cost_debt+1
+  provisional["minProfit"]=1 if force_exact_simulation else gas_cost_debt+1
   call=executor.functions.executeLiquidation(provisional)
  tx.update({"gas":gas_limit})
  try:
@@ -400,7 +404,9 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
           "gas_cost_conversion_method":"live_POL_USD_to_debt_USD_price_ratio",
           "native_price_usd":str(native_usd),"debt_token_price_usd":str(debt_usd),
           "price_context_source":price_context_source,
-          "gas_limit":gas_limit,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
+          "gas_limit":gas_limit,"estimated_gas_units":estimated_gas_units,
+          "gas_cost_uses_padded_limit":True,
+          "gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
           "repay_shares":repay_shares,"repay_assets":repay_assets,
           "flash_loan_amount":flash_amount,"quoted_output":collateral_quote,
           "amount_out_minimum":amount_out_min,"swap_path":"0x"+swap_path.hex(),
@@ -842,6 +848,9 @@ def execute_morpho_candidates(store, limit=50):
        AND p.repay_bps>0 AND p.created_at>now()-interval '30 minutes'
        AND COALESCE(p.gross_profit_usd,0)>0
        AND c.status='unhealthy_candidate'
+       AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_simulations s
+         WHERE s.market_id=p.market_id AND lower(s.borrower_address)=lower(p.borrower_address)
+           AND s.repay_bps=p.repay_bps AND s.created_at>now()-interval '15 seconds')
        AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_attempts a
          WHERE a.market_id=p.market_id AND lower(a.borrower_address)=lower(p.borrower_address)
          AND (a.status='broadcast_pending' OR a.created_at>now()-interval '5 minutes'))
@@ -851,11 +860,14 @@ def execute_morpho_candidates(store, limit=50):
    rows=cur.fetchall()
  if not rows:
   return {"ok":True,"enabled":enabled,"broadcast":False,
-          "status":"no_candidates_with_positive_net_estimate","processed":0,
+          "status":"no_unsimulated_positive_gross_candidates","processed":0,
           "readiness":readiness,"reconciliation":reconciliation}
  try:
+  print(f"[morpho-simulation] starting Anvil fork block={fork_block} candidates={len(rows)}",flush=True)
   fork_process,w3=_start_anvil_polygon_fork(fork_rpc_url,fork_block)
+  print("[morpho-simulation] Anvil RPC ready; deploying reviewed V2 locally",flush=True)
   executor,local_executor_hash=_deploy_local_v2_executor(w3,owner)
+  print(f"[morpho-simulation] local V2 deployed address={executor.address}",flush=True)
   morpho=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
   quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
  except Exception as fork_exc:
@@ -884,7 +896,8 @@ def execute_morpho_candidates(store, limit=50):
  best=None
  best_context=None
  try:
-  for market_id,borrower,planned_bps,plan_evidence in rows:
+  for candidate_index,(market_id,borrower,planned_bps,plan_evidence) in enumerate(rows,1):
+   print(f"[morpho-simulation] candidate {candidate_index}/{len(rows)} market={market_id} borrower={borrower} repay_bps={planned_bps}",flush=True)
    try:
     if isinstance(plan_evidence,str):
      plan_evidence=json.loads(plan_evidence)
@@ -950,23 +963,73 @@ def execute_morpho_candidates(store, limit=50):
  if best_context is None:
   return {"ok":True,"enabled":enabled,"broadcast":False,"processed":len(results),
           "profitable_simulations":0,"results":results,"reconciliation":reconciliation,"readiness":readiness}
- if enabled and readiness.get("ok"):
-  market_id,borrower,bps,planned_item=best_context
-  mid=bytes.fromhex(str(market_id)[2:])
-  actual_position=actual_morpho.functions.position(mid,Web3.to_checksum_address(borrower)).call()
-  final=_execute_one(store,base_w3,account,actual_executor,actual_quoter,actual_morpho,
-                     market_id,borrower,actual_position,repay_bps=bps,allow_broadcast=True,
-                     planned_route=planned_item)
-  return {"ok":final.get("status") not in ("error","reverted"),"enabled":True,
-          "broadcast":final.get("status") in ("confirmed","confirmed_unprofitable","reverted","confirmed_unverified"),
-          "best_simulation":best,"execution":final,"processed":len(results),"results":results,
-          "simulation_environment":"anvil_polygon_mainnet_fork","simulation_fork_block":fork_block,
-          "readiness":readiness}
  if enabled:
-  return {"ok":True,"enabled":True,"broadcast":False,"status":"simulated_but_broadcast_blocked",
-          "reason":"Exact simulation completed, but full execution readiness is not satisfied.",
-          "best_simulation":best,"processed":len(results),"results":results,
-          "readiness":readiness}
+  market_id,borrower,bps,planned_item=best_context
+  admin_actions=[]
+  try:
+   # Least-privilege activation: only the exact route assets and market that passed
+   # the disposable-fork simulation are enabled. No broad market/asset wildcard.
+   route_assets=planned_item.get("swap_tokens") or []
+   if not route_assets:
+    raise RuntimeError("profitable fork simulation did not retain its exact swap-token path")
+   admin_actions.append({"action":"allow_route_assets",
+                         "result":configure_morpho_allowlist(store,route_assets,True)})
+   admin_actions.append({"action":"allow_exact_market",
+                         "result":update_morpho_market_allowlist(store,[market_id],True)})
+   if actual_executor.functions.paused().call():
+    admin_actions.append({"action":"unpause_after_profitable_simulation",
+                          "result":set_morpho_executor_paused(store,False)})
+   readiness=morpho_execution_readiness(store,require_execution_enabled=True,require_private_submission=True)
+   if not readiness.get("ok"):
+    return {"ok":True,"enabled":True,"broadcast":False,"status":"simulated_but_broadcast_blocked",
+            "reason":"Exact simulation was profitable, but the final mainnet readiness recheck failed.",
+            "best_simulation":best,"admin_actions":admin_actions,"processed":len(results),
+            "results":results,"readiness":readiness}
+   market_bytes=bytes.fromhex(str(market_id)[2:])
+   actual_position=actual_morpho.functions.position(market_bytes,Web3.to_checksum_address(borrower)).call()
+   final=_execute_one(store,base_w3,account,actual_executor,actual_quoter,actual_morpho,
+                      market_id,borrower,actual_position,repay_bps=bps,allow_broadcast=True,
+                      planned_route=planned_item)
+   # Include activation transaction costs in the attempt's durable evidence.
+   admin_hashes=[]
+   for action in admin_actions:
+    result=action.get("result") or {}
+    for row in result.get("results",[]):
+     if row.get("tx_hash"): admin_hashes.append(row["tx_hash"])
+    if result.get("transaction_hash"): admin_hashes.append(result["transaction_hash"])
+   admin_gas_wei=0
+   for tx_hash in admin_hashes:
+    try:
+     receipt=base_w3.eth.get_transaction_receipt(tx_hash)
+     admin_gas_wei += int(receipt.gasUsed)*int(receipt.effectiveGasPrice)
+    except Exception:
+     pass
+   native_usd=Decimal(str(planned_item.get("native_price_usd") or "0"))
+   admin_cost_usd=(Decimal(admin_gas_wei)/Decimal(10**18))*native_usd
+   if final.get("tx_hash"):
+    with store.connect() as conn:
+     conn.execute("UPDATE morpho_liquidation_attempts SET evidence=evidence || %s::jsonb WHERE tx_hash=%s",
+                  (json.dumps({"activation_admin_gas_wei":str(admin_gas_wei),
+                               "activation_admin_cost_usd":str(admin_cost_usd),
+                               "activation_admin_tx_hashes":admin_hashes}),final["tx_hash"]))
+   final["activation_admin_gas_wei"]=str(admin_gas_wei)
+   final["activation_admin_cost_usd"]=str(admin_cost_usd)
+   if final.get("realized_net_profit_usd") is not None:
+    final["net_after_activation_admin_usd"]=str(Decimal(str(final["realized_net_profit_usd"]))-admin_cost_usd)
+   return {"ok":final.get("status") not in ("error","reverted"),"enabled":True,
+           "broadcast":final.get("status") in ("confirmed","confirmed_unprofitable","reverted","confirmed_unverified"),
+           "best_simulation":best,"execution":final,"admin_actions":admin_actions,
+           "processed":len(results),"results":results,
+           "simulation_environment":"anvil_polygon_mainnet_fork","simulation_fork_block":fork_block,
+           "readiness":readiness}
+  except Exception as activation_exc:
+   return {"ok":False,"enabled":True,"broadcast":False,"status":"activation_or_execution_error",
+           "error":type(activation_exc).__name__,"message":redact_secrets(activation_exc)[:300],
+           "best_simulation":best,"admin_actions":admin_actions,"processed":len(results),
+           "results":results,"readiness":morpho_execution_readiness(store,True,True)}
+ return {"ok":True,"enabled":False,"broadcast":False,"best_simulation":best,
+         "processed":len(results),"profitable_simulations":sum(1 for x in results if x.get("status")=="profitable_simulation"),
+         "results":results,"reconciliation":reconciliation,"readiness":readiness}
  return {"ok":True,"enabled":False,"broadcast":False,"best_simulation":best,
          "processed":len(results),"profitable_simulations":sum(1 for x in results if x.get("status")=="profitable_simulation"),
          "results":results,"reconciliation":reconciliation,"readiness":readiness}
