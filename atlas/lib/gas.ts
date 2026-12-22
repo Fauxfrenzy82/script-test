@@ -89,7 +89,7 @@ export async function getLiveGasSnapshot(chain: string): Promise<GasSnapshot> {
   }
 
   const gasPriceGwei = gasPriceWei ? Number(BigInt(gasPriceWei)) / 1e9 : null;
-  const status = gasPriceWei && nativePriceUsd !== null ? 'live' : gasPriceWei || nativePriceUsd !== null ? 'partial' : 'unavailable';
+  const status: GasSnapshot['status'] = gasPriceWei !== null && nativePriceUsd !== null ? 'live' : gasPriceWei !== null || nativePriceUsd !== null ? 'partial' : 'unavailable';
   return {
     chain: key,
     chainId: config.chainId,
@@ -109,7 +109,7 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
   const rawUnits = asFinite(payload.gas_units_estimate_with_buffer) ?? asFinite(payload.gas_units_estimate);
   const gasUnits = rawUnits === null ? null : Math.ceil(rawUnits * (payload.gas_units_estimate_with_buffer == null ? 1.25 : 1));
   const grossProfitUsd = asFinite(payload.gross_profit_usd);
-  const uncertaintyBufferUsd = asFinite(payload.uncertainty_buffer_usd) ?? 0;
+  const uncertaintyBufferUsd = asFinite(payload.uncertainty_buffer_usd);
   const gasPriceGwei = snapshot.gasPriceGwei;
   const nativePriceUsd = snapshot.nativePriceUsd;
   const marketObservedAt = payload.market_observation_at ?? payload.observed_at ?? null;
@@ -119,7 +119,7 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
     ? (gasUnits * Number(BigInt(snapshot.gasPriceWei)) / 1e18)
     : null;
   const gasCostUsd = gasCostNative !== null && nativePriceUsd !== null ? gasCostNative * nativePriceUsd : null;
-  const netProfitUsd = grossProfitUsd !== null && gasCostUsd !== null
+  const netProfitUsd = grossProfitUsd !== null && gasCostUsd !== null && uncertaintyBufferUsd !== null
     ? grossProfitUsd - gasCostUsd - uncertaintyBufferUsd
     : null;
   const withinGasCap = gasPriceGwei !== null && gasPriceGwei <= maxGasGwei;
@@ -130,8 +130,10 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
       : !withinGasCap
         ? 'gas_price_cap_exceeded'
         : !marketDataFresh
-        ? 'market_data_stale'
-        : netProfitUsd !== null && netProfitUsd > 0
+          ? 'market_data_stale'
+          : uncertaintyBufferUsd === null
+            ? 'uncertainty_cost_missing'
+            : netProfitUsd !== null && netProfitUsd > 0
           ? 'positive_net_estimate'
           : 'not_profitable_after_gas';
   return {
@@ -162,6 +164,7 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
       ...(gasUnits === null ? ['No gas-unit estimate for this opportunity'] : ['Gas units are a route-level estimate, not eth_estimateGas for final transaction calldata']),
       ...(!withinGasCap ? ['Live gas price exceeds the 300 Gwei ceiling'] : []),
       ...(!marketDataFresh ? ['Underlying opportunity quote is missing a timestamp or older than 15 minutes; it cannot be treated as a current opportunity'] : []),
+      ...(uncertaintyBufferUsd === null ? ['Uncertainty buffer is missing; net profit is not classified'] : []),
       ...(netProfitUsd === null ? ['Net profit cannot be established from complete live gas inputs'] : netProfitUsd <= 0 ? ['Net profit is not positive after live gas and uncertainty buffer'] : []),
       'Exact router calldata simulation, wallet checks and execution authorization remain separate requirements',
     ],
