@@ -119,13 +119,14 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 150)
         c.evidence->'loan_token'->>'address' AS debt_token,
         c.evidence->'loan_token'->>'decimals' AS debt_decimals,
         c.evidence->'loan_token'->>'symbol' AS debt_symbol,
-        c.observed_at,c.planner_checked_at"""
+        c.observed_at,c.planner_checked_at,
+        c.evidence->'health'->>'max_borrow_assets' AS max_borrow_raw"""
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
           WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
             AND c.verified_block >= %s
-            AND (c.planner_checked_at IS NULL OR c.planner_checked_at < now()-interval '15 minutes')
+            AND (c.planner_checked_at IS NULL OR c.planner_checked_at < now()-interval '2 minutes')
             AND NOT EXISTS (
               SELECT 1 FROM morpho_liquidation_plans p
               WHERE p.market_id=c.market_id AND p.borrower_address=c.borrower_address
@@ -144,6 +145,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 150)
     # Price each distinct debt asset once, then rank borrowers by debt notional
     # in USD. Raw token units are never compared across different assets.
     token_prices: dict[str, Decimal | None] = {}
+    token_price_errors: dict[str, str] = {}
     token_metadata: dict[str, dict[str, Any]] = {}
     for row in profile_rows:
         token_address = str(row[3] or "").strip()
@@ -160,11 +162,13 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 150)
         token_metadata[key] = {"address":token_address,"symbol":token_symbol,"decimals":decimals}
         if token_symbol.lower().startswith("test-"):
             token_prices[key] = None
+            token_price_errors[key] = "test-labelled asset"
             continue
         try:
             token_prices[key] = _debt_price_usd(w3, quoter, token_address, decimals)
-        except Exception:
+        except Exception as exc:
             token_prices[key] = None
+            token_price_errors[key] = type(exc).__name__
 
     def row_debt_usd(row):
         try:
@@ -180,14 +184,41 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 150)
 
     priced_profile = []
     token_profile: dict[str, dict[str, Any]] = {}
+    unpriced_by_token: dict[str, dict[str, Any]] = {}
     unpriced_profile = 0
+    position_profile = []
     for row in profile_rows:
         value = row_debt_usd(row)
         token = str(row[3] or "").lower()
         meta = token_metadata.get(token, {"symbol":str(row[5] or "unknown"),"address":row[3],"decimals":row[4]})
+        try:
+            decimals = int(row[4])
+            raw_debt = Decimal(str(row[2]))
+            debt_units = raw_debt / Decimal(10**decimals)
+        except Exception:
+            debt_units = None
+        try:
+            max_borrow_units = Decimal(str(row[8])) / Decimal(10**int(row[4]))
+        except Exception:
+            max_borrow_units = None
         if value is None:
             unpriced_profile += 1
+            entry = unpriced_by_token.setdefault(token or "unknown", {
+                "symbol":meta.get("symbol") or "unknown","address":meta.get("address"),
+                "reason":token_price_errors.get(token,"missing token price or decimals"),
+                "positions":0,
+            })
+            entry["positions"] += 1
             continue
+        position_profile.append({
+            "market_id":str(row[0]),"borrower":str(row[1]),
+            "loan_token_symbol":meta.get("symbol") or "unknown",
+            "loan_token_address":meta.get("address"),
+            "debt_units":str(debt_units),"debt_usd":str(value),
+            "max_borrow_units":None if max_borrow_units is None else str(max_borrow_units),
+            "health_deficit_units":None if max_borrow_units is None or debt_units is None else str(max(Decimal(0),debt_units-max_borrow_units)),
+            "health_deficit_usd":None if max_borrow_units is None or debt_units is None else str(max(Decimal(0),debt_units-max_borrow_units)*token_prices[token]),
+        })
         priced_profile.append(value)
         entry = token_profile.setdefault(token, {
             "symbol":meta.get("symbol") or "unknown","address":meta.get("address"),
@@ -225,6 +256,12 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 150)
              for value in token_profile.values()],
             key=lambda item:Decimal(item["total_debt_usd"]),reverse=True
         ),
+        "unpriced_by_token":sorted(unpriced_by_token.values(),key=lambda item:item["positions"],reverse=True),
+        "largest_debt_positions":sorted(position_profile,key=lambda item:Decimal(item["debt_usd"]),reverse=True)[:25],
+        "largest_health_deficits":sorted(
+            [item for item in position_profile if item["health_deficit_usd"] is not None],
+            key=lambda item:Decimal(item["health_deficit_usd"]),reverse=True
+        )[:25],
     }
 
     ranked_pool = []
