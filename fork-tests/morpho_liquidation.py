@@ -334,15 +334,26 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                 "_kratos_lltv_tier": row[6], "listed": row[7],
                 "_kratos_priority_source": "stored_market_inventory",
             })
-    markets = list(markets_by_id.values())
+    import re
+    def _canonical_market_key(row):
+        raw_key = str(_market_identifier(row) or "").lower()
+        match = re.search(r"0x[0-9a-f]{64}", raw_key)
+        return match.group(0) if match else raw_key
+
+    all_market_rows = list(markets_by_id.values())
     priority_markets = [
-        markets_by_id[market_id] for market_id in FORENSIC_TARGET_MARKET_IDS
-        if market_id in markets_by_id
+        row for row in all_market_rows
+        if _canonical_market_key(row) in FORENSIC_TARGET_MARKET_IDS
     ]
-    priority_ids = {str(_market_identifier(row)).lower() for row in priority_markets}
-    markets = priority_markets + [
-        row for row in markets if str(_market_identifier(row)).lower() not in priority_ids
-    ]
+    ordered_markets = []
+    seen_market_keys = set()
+    for row in priority_markets + all_market_rows:
+        canonical_key = _canonical_market_key(row)
+        if canonical_key in seen_market_keys:
+            continue
+        seen_market_keys.add(canonical_key)
+        ordered_markets.append(row)
+    markets = ordered_markets
     with store.connect() as conn:
         for row in markets:
             import re
