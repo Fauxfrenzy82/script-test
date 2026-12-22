@@ -27,16 +27,16 @@ The network selector is intentionally locked to Polygon. Historical records are 
 
 ## Economic and execution rules
 
-- Hard gas-price ceiling: **300 Gwei** across supported transaction paths.
-- No fixed $5 Morpho profit floor.
+- No fixed gas-price ceiling for Morpho liquidations. The sole economic gate is strictly positive conservative net profit after the full live transaction gas cost, slippage and repayment.
+- No arbitrary fixed-dollar Morpho profit floor or minimum margin.
 - No 1.5× profit-to-gas multiplier.
 - No Morpho flash-loan fee buffer: Morpho Blue's native flash loan is fee-free.
 - The exact padded gas limit is reserved in the break-even calculation; this is a transaction gas ceiling, not an extra profit multiplier.
-- A Morpho liquidation is eligible only when conservative estimated net profit is positive, the final transaction passes gas estimation and exact `eth_call`, the executor and owner are verified, required market/token/router controls pass, and the transaction stays under gas and size caps.
+- A Morpho liquidation is eligible only when conservative estimated net profit is positive, the final transaction passes gas estimation and exact `eth_call`, the executor and owner are verified, required market/token/router controls pass, and the transaction fits the live block/transaction constraints and the wallet can cover the actual gas cost.
 - The contract enforces a minimum debt-token surplus covering the gas budget plus one smallest token unit.
 - Actual receipt gas and realised token profit are reconciled separately. Only positive realised net USD profit counts toward the ten-profit milestone.
 
-The 300 Gwei ceiling is not a recommendation to pay 300 Gwei. KRATOS uses the current Polygon gas price and skips work above the ceiling.
+Higher gas is not automatically a rejection: KRATOS prices the actual live fee into each candidate and proceeds only when the final conservative net return remains positive.
 
 ## Runtime architecture
 
@@ -60,7 +60,7 @@ The 300 Gwei ceiling is not a recommendation to pay 300 Gwei. KRATOS uses the cu
 | RPC health | 2 minutes |
 | Morpho core readiness evidence | 6 hours |
 
-The Morpho planner is deliberately bounded to one candidate per refresh to keep public-RPC use sustainable. It tests multiple repayment sizes and uses Multicall3 to batch quote calls.
+The Morpho scanner walks the chain-wide Polygon market cursor, covers listed and unlisted markets across the full LLTV range, and ranks unhealthy positions by live USD debt notional before planning. The priority pool and per-refresh candidate count are throughput controls, not minimum-debt filters.
 
 ## Live-execution safety state
 
@@ -76,12 +76,15 @@ Current safety gates include:
 - `KRATOS_AAVE_EXECUTION_ENABLED=false`
 - owner derived from the configured Polygon execution key and checked against the deployed contract;
 - markets are never auto-approved by a positive estimate; an operator must explicitly approve each verified market on-chain after its loan/collateral assets are allowlisted;
-- final calldata simulation and gas-price/units checks;
+- final calldata simulation and a strictly positive post-gas net-profit check;
 - immediate persistence of every transaction hash as `broadcast_pending`;
 - receipt reconciliation before another live transaction is submitted;
 - positive realised net USD required for the ten-profit milestone.
 
 No contract deployment, live transaction or wallet setting is performed by CI. Deployment and live execution are separate real Polygon actions that spend POL.
+
+
+**Existing executor migration:** the currently deployed Morpho V1 contract has a hard-coded 300 Gwei check. The source update cannot change deployed bytecode. A new uncapped V2 executor must be explicitly deployed and verified, then its asset/market permissions restored before trading above 300 Gwei is possible. The current V1 must not be treated as uncapped.
 
 ## Important endpoints
 
