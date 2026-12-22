@@ -9,7 +9,6 @@ import requests
 
 MORPHO_API=os.getenv("MORPHO_READ_API_URL","https://api.morpho.org").rstrip("/")
 CHAIN_ID=137
-EVENT_TYPES=("borrow","repay","supply_collateral","withdraw_collateral","liquidation")
 DONE="__MORPHO_BACKFILL_DONE__"
 DDL="""
 CREATE TABLE IF NOT EXISTS morpho_market_events (
@@ -32,10 +31,13 @@ CREATE INDEX IF NOT EXISTS morpho_known_borrowers_recent_idx
 """
 
 def _api_get(market_id: str, limit: int, cursor: str | None = None) -> dict[str, Any]:
+    """Read all indexed market event types; let the API apply its complete default."""
     selector=quote(f"{CHAIN_ID}:{market_id}",safe=":")
-    params=[("limit",min(1000,max(1,int(limit))))] + [("type",event_type) for event_type in EVENT_TYPES]
+    params=[("limit",min(1000,max(1,int(limit))))]
     if cursor:
-        params["cursor"]=cursor
+        # Query parameters are represented as ordered pairs; never mutate the
+        # list with a string key. The cursor is opaque and passed through verbatim.
+        params.append(("cursor",cursor))
     response=requests.get(MORPHO_API+f"/v0/blue/markets/{selector}/transactions",
         params=params,timeout=(5,20),
         headers={"User-Agent":"KRATOS/1.0 Morpho public event indexer"})
