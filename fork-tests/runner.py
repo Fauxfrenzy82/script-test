@@ -271,7 +271,9 @@ def _morpho_deployment_layer(run_id, network=None):
         return {"ok": True, "skipped": True, "reason": "Polygon-only deployment"}
     if os.getenv("KRATOS_MORPHO_AUTO_DEPLOY", "false").lower() not in ("1", "true", "yes"):
         return {"ok": True, "skipped": True, "reason": "automatic deployment flag is off"}
-    address = os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS") or STORE.get_setting("morpho_executor_address")
+    # The Neon setting is updated atomically with verified deployments and
+    # takes precedence over a stale Render env address.
+    address = STORE.get_setting("morpho_executor_address") or os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
     if address:
         return {"ok": True, "skipped": True, "reason": "verified executor address already configured", "address": address}
     from contract_deployment import deploy, readiness
