@@ -268,9 +268,12 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  if seized<=0 or seized>collateral: return {"status":"skip","reason":"computed seizure outside borrower collateral"}
  debt=Web3.to_checksum_address(params[0]); coll=Web3.to_checksum_address(params[1])
  debt_decimals=_token_decimals(w3,debt)
- coll_decimals=_token_decimals(w3,coll)
- if debt_decimals < 0 or debt_decimals > 36 or coll_decimals < 0 or coll_decimals > 36:
-  return {"status":"skip","reason":"token decimals outside supported 0..36 range"}
+ # Collateral is only used in raw units for seizure and exact-input quoting.
+ # ERC-20 decimals() is not required by Morpho or the swap router and some
+ # otherwise transferable collateral tokens do not expose it consistently.
+ coll_decimals=None
+ if debt_decimals < 0 or debt_decimals > 36:
+  return {"status":"skip","reason":"loan token decimals outside supported 0..36 range"}
  if not w3.eth.get_code(debt) or not w3.eth.get_code(coll):
   return {"status":"skip","reason":"loan or collateral token has no Polygon bytecode"}
  debt_usd=_price_usd(debt)
