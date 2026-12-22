@@ -602,6 +602,8 @@ def _record_readiness_blocked_simulations(store, readiness: dict[str, Any]) -> i
    JOIN morpho_liquidation_candidates c
     ON c.market_id=p.market_id AND c.borrower_address=p.borrower_address
    WHERE c.status='unhealthy_candidate'
+    AND p.status='awaiting_exact_transaction_simulation'
+    AND p.repay_bps > 0
     AND p.created_at > now()-interval '30 minutes'
     AND NOT EXISTS (
      SELECT 1 FROM morpho_liquidation_simulations s
