@@ -795,7 +795,7 @@ def morpho_execution_readiness(store,require_execution_enabled=True,require_priv
    legacy_gas_cap = None
    try:
     selector=Web3.keccak(text="MAX_GAS_PRICE_WEI()")[:4]
-    raw_cap=w3.eth.call({"to":executor_address,"data":selector})
+    raw_cap=w3.eth.call({"to":address,"data":selector})
     if len(raw_cap)>=32:
      value=int.from_bytes(raw_cap[-32:],"big")
      legacy_gas_cap=value if value>0 else None
