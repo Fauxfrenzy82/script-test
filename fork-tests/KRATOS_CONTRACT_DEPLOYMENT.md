@@ -16,7 +16,7 @@ Deployment is separate from research and separate from live execution.
 - `KRATOS_ALLOW_PUBLIC_TX_FALLBACK=false`: public-mempool fallback is disabled by default.
 - `KRATOS_MORPHO_EXECUTION_ENABLED=false`: Morpho live execution remains a separate switch.
 - `KRATOS_AAVE_EXECUTION_ENABLED=false`: Aave live execution remains separately gated.
-- Hard transaction gas-price ceiling: 300 Gwei.
+- Morpho V2 has no fixed transaction Gwei ceiling; liquidation must remain strictly profitable after the full live gas charge. Deployment still requires wallet funding and a valid network fee quote.
 
 The owner address is derived from the configured Polygon execution key at runtime and checked against the contract owner. No separate manually supplied owner address is required. The private key is never returned by readiness endpoints or written to evidence.
 
@@ -49,7 +49,7 @@ The deployment feature flag, exact confirmation phrase, authenticated request, f
 8. Enable `KRATOS_MORPHO_EXECUTION_ENABLED=true` only after readiness is green.
 9. For every candidate, re-read live state, run exact `eth_estimateGas` and final `eth_call`, and broadcast only when conservative estimated net profit is positive.
 
-The 300 Gwei ceiling is a hard maximum, not a target gas price. Morpho's native flash loan has no protocol fee, but transaction gas is paid in POL.
+The existing V1 executor still has its 300 Gwei check in deployed bytecode. The V2 source removes it, but a new contract address must be explicitly deployed and verified. Morpho's native flash loan has no protocol fee; transaction gas is paid in POL and must be covered by conservative liquidation proceeds.
 
 ## Safety boundaries
 
