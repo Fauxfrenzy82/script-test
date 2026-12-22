@@ -151,6 +151,22 @@ CREATE INDEX IF NOT EXISTS morpho_candidates_status_idx
 CREATE TABLE IF NOT EXISTS morpho_scan_cursors (
  cursor_key text PRIMARY KEY, cursor_value text, updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS morpho_market_inventory (
+ market_id text PRIMARY KEY,
+ chain_id integer NOT NULL DEFAULT 137,
+ loan_token text,
+ collateral_token text,
+ oracle_address text,
+ irm_address text,
+ lltv_wad numeric(78,0),
+ lltv_tier text,
+ listed boolean,
+ api_payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+ first_seen_at timestamptz NOT NULL DEFAULT now(),
+ last_seen_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS morpho_market_inventory_tier_idx
+ ON morpho_market_inventory(chain_id,lltv_tier,last_seen_at DESC);
 CREATE TABLE IF NOT EXISTS morpho_market_allowlist (
  market_id text PRIMARY KEY, approved_at timestamptz NOT NULL DEFAULT now(),
  approved_by text NOT NULL DEFAULT 'operator', enabled boolean NOT NULL DEFAULT true
@@ -229,6 +245,15 @@ def _set_cursor(store, key: str, value: str | None) -> None:
           VALUES(%s,%s,now()) ON CONFLICT(cursor_key) DO UPDATE SET
           cursor_value=EXCLUDED.cursor_value,updated_at=now()""", (key,value))
 
+def _market_inventory_count(store) -> int:
+    try:
+        with store.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM morpho_market_inventory WHERE chain_id=137")
+            return int(cur.fetchone()[0])
+    except Exception:
+        return 0
+
+
 def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     """Discover indexed borrowers and verify each position's current health on Polygon."""
     if os.getenv("ACTIVE_CHAIN", "polygon").lower() != "polygon":
@@ -261,6 +286,31 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         row["_kratos_lltv_tier"] = tier_name
         markets_by_id[market_key] = row
     markets = list(markets_by_id.values())
+    with store.connect() as conn:
+        for row in markets:
+            import re
+            raw_id = _market_identifier(row)
+            match = re.search(r"0x[0-9a-fA-F]{64}", raw_id)
+            market_id = match.group(0).lower() if match else ""
+            if not market_id:
+                continue
+            try:
+                lltv_wad = int(row.get("lltv_wad") or 0)
+            except (TypeError, ValueError):
+                lltv_wad = None
+            conn.execute("""INSERT INTO morpho_market_inventory
+              (market_id,chain_id,loan_token,collateral_token,oracle_address,irm_address,
+               lltv_wad,lltv_tier,listed,api_payload,last_seen_at)
+              VALUES(%s,137,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,now())
+              ON CONFLICT(market_id) DO UPDATE SET
+               loan_token=EXCLUDED.loan_token,collateral_token=EXCLUDED.collateral_token,
+               oracle_address=EXCLUDED.oracle_address,irm_address=EXCLUDED.irm_address,
+               lltv_wad=EXCLUDED.lltv_wad,lltv_tier=EXCLUDED.lltv_tier,
+               listed=EXCLUDED.listed,api_payload=EXCLUDED.api_payload,last_seen_at=now()""",
+              (market_id,row.get("loan_token"),row.get("collateral_token"),
+               row.get("oracle_address"),row.get("irm_address"),lltv_wad,
+               row.get("_kratos_lltv_tier"),row.get("listed"),
+               json.dumps(row,sort_keys=True,default=str)))
     block = w3.eth.block_number
     seen = verified = unhealthy = errors = market_skips = markets_processed = 0
     event_errors = 0
@@ -416,7 +466,9 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         "market_tiers":{name:sum(1 for m in markets if m.get("_kratos_lltv_tier")==name) for name,_,_ in tier_specs},
         "market_tier_unknown":sum(1 for m in markets if m.get("_kratos_lltv_tier")=="unknown"),
         "market_page_limit":market_limit,"market_page_cursor_present":bool(next_market_cursor),
+        "market_scan_cycle_complete":next_market_cursor is None,
         "market_scope":"all Polygon Morpho Blue markets returned by chain_id=137 cursor feed; listed and unlisted; full LLTV range",
+        "market_inventory_total":_market_inventory_count(store),
         "borrower_page_size":borrower_limit,
         "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
         "market_errors":errors, "market_skips":market_skips, "event_index_errors":event_errors,
