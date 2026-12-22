@@ -53,10 +53,34 @@ export async function GET(){
     const gas=snapshot && row.gas_used != null && row.gas_cost_usd != null && row.net_profit_usd != null ? priceOpportunityGas({gross_profit_usd:Number(row.net_profit_usd)+Number(row.gas_cost_usd),gas_units_estimate:row.gas_used,uncertainty_buffer_usd:0,market_observation_at:row.observed_at},snapshot,300):null;
     return {...row,live_gas:gas,live_net_profit_usd:gas?.net_profit_usd??null,execution_eligible:false};
   });
+  const economicLeads=economicEstimates.map((row:any)=>({
+    product_id:'economic-'+row.estimate_id,
+    chain_key:row.chain_key,
+    protocol:row.protocol||row.opportunity_key,
+    source:'economic_estimate',
+    observed_at:row.observed_at,
+    status:row.live_gas?.status||'gas_units_missing',
+    payload:{
+      kind:'economic_estimate',
+      notional_usd:row.capital_committed_usd,
+      gross_profit_usd:row.live_gas?.gross_profit_usd??null,
+      gas_cost_usd:row.live_gas?.gas_cost_usd??null,
+      gas_cost_native:row.live_gas?.gas_cost_native??null,
+      gas_price_wei:row.live_gas?.gas_price_wei??null,
+      net_profit_estimate_usd:row.live_gas?.net_profit_usd??null,
+      uncertainty_buffer_usd:0,
+      gas_analysis:row.live_gas||{status:'gas_units_missing',execution_eligible:false,blockers:['No matching simulation gas-used measurement']},
+      route:[],
+      route_hops:null,
+      token_screen_pass:false,
+      execution_eligible:false
+    }
+  }));
+  const allLeads=[...leads,...economicLeads];
   const latest=scan[0]||null;
-  const positive=leads.filter((r:any)=>r.payload?.gas_analysis?.status==='positive_net_estimate').length;
-  const top=leads.reduce((best:any,r:any)=>Number(r.payload?.net_profit_estimate_usd)>Number(best?.payload?.net_profit_estimate_usd??-Infinity)?r:best,null);
-  const summary={...(latest?.summary||{}),cycles_tested:latest?.summary?.cycles_tested??leads.length,positive_estimates:positive,top_net_estimate_usd:top?.payload?.net_profit_estimate_usd??null,gas_repriced_count:leads.filter((r:any)=>r.payload?.gas_analysis?.gas_cost_usd!=null).length,gas_blocked_count:leads.filter((r:any)=>r.payload?.gas_analysis?.status==='gas_price_cap_exceeded').length,gas_policy_max_gwei:300};
-  return json({ok:true,summary,run_id:latest?.run_id||rawLeads[0]?.run_id||null,scanned_at:latest?.observed_at||rawLeads[0]?.observed_at||null,leads,economic_estimates:economicEstimates,gas_snapshots:snapshots,history:history[0]||{scans:0,historical_positive_estimates:0,latest:null},policy:{maxGasGwei:300,allNetEstimatesRepricedAtRequestTime:true,executionEnabled:false,reason:'No transaction is broadcast by the Atlas read model; positive estimates still require exact calldata simulation and independent execution checks.'}});
+  const positive=allLeads.filter((r:any)=>r.payload?.gas_analysis?.status==='positive_net_estimate').length;
+  const top=allLeads.reduce((best:any,r:any)=>Number(r.payload?.net_profit_estimate_usd)>Number(best?.payload?.net_profit_estimate_usd??-Infinity)?r:best,null);
+  const summary={...(latest?.summary||{}),cycles_tested:latest?.summary?.cycles_tested??leads.length,positive_estimates:positive,top_net_estimate_usd:top?.payload?.net_profit_estimate_usd??null,gas_repriced_count:allLeads.filter((r:any)=>r.payload?.gas_analysis?.gas_cost_usd!=null).length,gas_blocked_count:allLeads.filter((r:any)=>r.payload?.gas_analysis?.status==='gas_price_cap_exceeded').length,gas_policy_max_gwei:300};
+  return json({ok:true,summary,run_id:latest?.run_id||rawLeads[0]?.run_id||null,scanned_at:latest?.observed_at||rawLeads[0]?.observed_at||null,leads:allLeads,economic_estimates:economicEstimates,gas_snapshots:snapshots,history:history[0]||{scans:0,historical_positive_estimates:0,latest:null},policy:{maxGasGwei:300,allNetEstimatesRepricedAtRequestTime:true,executionEnabled:false,reason:'No transaction is broadcast by the Atlas read model; positive estimates still require exact calldata simulation and independent execution checks.'}});
  }catch(e){return errorResponse(e);}
 }
