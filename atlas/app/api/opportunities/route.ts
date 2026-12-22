@@ -44,17 +44,17 @@ export async function GET(){
   const leads=rawLeads.map((row:any)=>{
     const snapshot=snapshotByChain.get(String(row.chain_key||'polygon').toLowerCase());
     if(!snapshot)return {...row,payload:{...row.payload,gas_analysis:{status:'gas_snapshot_missing',execution_eligible:false}}};
-    const gas=priceOpportunityGas(row.payload||{},snapshot,300);
+    const gas=priceOpportunityGas({...row.payload,market_observation_at:row.payload?.market_observation_at||row.observed_at},snapshot,300);
     const payload={...row.payload,gas_cost_usd:gas.gas_cost_usd,gas_cost_native:gas.gas_cost_native,gas_price_wei:gas.gas_price_wei,net_profit_estimate_usd:gas.net_profit_usd,gas_analysis:gas,execution_eligible:false};
     return {...row,status:gas.status,payload};
   });
   const economicEstimates=economicRows.map((row:any)=>{
     const snapshot=snapshotByChain.get(String(row.chain_key||'').toLowerCase());
-    const gas=snapshot && row.gas_used != null && row.gas_cost_usd != null && row.net_profit_usd != null ? priceOpportunityGas({gross_profit_usd:Number(row.net_profit_usd)+Number(row.gas_cost_usd),gas_units_estimate:row.gas_used,uncertainty_buffer_usd:0},snapshot,300):null;
+    const gas=snapshot && row.gas_used != null && row.gas_cost_usd != null && row.net_profit_usd != null ? priceOpportunityGas({gross_profit_usd:Number(row.net_profit_usd)+Number(row.gas_cost_usd),gas_units_estimate:row.gas_used,uncertainty_buffer_usd:0,market_observation_at:row.observed_at},snapshot,300):null;
     return {...row,live_gas:gas,live_net_profit_usd:gas?.net_profit_usd??null,execution_eligible:false};
   });
   const latest=scan[0]||null;
-  const positive=leads.filter((r:any)=>Number(r.payload?.net_profit_estimate_usd)>0&&r.payload?.gas_analysis?.within_gas_cap).length;
+  const positive=leads.filter((r:any)=>r.payload?.gas_analysis?.status==='positive_net_estimate').length;
   const top=leads.reduce((best:any,r:any)=>Number(r.payload?.net_profit_estimate_usd)>Number(best?.payload?.net_profit_estimate_usd??-Infinity)?r:best,null);
   const summary={...(latest?.summary||{}),cycles_tested:latest?.summary?.cycles_tested??leads.length,positive_estimates:positive,top_net_estimate_usd:top?.payload?.net_profit_estimate_usd??null,gas_repriced_count:leads.filter((r:any)=>r.payload?.gas_analysis?.gas_cost_usd!=null).length,gas_blocked_count:leads.filter((r:any)=>r.payload?.gas_analysis?.status==='gas_price_cap_exceeded').length,gas_policy_max_gwei:300};
   return json({ok:true,summary,run_id:latest?.run_id||rawLeads[0]?.run_id||null,scanned_at:latest?.observed_at||rawLeads[0]?.observed_at||null,leads,economic_estimates:economicEstimates,gas_snapshots:snapshots,history:history[0]||{scans:0,historical_positive_estimates:0,latest:null},policy:{maxGasGwei:300,allNetEstimatesRepricedAtRequestTime:true,executionEnabled:false,reason:'No transaction is broadcast by the Atlas read model; positive estimates still require exact calldata simulation and independent execution checks.'}});
