@@ -998,42 +998,74 @@ def _inspect_historical_liquidations(w3, store, block: int) -> list[dict[str, An
                     item[label + "_code_hash"] = Web3.keccak(code).hex() if code else None
                     if len(code) <= 512:
                         item[label + "_runtime_code_hex"] = code.hex() if code else None
-                    push20_targets = []
-                    push4_selectors = []
-                    for offset, opcode in enumerate(code[:-20]):
-                        if opcode == 0x73:
-                            target = code[offset + 1:offset + 21]
-                            if len(target) == 20 and int.from_bytes(target, "big") != 0:
-                                push20_targets.append(Web3.to_checksum_address("0x" + target.hex()))
-                    for offset, opcode in enumerate(code[:-4]):
-                        if opcode == 0x63:
-                            push4_selectors.append("0x" + code[offset + 1:offset + 5].hex())
-                    item[label + "_push20_targets"] = list(dict.fromkeys(push20_targets))[:8]
-                    item[label + "_push4_selectors"] = list(dict.fromkeys(push4_selectors))[:40]
-                    if len(push20_targets) == 1:
-                        implementation = push20_targets[0]
+                    def _scan_pushes(runtime: bytes, opcode_wanted: int, width: int) -> list[str]:
+                        metadata_marker = bytes.fromhex("a264697066735822")
+                        metadata_at = runtime.find(metadata_marker)
+                        executable = runtime[:metadata_at] if metadata_at >= 0 else runtime
+                        found: list[str] = []
+                        pc = 0
+                        while pc < len(executable):
+                            opcode = executable[pc]
+                            pc += 1
+                            if opcode == opcode_wanted and pc + width <= len(executable):
+                                found.append("0x" + executable[pc:pc + width].hex())
+                            if 0x60 <= opcode <= 0x7f:
+                                pc += opcode - 0x5f
+                        return list(dict.fromkeys(found))
+
+                    push20_targets = _scan_pushes(code, 0x73, 20)
+                    push4_selectors = _scan_pushes(code, 0x63, 4)
+                    item[label + "_push20_targets"] = [
+                        Web3.to_checksum_address(value) for value in push20_targets[:8]
+                    ]
+                    item[label + "_push4_selectors"] = push4_selectors[:40]
+
+                    implementation = None
+                    proxy_type = None
+                    implementation_slot = int(
+                        "360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc", 16
+                    )
+                    try:
+                        implementation_word = bytes(w3.eth.get_storage_at(
+                            Web3.to_checksum_address(address),
+                            implementation_slot,
+                            block_identifier=tx_block,
+                        ))
+                        implementation_value = int.from_bytes(implementation_word[-20:], "big")
+                        if implementation_value:
+                            implementation = Web3.to_checksum_address(
+                                "0x" + implementation_value.to_bytes(20, "big").hex()
+                            )
+                            proxy_type = "eip1967"
+                    except Exception:
+                        pass
+
+                    minimal_proxy_prefix = bytes.fromhex("363d3d373d3d3d363d73")
+                    if implementation is None and code.startswith(minimal_proxy_prefix):
+                        target = code[len(minimal_proxy_prefix):len(minimal_proxy_prefix) + 20]
+                        if len(target) == 20 and int.from_bytes(target, "big"):
+                            implementation = Web3.to_checksum_address("0x" + target.hex())
+                            proxy_type = "eip1167"
+
+                    item[label + "_proxy_type"] = proxy_type
+                    item[label + "_implementation"] = implementation
+                    if implementation:
                         try:
                             implementation_code = bytes(w3.eth.get_code(
                                 implementation, block_identifier=tx_block
                             ))
-                            item[label + "_implementation"] = implementation
                             item[label + "_implementation_code_bytes"] = len(implementation_code)
                             item[label + "_implementation_code_hash"] = (
                                 Web3.keccak(implementation_code).hex() if implementation_code else None
                             )
                             if len(implementation_code) <= 20000:
                                 item[label + "_implementation_runtime_code_hex"] = implementation_code.hex()
-                            implementation_selectors = []
-                            for offset, opcode in enumerate(implementation_code[:-4]):
-                                if opcode == 0x63:
-                                    implementation_selectors.append(
-                                        "0x" + implementation_code[offset + 1:offset + 5].hex()
-                                    )
-                            item[label + "_implementation_push4_selectors"] = list(
-                                dict.fromkeys(implementation_selectors)
-                            )[:80]
+                            item[label + "_implementation_push4_selectors"] = (
+                                _scan_pushes(implementation_code, 0x63, 4)[:80]
+                            )
                         except Exception:
-                            item[label + "_implementation"] = implementation
+                            item[label + "_implementation_code_bytes"] = None
+                            item[label + "_implementation_code_hash"] = None
                 except Exception:
                     item[label + "_code_bytes"] = None
                     item[label + "_code_hash"] = None
