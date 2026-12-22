@@ -5,11 +5,12 @@ re-sized, quoted, gas-budgeted, eth_call simulated and only then signed/broadcas
 All live submission is fail-closed behind KRATOS_MORPHO_EXECUTION_ENABLED.
 """
 from __future__ import annotations
-import json, os, threading, time
+import json, os, socket, subprocess, threading, time
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
+from pathlib import Path
 from typing import Any
 import requests
-from web3 import Web3
+from web3 import Web3, HTTPProvider
 from wallet_keys import resolve_polygon_execution_key
 from private_tx import private_submission_status, send_polygon_raw_transaction
 from polygon_rpc import connect_polygon_web3, max_gas_price_wei, live_polygon_fee_data
@@ -570,6 +571,100 @@ def reconcile_pending_morpho_attempts(store,w3,limit=25):
   cur.execute("SELECT count(*) FROM morpho_liquidation_attempts WHERE status='broadcast_pending'")
   remaining=int(cur.fetchone()[0])
  return {"checked":len(pending),"reconciled":reconciled,"pending_remaining":remaining}
+
+
+def _start_anvil_polygon_fork(rpc_url: str, block_number: int):
+ """Start a disposable Polygon mainnet fork for exact, non-broadcast V2 simulation."""
+ if not rpc_url:
+  raise RuntimeError("verified Polygon RPC URL unavailable for local fork")
+ with socket.socket() as sock:
+  sock.bind(("127.0.0.1",0))
+  port=int(sock.getsockname()[1])
+ command=[
+  "anvil","--fork-url",rpc_url,"--fork-block-number",str(int(block_number)),
+  "--chain-id",str(CHAIN_ID),"--port",str(port),"--silent",
+ ]
+ process=subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ local_w3=Web3(HTTPProvider("http://127.0.0.1:"+str(port),request_kwargs={"timeout":20}))
+ deadline=time.time()+45
+ while time.time()<deadline:
+  if process.poll() is not None:
+   raise RuntimeError("Anvil fork process exited before RPC became ready")
+  try:
+   if local_w3.is_connected() and int(local_w3.eth.chain_id)==CHAIN_ID:
+    return process,local_w3
+  except Exception:
+   pass
+  time.sleep(0.5)
+ process.terminate()
+ try: process.wait(timeout=5)
+ except Exception: process.kill()
+ raise TimeoutError("Anvil Polygon fork did not become ready")
+
+
+def _deploy_local_v2_executor(w3, owner: str):
+ """Deploy reviewed V2 bytecode inside Anvil only; never sends a mainnet transaction."""
+ artifact_path=Path(__file__).resolve().parent/"out"/"KratosMorphoLiquidator.sol"/"KratosMorphoLiquidator.json"
+ if not artifact_path.is_file():
+  raise RuntimeError("prebuilt Morpho V2 artifact missing from worker image")
+ artifact=json.loads(artifact_path.read_text())
+ bytecode=(artifact.get("bytecode") or {}).get("object","")
+ if not isinstance(bytecode,str) or not bytecode or bytecode in ("0x","0x0"):
+  raise RuntimeError("prebuilt Morpho V2 artifact has no deployment bytecode")
+ if not bytecode.startswith("0x"): bytecode="0x"+bytecode
+ owner=Web3.to_checksum_address(owner)
+ for method,args in (
+  ("anvil_impersonateAccount",[owner]),
+  ("anvil_setBalance",[owner,hex(10**22)]),
+ ):
+  response=w3.provider.make_request(method,args)
+  if response.get("error"):
+   raise RuntimeError("Anvil account setup failed: "+method)
+ factory=w3.eth.contract(abi=artifact.get("abi",[]),bytecode=bytecode)
+ constructor=factory.constructor(MORPHO,SWAP_ROUTER,owner)
+ estimate=int(constructor.estimate_gas({"from":owner}))
+ tx_hash=constructor.transact({"from":owner,"gas":estimate+estimate//5})
+ receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=120)
+ if int(receipt.status)!=1 or not receipt.contractAddress:
+  raise RuntimeError("local V2 executor deployment reverted")
+ executor=w3.eth.contract(address=Web3.to_checksum_address(receipt.contractAddress),abi=artifact.get("abi",[]))
+ if executor.functions.owner().call().lower()!=owner.lower():
+  raise RuntimeError("local V2 executor owner verification failed")
+ if not bool(executor.functions.paused().call()):
+  raise RuntimeError("local V2 executor did not start paused")
+ return executor,Web3.keccak(w3.eth.get_code(executor.address)).hex()
+
+
+def _allow_local_market_for_simulation(w3, executor, morpho, market_id: str, owner: str) -> None:
+ """Allow only this candidate's market and the route assets inside the disposable fork."""
+ market_bytes=bytes.fromhex(str(market_id).removeprefix("0x"))
+ params=tuple(morpho.functions.idToMarketParams(market_bytes).call())
+ tokens={Web3.to_checksum_address(params[0]),Web3.to_checksum_address(params[1])}
+ configured=os.getenv("MORPHO_INTERMEDIATE_TOKENS","").strip()
+ intermediates=configured.split(",") if configured else list(DEFAULT_INTERMEDIATE_TOKENS)
+ three_raw=os.getenv(
+  "MORPHO_THREE_HOP_INTERMEDIATES",
+  "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359,0x2791bca1f2de4661ed88a30c99a7a9449aa84174,0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270,0x7ceb23fd6bc0add59e62ac25578270cff1b9f619"
+ )
+ intermediates += three_raw.split(",")
+ for raw in intermediates:
+  try: tokens.add(Web3.to_checksum_address(raw.strip()))
+  except Exception: continue
+ for token in sorted(tokens):
+  if not w3.eth.get_code(token):
+   continue
+  if not executor.functions.allowedAsset(token).call():
+   tx_hash=executor.functions.setAssetAllowed(token,True).transact({"from":owner,"gas":120_000})
+   receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=30)
+   if int(receipt.status)!=1: raise RuntimeError("local asset allowlist setup reverted")
+ if not executor.functions.allowedMarket(market_bytes).call():
+  tx_hash=executor.functions.setMarketAllowed(market_bytes,True).transact({"from":owner,"gas":300_000})
+  receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=30)
+  if int(receipt.status)!=1: raise RuntimeError("local market allowlist setup reverted")
+ if executor.functions.paused().call():
+  tx_hash=executor.functions.setPaused(False).transact({"from":owner,"gas":80_000})
+  receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=30)
+  if int(receipt.status)!=1: raise RuntimeError("local executor unpause reverted")
 
 
 def _resolve_executor_address(store):
