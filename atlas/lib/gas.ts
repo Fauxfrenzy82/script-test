@@ -127,8 +127,8 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
     ? 'gas_data_incomplete'
     : gasUnits === null
       ? 'gas_units_missing'
-      : !withinGasCap
-        ? 'gas_price_cap_exceeded'
+      : !validGasQuote
+        ? 'gas_data_incomplete'
         : !marketDataFresh
           ? 'market_data_stale'
           : grossProfitUsd === null
