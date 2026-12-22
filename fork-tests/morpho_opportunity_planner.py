@@ -104,7 +104,14 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     morpho = w3.eth.contract(address=MORPHO, abi=MORPHO_ABI)
     quoter = w3.eth.contract(address=QUOTER_V2, abi=QUOTER_ABI)
     # Exact gas is estimated from final executor calldata in morpho_execution.py.
-    gas_limit = None
+    # The planner now attaches a live-fee transaction-cost estimate to every
+    # repayment size. Gas units come from the operator's explicit runtime
+    # estimate; the gas price and POL/USD and POL/debt-token conversions are
+    # fetched live. This remains an estimate until executor calldata passes
+    # eth_estimateGas + eth_call in the execution worker.
+    configured_gas_units = int(os.getenv("MORPHO_ESTIMATED_GAS_UNITS", "0") or "0")
+    gas_margin_bps = max(10_000, min(20_000, int(os.getenv("MORPHO_GAS_ESTIMATE_MARGIN_BPS", "12000"))))
+    gas_limit = ((configured_gas_units * gas_margin_bps + 9_999) // 10_000) if configured_gas_units > 0 else None
     gas_native = None
     gas_native_units = None
     slippage_bps = max(10, min(500, int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS", "100"))))
@@ -349,8 +356,36 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                 flash_amount = flash_loan_amount(repay_assets)
                 gross_token = amount_out_min - flash_amount
                 gross_usd = Decimal(gross_token) / Decimal(10**debt_decimals) * debt_usd
+                gas_cost_usd = None
+                gas_cost_debt = None
+                gas_cost_native = None
                 net_usd = None
-                status = "awaiting_exact_transaction_simulation" if gross_token > 0 else "gross_unprofitable_estimate"
+                gas_cost_error = None
+                if gas_limit is not None and gas_price > 0:
+                    gas_cost_native = int(gas_limit) * gas_price
+                    gas_cost_usd = (Decimal(gas_cost_native) / Decimal(10**18)) * native_usd
+                    try:
+                        if debt.lower() == WMATIC.lower():
+                            gas_cost_debt = gas_cost_native
+                        else:
+                            gas_cost_debt, _gas_path, _gas_fees, _gas_quote_gas, _gas_tokens = _best_route_quote(
+                                w3, quoter, WMATIC, debt, gas_cost_native, allow_three_hop=False
+                            )
+                            gas_cost_debt = (int(gas_cost_debt) * 10_000 + (10_000 - slippage_bps) - 1) // (10_000 - slippage_bps)
+                        net_token = gross_token - int(gas_cost_debt)
+                        net_usd = Decimal(net_token) / Decimal(10**debt_decimals) * debt_usd
+                    except Exception as gas_exc:
+                        gas_cost_error = type(gas_exc).__name__
+                if gross_token <= 0:
+                    status = "gross_unprofitable_estimate"
+                elif gas_limit is None:
+                    status = "gas_estimate_unavailable"
+                elif gas_cost_error or gas_cost_debt is None:
+                    status = "gas_conversion_unavailable"
+                elif net_usd is None or net_usd <= 0:
+                    status = "net_unprofitable_estimate"
+                else:
+                    status = "awaiting_exact_transaction_simulation"
                 evidence = {
                     "chain_id": 137, "block_number": block, "market_id": market_id,
                     "borrower": borrower, "repay_bps": repay_bps,
@@ -360,10 +395,16 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                     "flash_loan_principal": str(flash_amount), "flash_loan_fee": "0",
                     "gas_price_wei": str(gas_price), "gas_price_gwei": str(Decimal(gas_price)/Decimal(10**9)),
                     "gas_fee_source": fee_data["source"], "gas_fee_sampled_at": fee_data["sampled_at"],
-                    "gas_limit_estimate": None, "gas_estimate_source": "exact_executor_simulation_required",
-                    "gas_estimate_is_exact": False, "gas_cost_native": None,
-                    "gas_cost_debt_token": None, "gas_cost_usd": None,
-                    "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": None,
+                    "gas_limit_estimate": gas_limit, "gas_estimate_source": (
+                        "operator_configured_live_fee_estimate_with_margin" if gas_limit is not None
+                        else "missing_MORPHO_ESTIMATED_GAS_UNITS"
+                    ),
+                    "gas_estimate_is_exact": False, "gas_estimate_margin_bps": gas_margin_bps,
+                    "gas_cost_native": str(gas_cost_native) if gas_cost_native is not None else None,
+                    "gas_cost_debt_token": str(gas_cost_debt) if gas_cost_debt is not None else None,
+                    "gas_cost_usd": str(gas_cost_usd) if gas_cost_usd is not None else None,
+                    "gas_cost_conversion_error": gas_cost_error,
+                    "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": str(net_usd) if net_usd is not None else None,
                     "debt_token": debt, "collateral_token": collateral_token,
                     "debt_token_decimals": debt_decimals, "debt_token_price_usd": str(debt_usd),
                     "native_price_usd": str(native_usd), "swap_route_tokens": route_tokens,
@@ -385,11 +426,17 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                        gas_cost_native,gas_cost_debt_token,gross_profit_usd,gas_cost_usd,net_profit_usd,evidence)
                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
                       (market_id,borrower,repay_bps,status,str(repay_shares),str(repay_assets),str(seized),
-                       str(quoted),str(amount_out_min),str(gas_price),gas_limit,gas_native,
-                       str(gas_cost_debt) if gas_cost_debt is not None else None,str(gross_usd),gas_cost_usd,net_usd,
+                       str(quoted),str(amount_out_min),str(gas_price),gas_limit,
+                       str(gas_native) if gas_native is not None else None,
+                       str(gas_cost_debt) if gas_cost_debt is not None else None,str(gross_usd),
+                       str(gas_cost_usd) if gas_cost_usd is not None else None,
+                       str(net_usd) if net_usd is not None else None,
                        json.dumps(evidence,default=str)))
                 market_plans.append({"repay_bps":repay_bps,"status":status,
-                                     "gross_profit_usd":str(gross_usd),"estimated_net_profit_usd":None,"evidence":evidence})
+                                     "gross_profit_usd":str(gross_usd),
+                                     "estimated_net_profit_usd":str(net_usd) if net_usd is not None else None,
+                                     "gas_cost_usd":str(gas_cost_usd) if gas_cost_usd is not None else None,
+                                     "evidence":evidence})
             if market_plans:
                 best = max(market_plans,key=lambda x:Decimal(x["gross_profit_usd"]))
                 plans.append({"market_id":market_id,"borrower":borrower,"best_size":best,
@@ -440,7 +487,10 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
               "top_opportunities":plans[:10],
               "errors":errors,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
               "gas_price_cap_wei":None,"execution_gas_gate":execution_gas_gate,"debt_profile":debt_profile,
-              "gas_limit_estimate":None,"gas_estimate_is_exact":False,
+              "gas_limit_estimate":gas_limit,"gas_estimate_is_exact":False,
+              "gas_estimate_source":"operator_configured_live_fee_estimate_with_margin" if gas_limit is not None else "missing_MORPHO_ESTIMATED_GAS_UNITS",
+              "gas_estimate_margin_bps":gas_margin_bps,
+              "gas_estimate_warning":"Indicative cost only; exact executor calldata estimation and eth_call are still required.",
               "net_profit_authority":"morpho_execution_exact_simulation",
               "execution_authorized":False,"broadcast":False}
     if store is not None and run_id:
