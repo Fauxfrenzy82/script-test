@@ -84,7 +84,7 @@ The contract does not discover borrowers, compute health, estimate USD gas or ch
 
 - Morpho liquidation has no fixed Gwei ceiling. The exact live fee quote is included in per-transaction profitability.
 - Read-only discovery uses configured Polygon RPC first and keyless public Polygon endpoints as fallback.
-- Multicall3 reduces the route-quote workload; the planner is bounded to one candidate per refresh.
+- Multicall3 reduces the route-quote workload; a configurable priority pool is ranked by current debt USD and the largest candidates are evaluated first.
 - Block polling fallback defaults to 5 seconds; Morpho analysis refresh defaults to 30 seconds.
 - No paid RPC key is required for the read-only Morpho pipeline.
 - A private transaction endpoint is required for the default execution path; public fallback is a deliberate opt-in and carries mempool exposure.
