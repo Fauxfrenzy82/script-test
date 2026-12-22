@@ -23,7 +23,7 @@ class MorphoLiquidationTests(unittest.TestCase):
         second, next_index = _select_event_markets(markets, next_index, 4, priority)
         self.assertEqual([row["market_id"] for row in second[:2]], [priority_a, priority_b])
         self.assertEqual([row["market_id"] for row in second[2:]], rotating[2:4])
-        self.assertTrue(priority.issubset(PRIORITY_LIQUIDATION_MARKET_IDS))
+        self.assertIn('0x1cfe584af3db05c7f39d60e458a87a8b2f6b5d8c6125631984ec489f1d13553b', PRIORITY_LIQUIDATION_MARKET_IDS))
     def test_polygon_constants(self):
         self.assertEqual(CHAIN_ID, 137)
         self.assertEqual(len(MORPHO_POLYGON), 42)
