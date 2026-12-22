@@ -137,6 +137,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
               SELECT 1 FROM morpho_liquidation_plans p
               WHERE p.market_id=c.market_id AND p.borrower_address=c.borrower_address
                 AND p.created_at > now()-interval '5 minutes'
+                AND p.status NOT IN ('route_unavailable','alternate_route_found_unverified')
             )
           ORDER BY c.planner_checked_at NULLS FIRST,c.observed_at DESC""", (freshness_block,))
         candidate_pool = cur.fetchall()
