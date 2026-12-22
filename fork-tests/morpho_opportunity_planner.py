@@ -1300,33 +1300,24 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
         cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
           WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
-            AND c.candidate_id IN (280,277,415,439)
             AND c.verified_block >= %s
             AND (c.planner_checked_at IS NULL OR c.planner_checked_at < now()-interval '2 minutes')
             AND NOT EXISTS (
               SELECT 1 FROM morpho_liquidation_plans p
               WHERE p.market_id=c.market_id AND p.borrower_address=c.borrower_address
-                AND (
-                  p.status NOT IN (
-                    'route_unavailable','alternate_route_found_unverified',
-                    'market_exit_unprofitable','clob_exit_positive_non_atomic',
-                    'clob_depth_insufficient'
-                  )
-                  OR (
-                    p.status IN (
-                      'market_exit_unprofitable','clob_exit_positive_non_atomic',
-                      'clob_depth_insufficient'
-                    )
-                    AND p.created_at > now()-interval '15 minutes'
-                  )
-                )
+                AND p.created_at > now() - CASE
+                  WHEN p.status IN ('resolved_losing_outcome','ctf_redemption_unprofitable')
+                    THEN interval '3650 days'
+                  WHEN p.status IN ('market_exit_unprofitable','clob_depth_insufficient')
+                    THEN interval '15 minutes'
+                  ELSE interval '5 minutes'
+                END
             )
           ORDER BY c.planner_checked_at NULLS FIRST,c.observed_at DESC""", (freshness_block,))
         candidate_pool = cur.fetchall()
         cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
           WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
-            AND c.candidate_id IN (280,277,415,439)
             AND c.verified_block >= %s
           ORDER BY c.observed_at DESC""", (freshness_block,))
         profile_rows = cur.fetchall()
@@ -1460,12 +1451,15 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
         # positions with a defensible USD debt value in planner priority.
         ranked_pool.append((value if value is not None else Decimal(-1), row))
     ranked_pool.sort(key=lambda item:(item[0],item[1][6]), reverse=True)
-    selected = ranked_pool
+    selected = ranked_pool[:max(1, int(limit))] if limit is not None else ranked_pool
     candidates = [(row[0],row[1],None if score < 0 else score) for score,row in selected]
     debt_profile["selected_for_planning"] = len(candidates)
     debt_profile["candidate_pool_size"] = len(candidate_pool)
-    debt_profile["candidate_limit"] = None
-    debt_profile["candidate_limit_policy"] = "four_user_selected_forensic_candidates_only"
+    debt_profile["candidate_limit"] = limit
+    debt_profile["candidate_limit_policy"] = (
+        "all_fresh_unhealthy_candidates_ranked_by_live_usd_debt"
+        if limit is None else "top_live_usd_debt_candidates_with_explicit_limit"
+    )
     plans = []
     errors = []
     collateral_asset_diagnostics: dict[str, dict[str, Any]] = {}
