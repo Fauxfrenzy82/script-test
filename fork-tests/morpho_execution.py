@@ -765,7 +765,7 @@ def _record_readiness_blocked_simulations(store, readiness: dict[str, Any]) -> i
  return written
 
 
-def execute_morpho_candidates(store, limit=50):
+def _execute_morpho_candidates_impl(store, limit=50):
  enabled=_truth("KRATOS_MORPHO_EXECUTION_ENABLED")
  _ensure_morpho_simulation_schema(store)
  reconciliation={"checked":0,"reconciled":[],"pending_remaining":0}
@@ -1334,3 +1334,24 @@ def list_morpho_market_allowlist(store) -> list[dict[str, Any]]:
  with store.connect() as conn, conn.cursor() as cur:
   cur.execute("SELECT market_id,approved_at,approved_by,enabled FROM morpho_market_allowlist ORDER BY approved_at DESC")
   return [{"market_id":r[0],"approved_at":r[1],"approved_by":r[2],"enabled":r[3]} for r in cur.fetchall()]
+
+def execute_morpho_candidates(store, limit=50):
+ """Run the Morpho simulation/execution worker under a cross-instance DB lock."""
+ try:
+  with store.connect() as lock_conn:
+   lock_row=lock_conn.execute(
+    "SELECT pg_try_advisory_lock(137,4201) AS locked"
+   ).fetchone()
+   locked=lock_row.get("locked") if isinstance(lock_row,dict) else lock_row[0]
+   if not locked:
+    return {"ok":True,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED",False),
+            "broadcast":False,"status":"execution_worker_busy","processed":0}
+   try:
+    return _execute_morpho_candidates_impl(store,limit=limit)
+   finally:
+    lock_conn.execute("SELECT pg_advisory_unlock(137,4201)")
+ except Exception as exc:
+  return {"ok":False,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED",False),
+          "broadcast":False,"status":"execution_worker_error",
+          "error":type(exc).__name__,"message":redact_secrets(exc)[:300]}
+
