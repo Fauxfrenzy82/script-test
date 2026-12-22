@@ -29,7 +29,7 @@ export async function GET(){
     FROM economic_estimates e
     LEFT JOIN LATERAL (
       SELECT gas_used FROM simulation_results s
-      WHERE s.run_id=e.run_id AND s.chain_key=e.chain_key AND s.gas_used IS NOT NULL
+      WHERE s.run_id=e.run_id AND s.chain_key=e.chain_key AND s.suite='beefy' AND s.gas_used IS NOT NULL
       ORDER BY s.observed_at DESC LIMIT 1
     ) s ON true
     WHERE e.observed_at>now()-interval '24 hours'
@@ -50,7 +50,7 @@ export async function GET(){
   });
   const economicEstimates=economicRows.map((row:any)=>{
     const snapshot=snapshotByChain.get(String(row.chain_key||'').toLowerCase());
-    const gas=snapshot?priceOpportunityGas({gross_profit_usd:row.gross_revenue_usd,gas_units_estimate:row.gas_used,uncertainty_buffer_usd:0},snapshot,300):null;
+    const gas=snapshot && row.gas_used != null && row.gas_cost_usd != null && row.net_profit_usd != null ? priceOpportunityGas({gross_profit_usd:Number(row.net_profit_usd)+Number(row.gas_cost_usd),gas_units_estimate:row.gas_used,uncertainty_buffer_usd:0},snapshot,300):null;
     return {...row,live_gas:gas,live_net_profit_usd:gas?.net_profit_usd??null,execution_eligible:false};
   });
   const latest=scan[0]||null;
