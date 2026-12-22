@@ -318,6 +318,7 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
     for label, signature in (
         ("price_raw", "price()"), ("decimals", "decimals()"),
         ("description", "description()"), ("latest_answer", "latestAnswer()"),
+        ("owner", "owner()"), ("admin", "admin()"), ("get_owner", "getOwner()"),
         ("aggregator", "aggregator()"), ("base", "base()"), ("quote", "quote()"),
         ("base_feed_1", "BASE_FEED_1()"), ("base_feed_2", "BASE_FEED_2()"),
         ("quote_feed_1", "QUOTE_FEED_1()"), ("quote_feed_2", "QUOTE_FEED_2()"),
@@ -331,8 +332,9 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
             result[label] = None
         elif label == "description":
             result[label] = _decode_optional_erc20_text(raw)
-        elif label in ("aggregator", "base", "quote", "base_feed_1", "base_feed_2",
-                       "quote_feed_1", "quote_feed_2", "base_vault", "quote_vault"):
+        elif label in ("aggregator", "base", "quote", "owner", "admin", "get_owner",
+                       "base_feed_1", "base_feed_2", "quote_feed_1", "quote_feed_2",
+                       "base_vault", "quote_vault"):
             result[label] = Web3.to_checksum_address("0x" + raw[-20:].hex()) if len(raw) >= 32 else None
         else:
             result[label] = str(int.from_bytes(raw[-32:], "big")) if len(raw) >= 32 else None
@@ -400,6 +402,21 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
         result["price_embedded_in_runtime_bytecode"] = bool(price_word.strip("0") and price_word in code.hex())
     except Exception:
         result["price_embedded_in_runtime_bytecode"] = None
+    push4_selectors = []
+    for offset, opcode in enumerate(code[:-4]):
+        if opcode == 0x63:
+            push4_selectors.append("0x" + code[offset + 1:offset + 5].hex())
+    result["push4_selectors"] = list(dict.fromkeys(push4_selectors))
+    known_setter_selectors = {
+        "setPrice(uint256)": Web3.keccak(text="setPrice(uint256)")[:4].hex(),
+        "updatePrice(uint256)": Web3.keccak(text="updatePrice(uint256)")[:4].hex(),
+        "setOraclePrice(uint256)": Web3.keccak(text="setOraclePrice(uint256)")[:4].hex(),
+    }
+    result["known_price_setter_selectors_present"] = [
+        signature for signature, selector in known_setter_selectors.items()
+        if "0x" + selector in result["push4_selectors"]
+    ]
+
     oracle_push20_targets = []
     for offset, opcode in enumerate(code[:-20]):
         if opcode == 0x73:
@@ -475,6 +492,21 @@ def _inspect_historical_liquidations(w3, store, block: int) -> list[dict[str, An
     except Exception as exc:
         return [{"status": "event_query_failed", "error": type(exc).__name__}]
 
+    try:
+        with store.connect() as conn:
+            market_rows = conn.execute("""
+                SELECT market_id,oracle_address,collateral_token
+                FROM morpho_market_inventory
+                WHERE chain_id=137 AND lower(market_id)=ANY(%s)
+            """, (list(FORENSIC_TARGET_MARKET_IDS),)).fetchall()
+        market_metadata = {
+            str(row[0]).lower(): {
+                "oracle": str(row[1]), "collateral_token": str(row[2])
+            } for row in market_rows
+        }
+    except Exception:
+        market_metadata = {}
+
     transfer_topic = bytes(Web3.keccak(text="Transfer(address,address,uint256)"))
     target_tokens = set(FORENSIC_TARGET_COLLATERALS)
     debt_tokens = {
@@ -499,6 +531,42 @@ def _inspect_historical_liquidations(w3, store, block: int) -> list[dict[str, An
             tx = w3.eth.get_transaction(tx_hash)
             receipt = w3.eth.get_transaction_receipt(tx_hash)
             tx_block = int(tx["blockNumber"])
+            market_meta = market_metadata.get(item["market_id"], {})
+            oracle_address = market_meta.get("oracle")
+            collateral_address = market_meta.get("collateral_token")
+            if oracle_address:
+                historical_price_raw = _asset_call(
+                    w3, oracle_address, "price()", block=tx_block
+                )
+                current_price_raw = _asset_call(
+                    w3, oracle_address, "price()", block=block
+                )
+                item["oracle_address"] = oracle_address
+                item["oracle_price_at_liquidation_raw"] = (
+                    str(int.from_bytes(historical_price_raw[-32:], "big"))
+                    if historical_price_raw and len(historical_price_raw) >= 32 else None
+                )
+                item["oracle_price_current_raw"] = (
+                    str(int.from_bytes(current_price_raw[-32:], "big"))
+                    if current_price_raw and len(current_price_raw) >= 32 else None
+                )
+            if collateral_address:
+                item["collateral_token"] = collateral_address
+                for label, query_block in (("at_liquidation", tx_block), ("current", block)):
+                    supply_raw = _asset_call(w3, collateral_address, "totalSupply()", block=query_block)
+                    balance_raw = _asset_call(
+                        w3, collateral_address, "balanceOf(address)",
+                        bytes(12) + bytes.fromhex(Web3.to_checksum_address(MORPHO)[2:]),
+                        query_block
+                    )
+                    item["collateral_total_supply_" + label] = (
+                        str(int.from_bytes(supply_raw[-32:], "big"))
+                        if supply_raw and len(supply_raw) >= 32 else None
+                    )
+                    item["morpho_collateral_balance_" + label] = (
+                        str(int.from_bytes(balance_raw[-32:], "big"))
+                        if balance_raw and len(balance_raw) >= 32 else None
+                    )
             tx_to = tx.get("to")
             tx_from = tx.get("from")
             tx_input = bytes(tx.get("input") or b"")
