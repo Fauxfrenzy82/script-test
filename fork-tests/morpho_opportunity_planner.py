@@ -184,11 +184,14 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
                 + (1).to_bytes(32, "big")
             )
             try:
-                w3.eth.call(
+                transfer_result = bytes(w3.eth.call(
                     {"from": MORPHO, "to": token, "data": transfer_data, "gas": 200000},
                     block_identifier=block,
-                )
-                result["morpho_transfer_dry_run"] = "success"
+                ))
+                if not transfer_result or int.from_bytes(transfer_result[-32:], "big") != 0:
+                    result["morpho_transfer_dry_run"] = "success"
+                else:
+                    result["morpho_transfer_dry_run"] = "returned_false"
             except Exception as transfer_exc:
                 result["morpho_transfer_dry_run"] = "reverted"
                 result["morpho_transfer_revert_type"] = type(transfer_exc).__name__
