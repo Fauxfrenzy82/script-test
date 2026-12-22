@@ -1164,7 +1164,8 @@ def _polymarket_exit_quote(
             proceeds_usd = requested_shares * Decimal(str(best_bid))
             # Without level detail, do not assert depth beyond the known full-supply quote.
             full_fill_fraction = Decimal(str(diagnostic.get("clob_full_supply_fill_fraction") or 0))
-            depth_sufficient = full_fill_fraction >= 1
+            remaining_full_supply = Decimal(str(diagnostic.get("clob_remaining_unfilled_shares") or 0))
+            depth_sufficient = full_fill_fraction >= 1 or remaining_full_supply <= Decimal("0.0000001")
             if depth_sufficient:
                 filled_shares = requested_shares
                 remaining_shares = Decimal(0)
