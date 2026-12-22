@@ -90,6 +90,9 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
   const uncertaintyBufferUsd = asFinite(payload.uncertainty_buffer_usd) ?? 0;
   const gasPriceGwei = snapshot.gasPriceGwei;
   const nativePriceUsd = snapshot.nativePriceUsd;
+  const marketObservedAt = payload.market_observation_at ?? payload.observed_at ?? null;
+  const marketAgeMs = marketObservedAt ? Math.max(0, Date.now() - new Date(String(marketObservedAt)).getTime()) : null;
+  const marketDataFresh = marketAgeMs !== null && Number.isFinite(marketAgeMs) && marketAgeMs <= 15 * 60 * 1000;
   const gasCostNative = gasUnits !== null && snapshot.gasPriceWei
     ? (gasUnits * Number(BigInt(snapshot.gasPriceWei)) / 1e18)
     : null;
@@ -104,6 +107,8 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
       ? 'gas_units_missing'
       : !withinGasCap
         ? 'gas_price_cap_exceeded'
+        : !marketDataFresh
+        ? 'market_data_stale'
         : netProfitUsd !== null && netProfitUsd > 0
           ? 'positive_net_estimate'
           : 'not_profitable_after_gas';
@@ -123,6 +128,9 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
     gas_price_source: snapshot.rpcSource,
     native_price_source: snapshot.priceSource,
     gas_observed_at: snapshot.observedAt,
+    market_observed_at: marketObservedAt,
+    market_age_seconds: marketAgeMs === null ? null : Math.floor(marketAgeMs / 1000),
+    market_data_fresh: marketDataFresh,
     gas_units_source: payload.gas_units_estimate_with_buffer != null ? 'stored_buffered_gas_estimate' : 'stored_gas_estimate_plus_25_percent',
     transaction_specific_estimate: false,
     status,
@@ -131,6 +139,7 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
       ...(snapshot.status !== 'live' ? ['Live gas and native-token price are not both available'] : []),
       ...(gasUnits === null ? ['No gas-unit estimate for this opportunity'] : ['Gas units are a route-level estimate, not eth_estimateGas for final transaction calldata']),
       ...(!withinGasCap ? ['Live gas price exceeds the 300 Gwei ceiling'] : []),
+      ...(!marketDataFresh ? ['Underlying opportunity quote is missing a timestamp or older than 15 minutes; it cannot be treated as a current opportunity'] : []),
       ...(netProfitUsd === null ? ['Net profit cannot be established from complete live gas inputs'] : netProfitUsd <= 0 ? ['Net profit is not positive after live gas and uncertainty buffer'] : []),
       'Exact router calldata simulation, wallet checks and execution authorization remain separate requirements',
     ],
