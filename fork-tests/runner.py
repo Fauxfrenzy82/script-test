@@ -152,6 +152,35 @@ def _startup_morpho_setup():
                 row=cur.fetchone()
                 address=row[0] if row else None
         if address:
+            # V1 has an immutable 300-gwei ceiling. When the guarded V2 path
+            # is enabled, detect that bytecode and deploy the reviewed uncapped
+            # artifact. V2 starts paused with no market/token permissions.
+            try:
+                from polygon_rpc import connect_polygon_web3
+                probe_w3, _probe_rpc = connect_polygon_web3(timeout=10)
+                from web3 import Web3
+                selector = Web3.keccak(text="MAX_GAS_PRICE_WEI()")[:4]
+                raw_cap = probe_w3.eth.call({"to":address,"data":selector})
+                legacy_cap = int.from_bytes(raw_cap[-32:],"big") if len(raw_cap) >= 32 else 0
+            except Exception:
+                legacy_cap = 0
+            auto_deploy=os.getenv("KRATOS_MORPHO_AUTO_DEPLOY","false").lower() in ("1","true","yes")
+            if legacy_cap > 0 and auto_deploy:
+                from contract_deployment import deploy, readiness
+                preflight=readiness("morpho")
+                safe_preflight={k:preflight.get(k) for k in (
+                    "ok","deployment_enabled","deployer_key_configured","deployer_key_valid",
+                    "deployer_address","deployment_gas_price_wei","deployment_gas_price_cap_wei",
+                    "deployment_gas_estimate","deployment_gas_limit","deployment_cost_pol","missing")}
+                log("[morpho-setup] legacy executor detected; uncapped V2 deployment preflight: "+json.dumps(safe_preflight,default=str))
+                if preflight.get("ok"):
+                    deployed=deploy(STORE,"morpho","DEPLOY_POLYGON_MAINNET")
+                    address=deployed["address"]
+                    log("[morpho-setup] uncapped V2 deployed and verified (paused, empty allowlist): "+address)
+                else:
+                    log("[morpho-setup] uncapped V2 deployment blocked safely; no transaction was broadcast")
+            elif legacy_cap > 0:
+                log("[morpho-setup] legacy executor gas ceiling detected; V2 auto-deploy flag is off")
             os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=str(address)
             STORE.set_setting("morpho_executor_address",str(address))
         if not address:
