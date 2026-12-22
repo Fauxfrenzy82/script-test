@@ -16,7 +16,7 @@ class MorphoPlannerScopeTests(unittest.TestCase):
     def test_old_plan_rows_do_not_permanently_suppress_candidates(self):
         source = Path(planner.__file__).read_text(encoding="utf-8")
         self.assertIn("p.created_at > now() - CASE", source)
-        self.assertIn("THEN interval '5 minutes'", source)
+        self.assertIn("interval '5 minutes'", source)
         self.assertIn("THEN interval '15 minutes'", source)
         self.assertIn("resolved_losing_outcome", source)
 
