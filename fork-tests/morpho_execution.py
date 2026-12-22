@@ -1344,14 +1344,14 @@ def execute_morpho_candidates(store, limit=50):
    ).fetchone()
    locked=lock_row.get("locked") if isinstance(lock_row,dict) else lock_row[0]
    if not locked:
-    return {"ok":True,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED",False),
+    return {"ok":True,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
             "broadcast":False,"status":"execution_worker_busy","processed":0}
    try:
     return _execute_morpho_candidates_impl(store,limit=limit)
    finally:
     lock_conn.execute("SELECT pg_advisory_unlock(137,4201)")
  except Exception as exc:
-  return {"ok":False,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED",False),
+  return {"ok":False,"enabled":_truth("KRATOS_MORPHO_EXECUTION_ENABLED"),
           "broadcast":False,"status":"execution_worker_error",
           "error":type(exc).__name__,"message":redact_secrets(exc)[:300]}
 
