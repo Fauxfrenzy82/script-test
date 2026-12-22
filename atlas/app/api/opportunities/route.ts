@@ -51,7 +51,7 @@ export async function GET(){
   const leads=rawLeads.map((row:any)=>{
     const snapshot=snapshotByChain.get(String(row.chain_key||'polygon').toLowerCase());
     if(!snapshot)return {...row,payload:{...row.payload,gas_analysis:{status:'gas_snapshot_missing',execution_eligible:false}}};
-    const gas=priceOpportunityGas({...row.payload,market_observation_at:row.payload?.market_observation_at||row.observed_at},snapshot,300);
+    const gas=priceOpportunityGas({...row.payload,market_observation_at:row.payload?.market_observation_at||row.observed_at},snapshot);
     const payload={...row.payload,gas_cost_usd:gas.gas_cost_usd,gas_cost_native:gas.gas_cost_native,gas_price_wei:gas.gas_price_wei,net_profit_estimate_usd:gas.net_profit_usd,gas_analysis:gas,execution_eligible:false};
     return {...row,status:gas.status,payload};
   });
