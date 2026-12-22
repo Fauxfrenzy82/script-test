@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from morpho_liquidation import _market_identifier, _validate_token_metadata
+from morpho_liquidation import _market_identifier, _validate_token_metadata, _select_event_markets, PRIORITY_LIQUIDATION_MARKET_IDS
 from morpho_liquidation import _truth, _market_params, CHAIN_ID, MORPHO_POLYGON
 from morpho_execution import liquidation_incentive_factor_wad, shares_to_assets_up, seized_assets_for_repay, flash_loan_amount
 
@@ -10,6 +10,20 @@ class MorphoLiquidationTests(unittest.TestCase):
     def test_market_identifier_prefers_morpho_market_id_field(self):
         market_id="0x"+"ab"*32
         self.assertEqual(_market_identifier({"market_id":market_id,"id":"wrong"}),market_id)
+
+    def test_priority_markets_are_always_indexed_before_rotating_markets(self):
+        priority_a = "0x" + "aa"*32
+        priority_b = "0x" + "bb"*32
+        rotating = ["0x" + value*32 for value in ("1","2","3","4","5","6")]
+        markets = [{"market_id":value} for value in [*rotating[:2],priority_a,*rotating[2:4],priority_b,*rotating[4:]]]
+        priority = {priority_a, priority_b}
+        first, next_index = _select_event_markets(markets, 0, 4, priority)
+        self.assertEqual([row["market_id"] for row in first[:2]], [priority_a, priority_b])
+        self.assertEqual([row["market_id"] for row in first[2:]], rotating[:2])
+        second, next_index = _select_event_markets(markets, next_index, 4, priority)
+        self.assertEqual([row["market_id"] for row in second[:2]], [priority_a, priority_b])
+        self.assertEqual([row["market_id"] for row in second[2:]], rotating[2:4])
+        self.assertTrue(priority.issubset(PRIORITY_LIQUIDATION_MARKET_IDS))
     def test_polygon_constants(self):
         self.assertEqual(CHAIN_ID, 137)
         self.assertEqual(len(MORPHO_POLYGON), 42)
