@@ -223,6 +223,31 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
     result["wrapped1155_factory"] = wrapped_factory
     result["wrapped1155_multi_token"] = wrapped_multi_token
     result["wrapped1155_token_id"] = str(wrapped_token_id) if wrapped_token_id is not None else None
+
+    # Wrapped1155Factory derives the clone address from exactly 65 metadata
+    # bytes: name[32] + symbol[32] + decimals[1]. These are stored in clone
+    # slots 6, 7 and 8, so recover them rather than guessing empty data.
+    wrapper_storage = {}
+    for slot in (0, 1, 2, 6, 7, 8):
+        try:
+            wrapper_storage[str(slot)] = bytes(w3.eth.get_storage_at(
+                token, slot, block_identifier=block
+            )).hex()
+        except Exception:
+            wrapper_storage[str(slot)] = None
+    result["wrapped1155_storage_slots"] = wrapper_storage
+    wrapper_data = None
+    try:
+        if all(wrapper_storage.get(str(slot)) for slot in (6, 7, 8)):
+            wrapper_data = (
+                bytes.fromhex(wrapper_storage["6"])
+                + bytes.fromhex(wrapper_storage["7"])
+                + bytes.fromhex(wrapper_storage["8"])[-1:]
+            )
+    except Exception:
+        wrapper_data = None
+    result["wrapped1155_factory_data_hex"] = wrapper_data.hex() if wrapper_data else None
+
     if wrapped_factory and int(wrapped_factory, 16) != 0:
         factory_code = bytes(w3.eth.get_code(wrapped_factory, block_identifier=block))
         factory_diag: dict[str, Any] = {
@@ -338,9 +363,42 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
             )
             result["wrapped1155_multi_token_diagnostic"] = multi_diag
 
+            # Verify the factory resolves these exact wrapper parameters before
+            # simulating burn + ERC1155 transfer. This avoids guessing metadata.
+            result["wrapped1155_factory_resolves_clone"] = None
+            if wrapper_data:
+                try:
+                    get_wrapped_selector = Web3.keccak(
+                        text="getWrapped1155(address,uint256,bytes)"
+                    )[:4]
+                    get_wrapped_args = (
+                        bytes(12) + bytes.fromhex(wrapped_multi_token[2:])
+                        + wrapped_token_id.to_bytes(32, "big")
+                        + (96).to_bytes(32, "big")
+                        + len(wrapper_data).to_bytes(32, "big")
+                        + wrapper_data + bytes((-len(wrapper_data)) % 32)
+                    )
+                    resolved_raw = _asset_call(
+                        w3, wrapped_factory, "getWrapped1155(address,uint256,bytes)",
+                        get_wrapped_args, block
+                    )
+                    resolved_wrapper = (
+                        Web3.to_checksum_address("0x" + resolved_raw[-20:].hex())
+                        if resolved_raw and len(resolved_raw) >= 32 else None
+                    )
+                    result["wrapped1155_factory_resolves_clone"] = (
+                        resolved_wrapper.lower() == token.lower()
+                        if resolved_wrapper else None
+                    )
+                    result["wrapped1155_factory_resolved_address"] = resolved_wrapper
+                except Exception as resolve_exc:
+                    result["wrapped1155_factory_resolve_error"] = type(resolve_exc).__name__
+
             # Simulate unwrap from Morpho's current wrapper-token balance. eth_call
             # executes the complete factory burn + ERC1155 transfer without persisting it.
             try:
+                if not wrapper_data:
+                    raise RuntimeError("Wrapped1155 metadata bytes unavailable")
                 unwrap_selector = Web3.keccak(
                     text="unwrap(address,uint256,uint256,address,bytes)"
                 )[:4]
@@ -349,7 +407,9 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
                     + wrapped_token_id.to_bytes(32, "big")
                     + (1).to_bytes(32, "big")
                     + bytes(12) + bytes.fromhex("000000000000000000000000000000000000dEaD")
-                    + (160).to_bytes(32, "big") + bytes(32)
+                    + (160).to_bytes(32, "big")
+                    + len(wrapper_data).to_bytes(32, "big")
+                    + wrapper_data + bytes((-len(wrapper_data)) % 32)
                 )
                 w3.eth.call(
                     {"from": Web3.to_checksum_address(MORPHO),
