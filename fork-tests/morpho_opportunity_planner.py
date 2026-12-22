@@ -291,16 +291,81 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
         ("price_raw", "price()"), ("decimals", "decimals()"),
         ("description", "description()"), ("latest_answer", "latestAnswer()"),
         ("aggregator", "aggregator()"), ("base", "base()"), ("quote", "quote()"),
+        ("base_feed_1", "BASE_FEED_1()"), ("base_feed_2", "BASE_FEED_2()"),
+        ("quote_feed_1", "QUOTE_FEED_1()"), ("quote_feed_2", "QUOTE_FEED_2()"),
+        ("base_vault", "BASE_VAULT()"), ("quote_vault", "QUOTE_VAULT()"),
+        ("base_vault_conversion_sample", "BASE_VAULT_CONVERSION_SAMPLE()"),
+        ("quote_vault_conversion_sample", "QUOTE_VAULT_CONVERSION_SAMPLE()"),
+        ("scale_factor", "SCALE_FACTOR()"),
     ):
         raw = _asset_call(w3, oracle, signature, block=block)
         if raw is None:
             result[label] = None
         elif label == "description":
             result[label] = _decode_optional_erc20_text(raw)
-        elif label in ("aggregator", "base", "quote"):
+        elif label in ("aggregator", "base", "quote", "base_feed_1", "base_feed_2",
+                       "quote_feed_1", "quote_feed_2", "base_vault", "quote_vault"):
             result[label] = Web3.to_checksum_address("0x" + raw[-20:].hex()) if len(raw) >= 32 else None
         else:
             result[label] = str(int.from_bytes(raw[-32:], "big")) if len(raw) >= 32 else None
+
+    # MorphoChainlinkOracleV2 exposes immutable feed/vault addresses. Inspect
+    # each nonzero feed and vault so fixed 1:1 assumptions are distinguishable
+    # from live Chainlink inputs and ERC4626 conversion legs.
+    feed_results = {}
+    for label in ("base_feed_1", "base_feed_2", "quote_feed_1", "quote_feed_2"):
+        feed = result.get(label)
+        if feed and int(feed, 16) != 0:
+            feed_data = {"address": feed}
+            for field, signature in (("description", "description()"), ("decimals", "decimals()")):
+                raw = _asset_call(w3, feed, signature, block=block)
+                feed_data[field] = (
+                    _decode_optional_erc20_text(raw) if field == "description"
+                    else int.from_bytes(raw[-32:], "big") if raw and len(raw) >= 32 else None
+                )
+            raw = _asset_call(w3, feed, "latestRoundData()", block=block)
+            if raw and len(raw) >= 160:
+                words = [int.from_bytes(raw[i:i+32], "big") for i in range(0, 160, 32)]
+                answer = words[1] if words[1] < 2**255 else words[1] - 2**256
+                feed_data["latest_round_data"] = {
+                    "round_id": str(words[0]), "answer": str(answer),
+                    "started_at": words[2], "updated_at": words[3],
+                    "answered_in_round": str(words[4]),
+                }
+            else:
+                feed_data["latest_round_data"] = None
+            feed_results[label] = feed_data
+    result["chainlink_feeds"] = feed_results
+
+    vault_results = {}
+    for label in ("base_vault", "quote_vault"):
+        vault = result.get(label)
+        if vault and int(vault, 16) != 0:
+            sample_label = label + "_conversion_sample"
+            sample = int(result.get(sample_label) or "0")
+            vault_data = {"address": vault, "conversion_sample": str(sample)}
+            for field, signature, args in (
+                ("asset", "asset()", b""),
+                ("preview_redeem_raw", "previewRedeem(uint256)", sample.to_bytes(32, "big")),
+                ("convert_to_assets_raw", "convertToAssets(uint256)", sample.to_bytes(32, "big")),
+                ("morpho_max_redeem_raw", "maxRedeem(address)", bytes.fromhex(
+                    MORPHO.removeprefix("0x")
+                ).rjust(32, bytes(1))),
+            ):
+                raw = _asset_call(w3, vault, signature, args, block)
+                if field == "asset":
+                    vault_data[field] = Web3.to_checksum_address("0x" + raw[-20:].hex()) if raw and len(raw) >= 32 else None
+                else:
+                    vault_data[field] = str(int.from_bytes(raw[-32:], "big")) if raw and len(raw) >= 32 else None
+            balance_raw = _asset_call(
+                w3, vault, "balanceOf(address)",
+                bytes.fromhex(MORPHO.removeprefix("0x")).rjust(32, bytes(1)), block
+            )
+            vault_data["morpho_share_balance_raw"] = (
+                str(int.from_bytes(balance_raw[-32:], "big")) if balance_raw and len(balance_raw) >= 32 else None
+            )
+            vault_results[label] = vault_data
+    result["oracle_vaults"] = vault_results
 
     round_raw = _asset_call(w3, oracle, "latestRoundData()", block=block)
     if round_raw and len(round_raw) >= 160:
@@ -324,7 +389,14 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
     except Exception:
         result["eip1967_implementation"] = None
 
-    if result.get("latest_round_data"):
+    expected_getters = (
+        "base_feed_1", "base_feed_2", "quote_feed_1", "quote_feed_2",
+        "base_vault", "quote_vault", "base_vault_conversion_sample",
+        "quote_vault_conversion_sample", "scale_factor",
+    )
+    if all(result.get(key) is not None for key in expected_getters):
+        result["classification"] = "morpho_chainlink_oracle_v2"
+    elif result.get("latest_round_data"):
         result["classification"] = "chainlink_aggregator_like"
     elif result.get("aggregator"):
         result["classification"] = "aggregator_wrapper_candidate"
