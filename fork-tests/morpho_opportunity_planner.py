@@ -196,6 +196,97 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
             underlying = candidate
     result["erc4626_asset"] = underlying
 
+    # These collateral clones implement Wrapped1155-style ERC20 wrappers.
+    # Read their factory and ERC1155 token ID, then fingerprint the factory
+    # and probe common ERC1155 metadata/custody interfaces.
+    factory_raw = _asset_call(w3, token, "factory()", block=block)
+    token_id_raw = _asset_call(w3, token, "tokenId()", block=block)
+    wrapped_factory = (
+        Web3.to_checksum_address("0x" + factory_raw[-20:].hex())
+        if factory_raw and len(factory_raw) >= 32 else None
+    )
+    wrapped_token_id = (
+        int.from_bytes(token_id_raw[-32:], "big")
+        if token_id_raw and len(token_id_raw) >= 32 else None
+    )
+    result["wrapped1155_factory"] = wrapped_factory
+    result["wrapped1155_token_id"] = str(wrapped_token_id) if wrapped_token_id is not None else None
+    if wrapped_factory and int(wrapped_factory, 16) != 0:
+        factory_code = bytes(w3.eth.get_code(wrapped_factory, block_identifier=block))
+        factory_diag: dict[str, Any] = {
+            "address": wrapped_factory,
+            "code_bytes": len(factory_code),
+            "code_hash": Web3.keccak(factory_code).hex() if factory_code else None,
+            "runtime_code_hex": factory_code.hex() if factory_code else None,
+        }
+        factory_push20 = []
+        factory_push4 = []
+        for offset, opcode in enumerate(factory_code[:-20]):
+            if opcode == 0x73:
+                target = factory_code[offset + 1:offset + 21]
+                if len(target) == 20 and int.from_bytes(target, "big") != 0:
+                    factory_push20.append(Web3.to_checksum_address("0x" + target.hex()))
+        for offset, opcode in enumerate(factory_code[:-4]):
+            if opcode == 0x63:
+                factory_push4.append("0x" + factory_code[offset + 1:offset + 5].hex())
+        factory_diag["push20_targets"] = list(dict.fromkeys(factory_push20))[:12]
+        factory_diag["push4_selectors"] = list(dict.fromkeys(factory_push4))
+        factory_diag["storage_slots_0_7"] = {}
+        for slot in range(8):
+            try:
+                value = int.from_bytes(bytes(w3.eth.get_storage_at(
+                    wrapped_factory, slot, block_identifier=block
+                )), "big")
+                if value:
+                    factory_diag["storage_slots_0_7"][str(slot)] = hex(value)
+            except Exception:
+                pass
+
+        address_getters = (
+            ("owner", "owner()"), ("underlying_token", "underlyingToken()"),
+            ("erc1155", "erc1155()"), ("token", "token()"),
+            ("asset", "asset()"), ("underlying", "underlying()"),
+            ("wrapped_token", "wrappedToken()"), ("nft", "nft()"),
+            ("get_underlying_token", "getUnderlyingToken()"),
+        )
+        for label, signature in address_getters:
+            raw = _asset_call(w3, wrapped_factory, signature, block=block)
+            factory_diag[label] = (
+                Web3.to_checksum_address("0x" + raw[-20:].hex())
+                if raw and len(raw) >= 32 else None
+            )
+        if wrapped_token_id is not None:
+            id_word = wrapped_token_id.to_bytes(32, "big")
+            uri_raw = _asset_call(w3, wrapped_factory, "uri(uint256)", id_word, block)
+            factory_diag["uri_for_token_id"] = _decode_optional_erc20_text(uri_raw) if uri_raw else None
+            interface_raw = _asset_call(
+                w3, wrapped_factory, "supportsInterface(bytes4)",
+                bytes.fromhex("d9b67a26") + bytes(28), block
+            )
+            factory_diag["supports_erc1155_interface"] = (
+                bool(int.from_bytes(interface_raw[-32:], "big"))
+                if interface_raw and len(interface_raw) >= 32 else None
+            )
+            balance_raw = _asset_call(
+                w3, wrapped_factory, "balanceOf(address,uint256)",
+                bytes(12) + bytes.fromhex(Web3.to_checksum_address(MORPHO)[2:]) + id_word,
+                block
+            )
+            factory_diag["factory_erc1155_balance_of_morpho"] = (
+                str(int.from_bytes(balance_raw[-32:], "big"))
+                if balance_raw and len(balance_raw) >= 32 else None
+            )
+            supply_raw = _asset_call(
+                w3, wrapped_factory, "totalSupply(uint256)", id_word, block
+            )
+            factory_diag["erc1155_total_supply_for_id"] = (
+                str(int.from_bytes(supply_raw[-32:], "big"))
+                if supply_raw and len(supply_raw) >= 32 else None
+            )
+        result["wrapped1155_factory_diagnostic"] = factory_diag
+    else:
+        result["wrapped1155_factory_diagnostic"] = None
+
     # Check the custody contract's balance and dry-run a one-unit transfer
     # from Morpho to a burn address. eth_call is non-persistent: it cannot move
     # the collateral, but can reveal transfer restrictions on the actual sender.
