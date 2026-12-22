@@ -482,6 +482,8 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
                             break
                     poly_diag["clob_best_bid"] = bids[0]["price"] if bids else None
                     poly_diag["clob_best_ask"] = asks[0]["price"] if asks else None
+                    poly_diag["clob_bid_levels_detail"] = bids[:80]
+                    poly_diag["clob_ask_levels_detail"] = asks[:80]
                     poly_diag["clob_bid_levels"] = len(bids)
                     poly_diag["clob_ask_levels"] = len(asks)
                     poly_diag["clob_full_supply_fillable_shares"] = filled
