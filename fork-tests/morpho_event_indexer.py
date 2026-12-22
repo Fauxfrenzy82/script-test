@@ -9,7 +9,7 @@ import requests
 
 MORPHO_API=os.getenv("MORPHO_READ_API_URL","https://api.morpho.org").rstrip("/")
 CHAIN_ID=137
-EVENT_TYPES="borrow,repay,supply_collateral,withdraw_collateral,liquidation"
+EVENT_TYPES=("borrow","repay","supply_collateral","withdraw_collateral","liquidation")
 DONE="__MORPHO_BACKFILL_DONE__"
 DDL="""
 CREATE TABLE IF NOT EXISTS morpho_market_events (
@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS morpho_known_borrowers_recent_idx
 
 def _api_get(market_id: str, limit: int, cursor: str | None = None) -> dict[str, Any]:
     selector=quote(f"{CHAIN_ID}:{market_id}",safe=":")
-    params={"limit":min(1000,max(1,int(limit))),"type":EVENT_TYPES}
+    params=[("limit",min(1000,max(1,int(limit))))] + [("type",event_type) for event_type in EVENT_TYPES]
     if cursor:
         params["cursor"]=cursor
     response=requests.get(MORPHO_API+f"/v0/blue/markets/{selector}/transactions",
