@@ -826,7 +826,8 @@ def execute_morpho_candidates(store, limit=50):
         WHERE a.market_id=p.market_id AND lower(a.borrower_address)=lower(p.borrower_address)
         AND (a.status='broadcast_pending' OR a.created_at>now()-interval '5 minutes'))
     GROUP BY p.market_id,p.borrower_address
-    ORDER BY MAX(c.observed_at) DESC LIMIT %s""",(int(limit),))
+    ORDER BY MAX(COALESCE(NULLIF(p.evidence->>'current_debt_usd','')::numeric,0)) DESC,
+             MAX(c.observed_at) DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
  if not rows:
   return {"ok":True,"enabled":enabled,"broadcast":False,
