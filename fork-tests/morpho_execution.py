@@ -979,18 +979,8 @@ def execute_morpho_candidates(store, limit=50):
    if actual_executor.functions.paused().call():
     admin_actions.append({"action":"unpause_after_profitable_simulation",
                           "result":set_morpho_executor_paused(store,False)})
-   readiness=morpho_execution_readiness(store,require_execution_enabled=True,require_private_submission=True)
-   if not readiness.get("ok"):
-    return {"ok":True,"enabled":True,"broadcast":False,"status":"simulated_but_broadcast_blocked",
-            "reason":"Exact simulation was profitable, but the final mainnet readiness recheck failed.",
-            "best_simulation":best,"admin_actions":admin_actions,"processed":len(results),
-            "results":results,"readiness":readiness}
-   market_bytes=bytes.fromhex(str(market_id)[2:])
-   actual_position=actual_morpho.functions.position(market_bytes,Web3.to_checksum_address(borrower)).call()
-   final=_execute_one(store,base_w3,account,actual_executor,actual_quoter,actual_morpho,
-                      market_id,borrower,actual_position,repay_bps=bps,allow_broadcast=True,
-                      planned_route=planned_item)
-   # Include activation transaction costs in the attempt's durable evidence.
+   # Charge one-time activation transactions against this first liquidation's
+   # expected net, so a positive swap alone cannot trigger a net-negative launch.
    admin_hashes=[]
    for action in admin_actions:
     result=action.get("result") or {}
@@ -1006,6 +996,27 @@ def execute_morpho_candidates(store, limit=50):
      pass
    native_usd=Decimal(str(planned_item.get("native_price_usd") or "0"))
    admin_cost_usd=(Decimal(admin_gas_wei)/Decimal(10**18))*native_usd
+   net_after_admin=Decimal(str(best.get("estimated_net_profit_usd") or "0"))-admin_cost_usd
+   if net_after_admin<=0:
+    return {"ok":True,"enabled":True,"broadcast":False,"status":"activation_cost_exceeds_profit",
+            "reason":"The exact fork result did not cover the measured one-time on-chain activation gas.",
+            "best_simulation":best,"admin_actions":admin_actions,
+            "activation_admin_gas_wei":str(admin_gas_wei),
+            "activation_admin_cost_usd":str(admin_cost_usd),
+            "estimated_net_after_activation_usd":str(net_after_admin),
+            "processed":len(results),"results":results,
+            "readiness":morpho_execution_readiness(store,True,True)}
+   readiness=morpho_execution_readiness(store,require_execution_enabled=True,require_private_submission=True)
+   if not readiness.get("ok"):
+    return {"ok":True,"enabled":True,"broadcast":False,"status":"simulated_but_broadcast_blocked",
+            "reason":"Exact simulation was profitable, but the final mainnet readiness recheck failed.",
+            "best_simulation":best,"admin_actions":admin_actions,"processed":len(results),
+            "results":results,"readiness":readiness}
+   market_bytes=bytes.fromhex(str(market_id)[2:])
+   actual_position=actual_morpho.functions.position(market_bytes,Web3.to_checksum_address(borrower)).call()
+   final=_execute_one(store,base_w3,account,actual_executor,actual_quoter,actual_morpho,
+                      market_id,borrower,actual_position,repay_bps=bps,allow_broadcast=True,
+                      planned_route=planned_item)
    if final.get("tx_hash"):
     with store.connect() as conn:
      conn.execute("UPDATE morpho_liquidation_attempts SET evidence=evidence || %s::jsonb WHERE tx_hash=%s",
