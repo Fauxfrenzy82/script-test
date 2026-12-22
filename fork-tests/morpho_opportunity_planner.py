@@ -83,7 +83,7 @@ def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int | None = None) -> d
     }
 
 
-def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 150) -> dict[str, Any]:
+def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None = None) -> dict[str, Any]:
     if os.getenv("ACTIVE_CHAIN", "polygon").lower() != "polygon":
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho planner",
                 "execution_authorized": False, "broadcast": False}
@@ -112,8 +112,6 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 150)
         "MORPHO_REPAY_BPS_OPTIONS", "500,1000,2500,5000,7500,10000"
     ).split(",") if x.strip())
     size_options = tuple(x for x in size_options if 100 <= x <= 10_000) or (500,1000,2500,5000,7500,10000)
-    candidate_limit = max(1, min(500, int(os.getenv("MORPHO_PLANNER_CANDIDATE_LIMIT", str(limit)))))
-    priority_pool_limit = max(candidate_limit, min(10000, int(os.getenv("MORPHO_PLANNER_PRIORITY_POOL_LIMIT", "5000"))))
     freshness_block = max(0, block-5000)
     select_columns = """c.market_id,c.borrower_address,
         c.evidence->'health'->>'borrowed_assets' AS debt_raw,
@@ -133,8 +131,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 150)
               WHERE p.market_id=c.market_id AND p.borrower_address=c.borrower_address
                 AND p.created_at > now()-interval '5 minutes'
             )
-          ORDER BY c.planner_checked_at NULLS FIRST,c.observed_at DESC
-          LIMIT %s""", (freshness_block, priority_pool_limit))
+          ORDER BY c.planner_checked_at NULLS FIRST,c.observed_at DESC""", (freshness_block,))
         candidate_pool = cur.fetchall()
         cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
@@ -272,10 +269,12 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 150)
         # positions with a defensible USD debt value in planner priority.
         ranked_pool.append((value if value is not None else Decimal(-1), row))
     ranked_pool.sort(key=lambda item:(item[0],item[1][6]), reverse=True)
-    selected = ranked_pool[:candidate_limit]
+    selected = ranked_pool
     candidates = [(row[0],row[1],None if score < 0 else score) for score,row in selected]
     debt_profile["selected_for_planning"] = len(candidates)
     debt_profile["candidate_pool_size"] = len(candidate_pool)
+    debt_profile["candidate_limit"] = None
+    debt_profile["candidate_limit_policy"] = "unbounded_all_eligible_candidates"
     plans = []
     errors = []
     for raw_market_id, raw_borrower, candidate_priority_usd in candidates:
