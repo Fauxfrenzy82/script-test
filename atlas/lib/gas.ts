@@ -105,7 +105,7 @@ export async function getLiveGasSnapshot(chain: string): Promise<GasSnapshot> {
   };
 }
 
-export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasSnapshot, maxGasGwei = 300) {
+export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasSnapshot) {
   const rawUnits = asFinite(payload.gas_units_estimate_with_buffer) ?? asFinite(payload.gas_units_estimate);
   const gasUnits = rawUnits === null ? null : Math.ceil(rawUnits * (payload.gas_units_estimate_with_buffer == null ? 1.25 : 1));
   const grossProfitUsd = asFinite(payload.gross_profit_usd);
@@ -122,7 +122,7 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
   const netProfitUsd = grossProfitUsd !== null && gasCostUsd !== null && uncertaintyBufferUsd !== null
     ? grossProfitUsd - gasCostUsd - uncertaintyBufferUsd
     : null;
-  const withinGasCap = gasPriceGwei !== null && gasPriceGwei <= maxGasGwei;
+  const validGasQuote = gasPriceGwei !== null && gasPriceGwei > 0;
   const status = !snapshot.gasPriceWei || nativePriceUsd === null
     ? 'gas_data_incomplete'
     : gasUnits === null
@@ -149,8 +149,9 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
     uncertainty_buffer_usd: uncertaintyBufferUsd,
     gross_profit_usd: grossProfitUsd,
     net_profit_usd: netProfitUsd,
-    max_gas_gwei: maxGasGwei,
-    within_gas_cap: withinGasCap,
+    max_gas_gwei: null,
+    within_gas_cap: null,
+    gas_price_policy: 'no_fixed_ceiling_net_profitability_only',
     gas_price_source: snapshot.rpcSource,
     native_price_source: snapshot.priceSource,
     gas_observed_at: snapshot.observedAt,
@@ -164,7 +165,7 @@ export function priceOpportunityGas(payload: Record<string, any>, snapshot: GasS
     blockers: [
       ...(snapshot.status !== 'live' ? ['Live gas and native-token price are not both available'] : []),
       ...(gasUnits === null ? ['No gas-unit estimate for this opportunity'] : ['Gas units are a route-level estimate, not eth_estimateGas for final transaction calldata']),
-      ...(!withinGasCap ? ['Live gas price exceeds the 300 Gwei ceiling'] : []),
+      ...(!validGasQuote ? ['Live gas-price quote is missing or invalid'] : []),
       ...(!marketDataFresh ? ['Underlying opportunity quote is missing a timestamp or older than 15 minutes; it cannot be treated as a current opportunity'] : []),
       ...(grossProfitUsd === null ? ['Gross edge is missing; net profit cannot be reconstructed safely'] : []),
       ...(uncertaintyBufferUsd === null ? ['Uncertainty buffer is missing; net profit is not classified'] : []),
