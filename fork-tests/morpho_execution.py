@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 import requests
 from web3 import Web3, HTTPProvider
+from web3.middleware import ExtraDataToPOAMiddleware
 from wallet_keys import resolve_polygon_execution_key
 from private_tx import private_submission_status, send_polygon_raw_transaction
 from polygon_rpc import connect_polygon_web3, max_gas_price_wei, live_polygon_fee_data
@@ -603,6 +604,8 @@ def _start_anvil_polygon_fork(rpc_url: str, block_number: int):
  ]
  process=subprocess.Popen(command,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
  local_w3=Web3(HTTPProvider("http://127.0.0.1:"+str(port),request_kwargs={"timeout":20}))
+ # Polygon/Bor headers contain the extended POA extraData field.
+ local_w3.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
  deadline=time.time()+45
  while time.time()<deadline:
   if process.poll() is not None:
