@@ -52,7 +52,7 @@ export async function getLiveGasSnapshot(chain: string): Promise<GasSnapshot> {
   for (const candidate of rpcCandidates) {
     try {
       gasPriceWei = await rpcCall(candidate, 'eth_gasPrice');
-      rpcSource = candidate.replace(/^https?:\\/\\//, '').split('/')[0];
+      rpcSource = candidate.split('://')[1]?.split('/')[0] || candidate;
       break;
     } catch (error) {
       rpcError = error instanceof Error ? error.message : 'RPC gas read failed';
