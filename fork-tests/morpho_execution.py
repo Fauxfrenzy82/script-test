@@ -668,14 +668,19 @@ def _allow_local_market_for_simulation(w3, executor, morpho, market_id: str, own
 
 
 def _resolve_executor_address(store):
- address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS") or store.get_setting("morpho_executor_address")
- if not address:
+ # The verified deployment registry is authoritative. This prevents an old
+ # Render environment value from shadowing a newly deployed, verified V2.
+ address=None
+ try:
   with store.connect() as conn, conn.cursor() as cur:
    cur.execute("""SELECT contract_address FROM contract_deployments
     WHERE contract_key='morpho' AND chain_id=137 AND status='verified'
     ORDER BY deployed_at DESC LIMIT 1""")
    row=cur.fetchone()
   address=row[0] if row else None
+ except Exception:
+  pass
+ address=address or store.get_setting("morpho_executor_address") or os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS")
  return Web3.to_checksum_address(address) if address else None
 
 def _ensure_morpho_simulation_schema(store) -> None:
