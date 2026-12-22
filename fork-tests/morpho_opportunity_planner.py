@@ -376,6 +376,10 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                         net_usd = Decimal(net_token) / Decimal(10**debt_decimals) * debt_usd
                     except Exception as gas_exc:
                         gas_cost_error = type(gas_exc).__name__
+                repay_cost_usd = Decimal(flash_amount) / Decimal(10**debt_decimals) * debt_usd
+                all_in_transaction_cost_usd = (
+                    repay_cost_usd + gas_cost_usd if gas_cost_usd is not None else None
+                )
                 if gross_token <= 0:
                     status = "gross_unprofitable_estimate"
                 elif gas_limit is None:
@@ -403,6 +407,10 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                     "gas_cost_native": str(gas_cost_native) if gas_cost_native is not None else None,
                     "gas_cost_debt_token": str(gas_cost_debt) if gas_cost_debt is not None else None,
                     "gas_cost_usd": str(gas_cost_usd) if gas_cost_usd is not None else None,
+                    "repay_principal_cost_usd": str(repay_cost_usd),
+                    "all_in_repay_plus_gas_cost_usd": (
+                        str(all_in_transaction_cost_usd) if all_in_transaction_cost_usd is not None else None
+                    ),
                     "gas_cost_conversion_error": gas_cost_error,
                     "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": str(net_usd) if net_usd is not None else None,
                     "debt_token": debt, "collateral_token": collateral_token,
