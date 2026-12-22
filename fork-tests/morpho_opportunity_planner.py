@@ -616,6 +616,8 @@ def _inspect_historical_liquidations(w3, store, block: int) -> list[dict[str, An
         market_metadata = {}
 
     transfer_topic = bytes(Web3.keccak(text="Transfer(address,address,uint256)"))
+    transfer_single_topic = bytes(Web3.keccak(text="TransferSingle(address,address,address,uint256,uint256)"))
+    transfer_batch_topic = bytes(Web3.keccak(text="TransferBatch(address,address,address,uint256[],uint256[])"))
     target_tokens = set(FORENSIC_TARGET_COLLATERALS)
     debt_tokens = {
         "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",  # Polygon USDC.e
@@ -660,6 +662,16 @@ def _inspect_historical_liquidations(w3, store, block: int) -> list[dict[str, An
                 )
             if collateral_address:
                 item["collateral_token"] = collateral_address
+                factory_raw = _asset_call(w3, collateral_address, "factory()", block=tx_block)
+                token_id_raw = _asset_call(w3, collateral_address, "tokenId()", block=tx_block)
+                item["wrapped1155_factory_at_liquidation"] = (
+                    Web3.to_checksum_address("0x" + factory_raw[-20:].hex())
+                    if factory_raw and len(factory_raw) >= 32 else None
+                )
+                item["wrapped1155_token_id_at_liquidation"] = (
+                    str(int.from_bytes(token_id_raw[-32:], "big"))
+                    if token_id_raw and len(token_id_raw) >= 32 else None
+                )
                 for label, query_block in (("at_liquidation", tx_block), ("current", block)):
                     supply_raw = _asset_call(w3, collateral_address, "totalSupply()", block=query_block)
                     balance_raw = _asset_call(
@@ -725,6 +737,35 @@ def _inspect_historical_liquidations(w3, store, block: int) -> list[dict[str, An
                 if len(transfers) >= 40:
                     break
             item["erc20_transfers"] = transfers
+            erc1155_transfers = []
+            for log in receipt.get("logs", []):
+                topics = log.get("topics") or []
+                if len(topics) < 4:
+                    continue
+                topic0 = bytes(topics[0])
+                if topic0 not in (transfer_single_topic, transfer_batch_topic):
+                    continue
+                try:
+                    operator = Web3.to_checksum_address("0x" + bytes(topics[1])[-20:].hex())
+                    from_address = Web3.to_checksum_address("0x" + bytes(topics[2])[-20:].hex())
+                    to_address = Web3.to_checksum_address("0x" + bytes(topics[3])[-20:].hex())
+                    data_hex = "0x" + bytes(log.get("data") or b"").hex()
+                    entry = {
+                        "token": str(log.get("address") or "").lower(),
+                        "event": "TransferSingle" if topic0 == transfer_single_topic else "TransferBatch",
+                        "operator": operator, "from": from_address, "to": to_address,
+                        "data_hex": data_hex[:2048],
+                    }
+                    if topic0 == transfer_single_topic and len(bytes(log.get("data") or b"")) >= 64:
+                        raw_data = bytes(log.get("data"))
+                        entry["token_id"] = str(int.from_bytes(raw_data[:32], "big"))
+                        entry["amount_raw"] = str(int.from_bytes(raw_data[32:64], "big"))
+                    erc1155_transfers.append(entry)
+                except Exception:
+                    continue
+                if len(erc1155_transfers) >= 30:
+                    break
+            item["erc1155_transfers"] = erc1155_transfers
             item["target_collateral_transfers"] = [
                 transfer for transfer in transfers if transfer["is_target_collateral"]
             ]
