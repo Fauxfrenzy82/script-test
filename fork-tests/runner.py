@@ -425,17 +425,28 @@ def _permissionless_harvest_layer(run_id, network=None):
 def _morpho_liquidation_layer(run_id, network=None):
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho liquidation worker", "broadcast": False}
+    batch_limit=int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "50"))
+    # Plan and simulate the already verified unhealthy set before the slower
+    # paginated discovery refresh. Existing large candidates therefore do not
+    # wait for a full market page to complete before receiving costed results.
+    pre_scan_planner=plan_morpho_liquidations(STORE, run_id)
+    pre_scan_execution=execute_morpho_candidates(STORE, limit=batch_limit)
     discovery = scan_morpho_liquidations(STORE, run_id)
     if not discovery.get("ok"):
-        return {"ok": False, "discovery": discovery, "planner": {"ok": False},
+        return {"ok": False, "discovery": discovery,
+                "pre_scan_planner":pre_scan_planner,
+                "pre_scan_execution":pre_scan_execution,
+                "planner": {"ok": False},
                 "execution": {"enabled": False, "broadcast": False},
                 "profit_milestone": morpho_profit_milestone(STORE)}
     planner = plan_morpho_liquidations(STORE, run_id)
-    execution = execute_morpho_candidates(STORE, limit=int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "50")))
+    execution = execute_morpho_candidates(STORE, limit=batch_limit)
     execution_ok = execution.get("ok") is not False
     if not os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED", "false").lower() in ("1","true","yes","on"):
         execution_ok = True
     return {"ok": planner.get("ok") is not False and execution_ok,
+            "pre_scan_planner":pre_scan_planner,
+            "pre_scan_execution":pre_scan_execution,
             "discovery": discovery, "planner": planner, "execution": execution,
             "profit_milestone": morpho_profit_milestone(STORE)}
 
