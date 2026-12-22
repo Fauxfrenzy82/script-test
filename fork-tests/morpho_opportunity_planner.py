@@ -427,7 +427,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                       VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
                       (market_id,borrower,repay_bps,status,str(repay_shares),str(repay_assets),str(seized),
                        str(quoted),str(amount_out_min),str(gas_price),gas_limit,
-                       str(gas_native) if gas_native is not None else None,
+                       str(gas_cost_native) if gas_cost_native is not None else None,
                        str(gas_cost_debt) if gas_cost_debt is not None else None,str(gross_usd),
                        str(gas_cost_usd) if gas_cost_usd is not None else None,
                        str(net_usd) if net_usd is not None else None,
@@ -483,7 +483,8 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     plans.sort(key=lambda x:Decimal(x.get("debt_notional_usd","0")),reverse=True)
     result = {"ok":True,"chain_id":137,"block_number":block,"rpc_source":"configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
               "candidates_considered":len(candidates),"plans_created":sum(x["sizes_tested"] for x in plans),
-              "gross_positive_candidates":sum(1 for x in plans if x["best_size"]["status"]=="awaiting_exact_transaction_simulation"),
+              "gross_positive_candidates":sum(1 for x in plans if Decimal(x["best_size"]["gross_profit_usd"]) > 0),
+              "net_positive_estimate_candidates":sum(1 for x in plans if x["best_size"]["status"]=="awaiting_exact_transaction_simulation"),
               "top_opportunities":plans[:10],
               "errors":errors,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
               "gas_price_cap_wei":None,"execution_gas_gate":execution_gas_gate,"debt_profile":debt_profile,
