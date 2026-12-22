@@ -895,12 +895,16 @@ def execute_morpho_candidates(store, limit=50):
   return {"ok":True,"enabled":enabled,"broadcast":False,"processed":len(results),
           "profitable_simulations":0,"results":results,"reconciliation":reconciliation,"readiness":readiness}
  if enabled and readiness.get("ok"):
-  market_id,borrower,position,bps=best_context
-  final=_execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,
-                     position,repay_bps=bps,allow_broadcast=True)
+  market_id,borrower,bps=best_context
+  mid=bytes.fromhex(str(market_id)[2:])
+  actual_position=actual_morpho.functions.position(mid,Web3.to_checksum_address(borrower)).call()
+  final=_execute_one(store,base_w3,account,actual_executor,actual_quoter,actual_morpho,
+                     market_id,borrower,actual_position,repay_bps=bps,allow_broadcast=True)
   return {"ok":final.get("status") not in ("error","reverted"),"enabled":True,
-          "broadcast":final.get("status") in ("confirmed","confirmed_unprofitable","reverted","confirmed_unverified"),"best_simulation":best,
-          "execution":final,"processed":len(results),"results":results,"readiness":readiness}
+          "broadcast":final.get("status") in ("confirmed","confirmed_unprofitable","reverted","confirmed_unverified"),
+          "best_simulation":best,"execution":final,"processed":len(results),"results":results,
+          "simulation_environment":"anvil_polygon_mainnet_fork","simulation_fork_block":fork_block,
+          "readiness":readiness}
  if enabled:
   return {"ok":True,"enabled":True,"broadcast":False,"status":"simulated_but_broadcast_blocked",
           "reason":"Exact simulation completed, but full execution readiness is not satisfied.",
