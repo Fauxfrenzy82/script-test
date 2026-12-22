@@ -278,8 +278,11 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   return {"status":"skip","reason":"loan token decimals outside supported 0..36 range"}
  if not w3.eth.get_code(debt) or not w3.eth.get_code(coll):
   return {"status":"skip","reason":"loan or collateral token has no Polygon bytecode"}
- debt_usd=_price_usd(debt)
- native_usd=_price_usd(WMATIC)
+ planned_debt_price=(planned_route or {}).get("debt_token_price_usd") if isinstance(planned_route,dict) else None
+ planned_native_price=(planned_route or {}).get("native_price_usd") if isinstance(planned_route,dict) else None
+ debt_usd=Decimal(str(planned_debt_price)) if planned_debt_price and Decimal(str(planned_debt_price))>0 else _price_usd(debt)
+ native_usd=Decimal(str(planned_native_price)) if planned_native_price and Decimal(str(planned_native_price))>0 else _price_usd(WMATIC)
+ price_context_source="planner_snapshot" if planned_debt_price and planned_native_price else "live_defillama"
  if planned_route and planned_route.get("swap_path"):
   raw_path=str(planned_route["swap_path"])
   swap_path=bytes.fromhex(raw_path.removeprefix("0x"))
@@ -390,6 +393,8 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
           "gas_cost_usd":str(gas_cost_usd),"gas_cost_native":str(gas_cost_native),
           "gas_cost_debt_token":str(gas_cost_debt),
           "gas_cost_conversion_method":"live_POL_USD_to_debt_USD_price_ratio",
+          "native_price_usd":str(native_usd),"debt_token_price_usd":str(debt_usd),
+          "price_context_source":price_context_source,
           "gas_limit":gas_limit,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
           "repay_shares":repay_shares,"repay_assets":repay_assets,
           "flash_loan_amount":flash_amount,"quoted_output":collateral_quote,
