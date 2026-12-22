@@ -177,11 +177,11 @@ contract KratosMorphoLiquidatorTest is Test {
         executor.setMarketAllowed(unknownMarket,true);
     }
 
-    function testHardCapsTransactionGasPriceAt300Gwei() public {
-        vm.txGasPrice(300 gwei + 1);
-        vm.expectRevert(KratosMorphoLiquidator.GasPriceTooHigh.selector);
+    function testNoFixedGasPriceCeilingOnLiquidation() public {
+        vm.txGasPrice(500 gwei);
         vm.prank(owner);
         executor.executeLiquidation(_plan());
+        assertEq(loan.balanceOf(owner),80);
     }
 
     function testExecutesMorphoFlashLoanLiquidationAndRepaysPrincipal() public {
