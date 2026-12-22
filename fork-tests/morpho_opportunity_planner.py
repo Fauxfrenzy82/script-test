@@ -1,18 +1,19 @@
-"""Read-only Morpho Blue liquidation economics planner.
+"""Debt-prioritised Morpho Blue liquidation economics planner.
 
-This module discovers and ranks liquidation sizes before an executor is deployed.
-Its gas figure is explicitly a conservative baseline, not an exact estimate; it
-never signs, deploys, broadcasts, or treats a quote as proof of execution.
+The planner measures the unhealthy-position debt universe in USD, ranks larger
+positions first, tests several repayment sizes and routes, and records gross
+quote economics. It never signs, deploys, broadcasts, or treats a quote as
+proof of executable or realised profit. Exact net profitability belongs to the
+final executor calldata simulation.
 """
 from __future__ import annotations
 import json
-import math
 import os
 from decimal import Decimal
 from typing import Any
 
 from web3 import Web3
-from polygon_rpc import connect_polygon_web3, max_gas_price_wei, live_polygon_fee_data
+from polygon_rpc import connect_polygon_web3, live_polygon_fee_data
 from security_utils import redact_secrets
 
 from morpho_execution import (
