@@ -30,6 +30,19 @@ FORENSIC_TARGET_MARKET_IDS = {
     "0xbb8f9841d542f365fac6ac4d026c3257450aaebe63ce113798fb6d5a75686b8b",
     "0xd9d3170e57717c0983662cee4e41d0e7244c49ef7a3422892a3b9c1d19523fad",
 }
+# Markets elevated by the full liquidation-history investigation: large live
+# debt positions, repeated liquidations, or substantial historical repayments.
+# These are priorities inside the existing scanner, not a separate subsystem.
+PRIORITY_LIQUIDATION_MARKET_IDS = FORENSIC_TARGET_MARKET_IDS | {
+    "0x1cfe584af3db05c7f39d60e458a87a8b2f6b5d8c6125631984ec489f1d13553b",
+    "0x2476bb905e3d94acd7b402b3d70d411eeb6ace82afd3007da69a0d5904dfc998",
+    "0x267f344f5af0d85e95f253a2f250985a9fb9fca34a3342299e20c83b6906fc80",
+    "0x3b7045de5509f97c332a1c031a5c05066f5b78f93a06faf5a53d90318583dd8d",
+    "0xbd14369b90006ddd78241663dfd0c9c1b3b174451d700f21951b895fb8b7714d",
+    "0x143f51acfd1b92013cd3c934281f28dec24658e680595de223c6f6835f3de6f1",
+    "0xa932e0d8a9bf52d45b8feac2584c7738c12cf63ba6dff0e8f199e289fb5ca9bb",
+    "0x92743451be220e9413a49ed2869cf28618d59d0cb9dd6a65f4f0e02809ced4c6",
+}
 MULTICALL3 = Web3.to_checksum_address("0xca11bde05977b3631167028862be2a173976ca11")
 MULTICALL_ABI = [{"type":"function","name":"aggregate3","stateMutability":"payable","inputs":[
  {"name":"calls","type":"tuple[]","components":[{"name":"target","type":"address"},
@@ -254,6 +267,37 @@ def _borrowers(market_id: str, limit: int, cursor: str | None = None) -> tuple[l
 def _market_identifier(row: dict[str, Any]) -> str:
     return str(row.get("market_id") or row.get("uniqueKey") or row.get("id") or "").lower()
 
+
+def _select_event_markets(
+    markets: list[dict[str, Any]], event_index: int, limit: int,
+    priority_ids: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Always advance history for priority markets, rotating the remaining slots."""
+    priority_ids = {str(value).lower() for value in (priority_ids or set())}
+    priority_rows: list[dict[str, Any]] = []
+    rotating_rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in markets:
+        raw = _market_identifier(row)
+        import re
+        match = re.search(r"0x[0-9a-fA-F]{64}", raw)
+        key = match.group(0).lower() if match else raw
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        (priority_rows if key in priority_ids else rotating_rows).append(row)
+
+    take_limit = max(0, int(limit))
+    selected = priority_rows[:take_limit]
+    remaining = max(0, take_limit - len(selected))
+    if not rotating_rows or remaining == 0:
+        return selected, (int(event_index) % len(rotating_rows) if rotating_rows else 0)
+
+    start = int(event_index) % len(rotating_rows)
+    take = min(remaining, len(rotating_rows))
+    selected.extend(rotating_rows[(start + offset) % len(rotating_rows)] for offset in range(take))
+    return selected, (start + take) % len(rotating_rows)
+
 def _market_params(raw: tuple) -> tuple:
     return (raw[0], raw[1], raw[2], raw[3], int(raw[4]))
 
@@ -324,7 +368,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                    lltv_wad,lltv_tier,listed
             FROM morpho_market_inventory
             WHERE chain_id=137 AND lower(market_id)=ANY(%s)
-        """, (list(FORENSIC_TARGET_MARKET_IDS),))
+        """, (list(PRIORITY_LIQUIDATION_MARKET_IDS),))
         for row in cur.fetchall():
             market_id = str(row[0]).lower()
             markets_by_id.setdefault(market_id, {
@@ -343,7 +387,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     all_market_rows = list(markets_by_id.values())
     priority_markets = [
         row for row in all_market_rows
-        if _canonical_market_key(row) in FORENSIC_TARGET_MARKET_IDS
+        if _canonical_market_key(row) in PRIORITY_LIQUIDATION_MARKET_IDS
     ]
     ordered_markets = []
     seen_market_keys = set()
@@ -385,11 +429,12 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     event_indexers = []
     event_market_limit = max(1,min(100,int(os.getenv("MORPHO_EVENT_MARKET_LIMIT","30"))))
     event_market_index = int(_get_cursor(store,"event_market_index") or 0)
-    selected_event_markets = []
+    selected_event_markets, next_event_market_index = _select_event_markets(
+        markets, event_market_index, event_market_limit,
+        PRIORITY_LIQUIDATION_MARKET_IDS,
+    )
     if markets:
-        selected_event_markets = [markets[(event_market_index+i) % len(markets)]
-                                  for i in range(min(event_market_limit,len(markets)))]
-        _set_cursor(store,"event_market_index",str((event_market_index+len(selected_event_markets)) % len(markets)))
+        _set_cursor(store,"event_market_index",str(next_event_market_index))
     event_market_ids = {_market_identifier(x) for x in selected_event_markets}
     for market in markets:
         raw_market_id = str(market.get("market_id") or market.get("id") or market.get("uniqueKey") or "")
