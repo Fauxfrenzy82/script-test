@@ -25,7 +25,7 @@ export async function GET(){
     FROM protocol_observations WHERE source='cycle-arbitrage' AND observed_at>now()-interval '24 hours'`),
    sql.unsafe(`SELECT e.estimate_id,e.run_id,e.opportunity_key,e.chain_key,e.protocol,
       e.gross_revenue_usd,e.gas_cost_usd,e.slippage_usd,e.protocol_fees_usd,e.other_costs_usd,
-      e.net_profit_usd,e.evidence_grade,e.assumptions,e.observed_at,s.gas_used
+      e.net_profit_usd,e.capital_committed_usd,e.evidence_grade,e.assumptions,e.observed_at,s.gas_used
     FROM economic_estimates e
     LEFT JOIN LATERAL (
       SELECT gas_used FROM simulation_results s
