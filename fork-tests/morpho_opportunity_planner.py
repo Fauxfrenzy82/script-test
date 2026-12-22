@@ -26,6 +26,12 @@ from morpho_execution import (
 
 JPYC = Web3.to_checksum_address("0xE7C3D8C9a439feDe00D2600032D5dB0Be71C3c29")
 USDC = Web3.to_checksum_address("0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359")
+FORENSIC_TARGET_ORACLES = {
+    "0xc24a4977fb0d8d664008d872f77f0726f7345b31",
+    "0xd52edba67127d8bd0864c345f530eafb93a21ae4",
+    "0xc579202d539cbab213d4696eba45b10365adfb19",
+    "0x3649572d6bf05cbb81697e38f4154848c62a6414",
+}
 FORENSIC_TARGET_COLLATERALS = {
     "0x609dd5c538cb73a9d8b15f6f5c5384c693a6deab",
     "0xfdfbae5cca1b308c5efbc643b9abc95e2dfa8e71",
@@ -266,6 +272,67 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
     return result
 
 
+
+def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
+    """Fingerprint the exact Morpho oracle contract and any Chainlink-style source."""
+    oracle = Web3.to_checksum_address(address)
+    code = bytes(w3.eth.get_code(oracle, block_identifier=block))
+    result: dict[str, Any] = {
+        "address": oracle, "block_number": int(block),
+        "contract_code_bytes": len(code),
+        "code_hash": Web3.keccak(code).hex() if code else None,
+        "has_code": bool(code),
+    }
+    if not code:
+        result["classification"] = "no_oracle_code"
+        return result
+
+    for label, signature in (
+        ("price_raw", "price()"), ("decimals", "decimals()"),
+        ("description", "description()"), ("latest_answer", "latestAnswer()"),
+        ("aggregator", "aggregator()"), ("base", "base()"), ("quote", "quote()"),
+    ):
+        raw = _asset_call(w3, oracle, signature, block=block)
+        if raw is None:
+            result[label] = None
+        elif label == "description":
+            result[label] = _decode_optional_erc20_text(raw)
+        elif label in ("aggregator", "base", "quote"):
+            result[label] = Web3.to_checksum_address("0x" + raw[-20:].hex()) if len(raw) >= 32 else None
+        else:
+            result[label] = str(int.from_bytes(raw[-32:], "big")) if len(raw) >= 32 else None
+
+    round_raw = _asset_call(w3, oracle, "latestRoundData()", block=block)
+    if round_raw and len(round_raw) >= 160:
+        words = [int.from_bytes(round_raw[i:i+32], "big") for i in range(0, 160, 32)]
+        answer = words[1] if words[1] < 2**255 else words[1] - 2**256
+        result["latest_round_data"] = {
+            "round_id": str(words[0]), "answer": str(answer),
+            "started_at": words[2], "updated_at": words[3],
+            "answered_in_round": str(words[4]),
+        }
+    else:
+        result["latest_round_data"] = None
+
+    implementation_slot = int("360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc", 16)
+    try:
+        raw = bytes(w3.eth.get_storage_at(oracle, implementation_slot, block_identifier=block))
+        value = int.from_bytes(raw, "big") & ((1 << 160) - 1)
+        result["eip1967_implementation"] = (
+            Web3.to_checksum_address("0x" + value.to_bytes(20, "big").hex()) if value else None
+        )
+    except Exception:
+        result["eip1967_implementation"] = None
+
+    if result.get("latest_round_data"):
+        result["classification"] = "chainlink_aggregator_like"
+    elif result.get("aggregator"):
+        result["classification"] = "aggregator_wrapper_candidate"
+    else:
+        result["classification"] = "custom_morpho_oracle_or_unknown"
+    return result
+
+
 def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int | None = None) -> dict[str, Any]:
     # Compatibility helper for callers/tests. The supplied legacy cap is ignored.
     eligible = int(gas_price_wei) > 0
@@ -483,6 +550,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     plans = []
     errors = []
     collateral_asset_diagnostics: dict[str, dict[str, Any]] = {}
+    oracle_asset_diagnostics: dict[str, dict[str, Any]] = {}
     for raw_market_id, raw_borrower, candidate_priority_usd in candidates:
         market_id = str(raw_market_id).lower()
         borrower = Web3.to_checksum_address(raw_borrower)
@@ -513,6 +581,12 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                                      abi=[{"type":"function","name":"price","stateMutability":"view",
                                            "inputs":[],"outputs":[{"type":"uint256"}]}])
             oracle_price = int(oracle.functions.price().call(block_identifier=block))
+            oracle_key = str(params[2]).lower()
+            if oracle_key in FORENSIC_TARGET_ORACLES and oracle_key not in oracle_asset_diagnostics:
+                oracle_asset_diagnostics[oracle_key] = _inspect_oracle_contract(
+                    w3, str(params[2]), block
+                )
+            oracle_diagnostic = oracle_asset_diagnostics.get(oracle_key)
             total_borrow_shares = int(state[3])
             current_debt = shares_to_assets_up(borrow_shares, accrued_borrow_assets, total_borrow_shares)
             max_borrow = (collateral * oracle_price // 10**36) * int(params[4]) // 10**18
@@ -636,6 +710,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                     "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": str(net_usd) if net_usd is not None else None,
                     "debt_token": debt, "collateral_token": collateral_token,
                     "collateral_asset_diagnostic": collateral_diagnostic,
+                    "oracle_asset_diagnostic": oracle_diagnostic,
                     "debt_token_decimals": debt_decimals, "debt_token_price_usd": str(debt_usd),
                     "native_price_usd": str(native_usd), "swap_venue": route_venue,
                     "swap_route_tokens": route_tokens,
@@ -700,6 +775,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                             "current_debt_usd": str(Decimal(current_debt) / Decimal(10**debt_decimals) * debt_usd),
                             "debt_token": debt, "collateral_token": collateral_token,
                             "collateral_asset_diagnostic": collateral_diagnostic,
+                            "oracle_asset_diagnostic": oracle_diagnostic,
                             "route_quote_failures": candidate_route_errors,
                             "simulation_performed": False, "broadcast": False,
                         }, default=str))
