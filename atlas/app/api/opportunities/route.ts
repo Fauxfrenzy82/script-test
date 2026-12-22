@@ -67,7 +67,7 @@ export async function GET(){
       row.payload?.net_profit_estimate_usd!=null&&row.payload?.gas_cost_usd!=null
         ? Number(row.payload.net_profit_estimate_usd)+Number(row.payload.gas_cost_usd)+Number(row.payload.uncertainty_buffer_usd??0)
         : null;
-    const gas=snapshot?priceOpportunityGas({...row.payload,gross_profit_usd:reconstructedGross,market_observation_at:row.payload?.market_observation_at||row.observed_at},snapshot,300):null;
+    const gas=snapshot?priceOpportunityGas({...row.payload,gross_profit_usd:reconstructedGross,market_observation_at:row.payload?.market_observation_at||row.observed_at},snapshot):null;
     const payload={...row.payload,gross_profit_usd:reconstructedGross,gas_cost_usd:gas?.gas_cost_usd??null,gas_cost_native:gas?.gas_cost_native??null,gas_price_wei:gas?.gas_price_wei??null,net_profit_estimate_usd:gas?.net_profit_usd??null,gas_analysis:gas||{status:'gas_snapshot_missing',execution_eligible:false},execution_eligible:false};
     return {...row,status:gas?.status||'gas_snapshot_missing',payload};
   });
