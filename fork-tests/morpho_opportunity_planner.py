@@ -467,6 +467,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
         cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
           WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
+            AND c.candidate_id IN (280,277,415,439)
             AND c.verified_block >= %s
             AND (c.planner_checked_at IS NULL OR c.planner_checked_at < now()-interval '2 minutes')
             AND NOT EXISTS (
@@ -480,6 +481,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
         cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
           WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
+            AND c.candidate_id IN (280,277,415,439)
             AND c.verified_block >= %s
           ORDER BY c.observed_at DESC""", (freshness_block,))
         profile_rows = cur.fetchall()
@@ -618,7 +620,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     debt_profile["selected_for_planning"] = len(candidates)
     debt_profile["candidate_pool_size"] = len(candidate_pool)
     debt_profile["candidate_limit"] = None
-    debt_profile["candidate_limit_policy"] = "unbounded_all_eligible_candidates"
+    debt_profile["candidate_limit_policy"] = "four_user_selected_forensic_candidates_only"
     plans = []
     errors = []
     collateral_asset_diagnostics: dict[str, dict[str, Any]] = {}
