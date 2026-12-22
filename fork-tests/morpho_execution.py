@@ -241,7 +241,7 @@ def _candidate_status(store, market_id: str, borrower: str, status: str) -> None
   conn.execute("UPDATE morpho_liquidation_candidates SET status=%s,observed_at=now() WHERE market_id=%s AND borrower_address=%s",
                (status,market_id,borrower))
 
-def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,position,repay_bps=None,allow_broadcast=False,planned_route=None):
+def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,position,repay_bps=None,allow_broadcast=False,planned_route=None,force_exact_simulation=False):
  market_bytes=bytes.fromhex(market_id[2:])
  params=tuple(morpho.functions.idToMarketParams(market_bytes).call())
  state,borrow_assets=_accrued_market(w3,morpho,market_bytes,params)
@@ -344,11 +344,16 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  required_profit=gas_cost_debt+1
  conservative_gross_token=amount_out_min-flash_amount
  conservative_net_token=conservative_gross_token-gas_cost_debt
- if conservative_net_token<=0:
+ if conservative_net_token<=0 and not force_exact_simulation:
   return {"status":"skip","reason":"conservative net profit is not positive after gas",
-          "estimated_net_profit_usd":str(Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd)}
+          "estimated_net_profit_usd":str(Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd),
+          "gas_price_wei":str(gas_price),"gas_limit":gas_limit,
+          "gas_cost_native":str(gas_cost_native),"gas_cost_usd":str(gas_cost_usd)}
  estimated_net_profit_usd=Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd
- provisional["minProfit"]=required_profit
+ # Fork-only exact checks use a one-unit gross-profit guard so the transaction
+ # can execute in the disposable chain; net profitability is calculated after
+ # measuring gas. Live execution retains the full gas-cost minProfit guard.
+ provisional["minProfit"]=1 if force_exact_simulation else required_profit
  call=executor.functions.executeLiquidation(provisional)
  try:
   # Re-estimate after minProfit is inserted: this is the final liquidation calldata.
@@ -892,7 +897,7 @@ def execute_morpho_candidates(store, limit=50):
     bps=int(planned_bps)
     item=_execute_one(store,w3,account,executor,quoter,morpho,str(market_id),
                       borrower,position,repay_bps=bps,allow_broadcast=False,
-                      planned_route=plan_evidence)
+                      planned_route=plan_evidence,force_exact_simulation=True)
     item["repay_bps"]=bps
     item["planned_estimated_net_profit_usd"]=plan_evidence.get("estimated_net_profit_usd")
     item["planned_gas_cost_usd"]=plan_evidence.get("gas_cost_usd")
