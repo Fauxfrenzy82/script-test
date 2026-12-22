@@ -68,14 +68,15 @@ def _debt_price_usd(w3, quoter, address: str, decimals: int) -> Decimal:
             raise RuntimeError("on-chain token/USDC price quote was zero")
         return price
 
-def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int) -> dict[str, Any]:
-    eligible = gas_cap_wei > 0 and gas_price_wei <= gas_cap_wei
+def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int | None = None) -> dict[str, Any]:
+    # Compatibility helper for callers/tests. The supplied legacy cap is ignored.
+    eligible = int(gas_price_wei) > 0
     return {
         "eligible": eligible,
         "gas_price_wei": int(gas_price_wei),
-        "gas_price_cap_wei": int(gas_cap_wei),
-        "reason": None if eligible else
-            "live Polygon gas exceeds the execution ceiling; research continues, execution remains blocked",
+        "gas_price_cap_wei": None,
+        "reason": None if eligible else "live Polygon fee quote is missing or invalid",
+        "policy": "no_fixed_gas_price_ceiling; net_profitability_only",
         "research_continues": True,
         "broadcast": False,
     }
