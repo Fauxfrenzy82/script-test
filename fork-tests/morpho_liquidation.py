@@ -89,11 +89,11 @@ def _token_metadata(w3, address: str, block: int) -> dict:
                 "inputs":[],"outputs":[{"name":"","type":"bytes32"}]
             }])
             raw = legacy.functions.symbol().call(block_identifier=block)
-            symbol = raw.rstrip(b"\\x00").decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+            symbol = raw.rstrip(b"\x00").decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
         except Exception:
             symbol = None
     if isinstance(symbol, bytes):
-        symbol = symbol.rstrip(b"\\x00").decode("utf-8", errors="replace")
+        symbol = symbol.rstrip(b"\x00").decode("utf-8", errors="replace")
     symbol = str(symbol).strip() if symbol is not None else None
     try:
         decimals = int(token.functions.decimals().call(block_identifier=block))
