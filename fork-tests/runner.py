@@ -44,6 +44,7 @@ CONTINUOUS_INTERVALS = {
     "wallet_diagnostic": _continuous_interval("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", 300, 60),
     "harvest": _continuous_interval("CONTINUOUS_BEEFY_REFRESH_SECONDS", 45, 15),
     "morpho_liquidations": _continuous_interval("CONTINUOUS_MORPHO_REFRESH_SECONDS", 30, 5),
+    "morpho_execution": _continuous_interval("CONTINUOUS_MORPHO_EXECUTION_SECONDS", 3, 2),
 }
 _continuous_start = time.monotonic()
 CONTINUOUS_LAST_RUN = {
@@ -52,6 +53,7 @@ CONTINUOUS_LAST_RUN = {
     "profitability": _continuous_start - max(0, CONTINUOUS_INTERVALS["profitability"] - 15),
     "wallet_diagnostic": _continuous_start - max(0, CONTINUOUS_INTERVALS["wallet_diagnostic"] - 30),
     "morpho_liquidations": _continuous_start - CONTINUOUS_INTERVALS["morpho_liquidations"],
+    "morpho_execution": _continuous_start - CONTINUOUS_INTERVALS["morpho_execution"],
 }
 CONTINUOUS_TRIGGER_LOCK = threading.Lock()
 
@@ -331,7 +333,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in set(SCHEDULE) | set(CONTINUOUS
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_deployment", "aave_liquidations", "strategy_activation")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_execution", "morpho_deployment", "aave_liquidations", "strategy_activation")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -423,32 +425,30 @@ def _permissionless_harvest_layer(run_id, network=None):
         HARVEST_LOCK.release()
 
 def _morpho_liquidation_layer(run_id, network=None):
+    """Discovery only: never block the fast simulation/execution lane on API pagination."""
     if network != "polygon":
-        return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho liquidation worker", "broadcast": False}
-    batch_limit=int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "50"))
-    # Plan and simulate the already verified unhealthy set before the slower
-    # paginated discovery refresh. Existing large candidates therefore do not
-    # wait for a full market page to complete before receiving costed results.
-    pre_scan_planner=plan_morpho_liquidations(STORE, run_id)
-    pre_scan_execution=execute_morpho_candidates(STORE, limit=batch_limit)
+        return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho discovery", "broadcast": False}
     discovery = scan_morpho_liquidations(STORE, run_id)
-    if not discovery.get("ok"):
-        return {"ok": False, "discovery": discovery,
-                "pre_scan_planner":pre_scan_planner,
-                "pre_scan_execution":pre_scan_execution,
-                "planner": {"ok": False},
-                "execution": {"enabled": False, "broadcast": False},
-                "profit_milestone": morpho_profit_milestone(STORE)}
+    return {"ok": discovery.get("ok") is not False, "discovery": discovery,
+            "unhealthy_candidates": discovery.get("unhealthy_candidates"),
+            "broadcast": False}
+
+
+def _morpho_execution_layer(run_id, network=None):
+    """Fast lane: plan known unhealthy positions, fork-simulate, and execute only positive net."""
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho execution", "broadcast": False}
+    batch_limit = int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "50"))
     planner = plan_morpho_liquidations(STORE, run_id)
     execution = execute_morpho_candidates(STORE, limit=batch_limit)
+    enabled = os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED", "false").strip().lower() in ("1","true","yes","on")
     execution_ok = execution.get("ok") is not False
-    if not os.getenv("KRATOS_MORPHO_EXECUTION_ENABLED", "false").lower() in ("1","true","yes","on"):
+    if not enabled:
         execution_ok = True
     return {"ok": planner.get("ok") is not False and execution_ok,
-            "pre_scan_planner":pre_scan_planner,
-            "pre_scan_execution":pre_scan_execution,
-            "discovery": discovery, "planner": planner, "execution": execution,
-            "profit_milestone": morpho_profit_milestone(STORE)}
+            "planner": planner, "execution": execution,
+            "profit_milestone": morpho_profit_milestone(STORE),
+            "broadcast": bool(execution.get("broadcast"))}
 
 def _rpc_layer(run_id, network=None):
     rows = collect_rpc(STORE, run_id)
@@ -480,6 +480,7 @@ def _continuous_block_received(block_number, block_hash, mode):
         "wallet_diagnostic": _wallet_diagnostic_layer,
         "harvest": _permissionless_harvest_layer,
         "morpho_liquidations": _morpho_liquidation_layer,
+        "morpho_execution": _morpho_execution_layer,
     }
     for name, operation in operations.items():
         with CONTINUOUS_TRIGGER_LOCK:
@@ -499,6 +500,8 @@ def _continuous_block_received(block_number, block_hash, mode):
                         scan["last_profitability_at"] = utc()
                     elif layer == "morpho_liquidations":
                         scan["last_morpho_scan_at"] = utc()
+                    elif layer == "morpho_execution":
+                        scan["last_morpho_execution_at"] = utc()
                     if result.get("ok") is False:
                         scan["last_error"] = str(result.get("error") or result.get("status") or "scan_failed")[:300]
         threading.Thread(target=launch, daemon=True, name="continuous-" + name).start()
