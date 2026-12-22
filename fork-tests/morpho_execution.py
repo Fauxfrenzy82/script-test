@@ -793,18 +793,6 @@ def execute_morpho_candidates(store, limit=50):
  fork_block=int(base_w3.eth.block_number)
  fork_rpc_url=rpc_source or getattr(base_w3.provider,"endpoint_uri",None)
  fork_process=None
- try:
-  fork_process,w3=_start_anvil_polygon_fork(fork_rpc_url,fork_block)
-  executor,local_executor_hash=_deploy_local_v2_executor(w3,owner)
-  morpho=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
-  quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
- except Exception:
-  if fork_process is not None:
-   try: fork_process.terminate(); fork_process.wait(timeout=5)
-   except Exception:
-    try: fork_process.kill()
-    except Exception: pass
-  raise
  with store.connect() as conn:
   conn.execute("""CREATE TABLE IF NOT EXISTS morpho_liquidation_simulations (
    simulation_id bigserial PRIMARY KEY,created_at timestamptz NOT NULL DEFAULT now(),
@@ -826,6 +814,25 @@ def execute_morpho_candidates(store, limit=50):
     GROUP BY p.market_id,p.borrower_address
     ORDER BY MAX(c.observed_at) DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
+ if not rows:
+  return {"ok":True,"enabled":enabled,"broadcast":False,
+          "status":"no_candidates_with_positive_net_estimate","processed":0,
+          "readiness":readiness,"reconciliation":reconciliation}
+ try:
+  fork_process,w3=_start_anvil_polygon_fork(fork_rpc_url,fork_block)
+  executor,local_executor_hash=_deploy_local_v2_executor(w3,owner)
+  morpho=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
+  quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
+ except Exception as fork_exc:
+  if fork_process is not None:
+   try: fork_process.terminate(); fork_process.wait(timeout=5)
+   except Exception:
+    try: fork_process.kill()
+    except Exception: pass
+  return {"ok":False,"enabled":enabled,"broadcast":False,
+          "status":"local_fork_unavailable","error":type(fork_exc).__name__,
+          "reason":"Exact fork simulation was not performed; no live transaction was submitted.",
+          "readiness":readiness,"reconciliation":reconciliation}
  results=[]
  best=None
  best_context=None
