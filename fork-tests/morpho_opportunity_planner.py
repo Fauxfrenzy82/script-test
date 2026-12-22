@@ -18,7 +18,7 @@ from security_utils import redact_secrets
 
 from morpho_execution import (
     MORPHO, QUOTER_V2, WMATIC, MULTICALL3, MORPHO_ABI, QUOTER_ABI,
-    _accrued_market, _best_route_quote, _price_usd, _token_decimals,
+    _accrued_market, _best_route_quote, _best_quickswap_v2_route, _price_usd, _token_decimals,
     liquidation_incentive_factor_wad, shares_to_assets_up,
     seized_assets_for_repay, flash_loan_amount,
 )
@@ -338,20 +338,31 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                 seized = seized_assets_for_repay(repay_assets, lif, oracle_price)
                 if seized <= 0 or seized > collateral:
                     continue
+                route_venue = "uniswap_v3"
                 try:
                     quoted, swap_path, route_fees, quote_gas, route_tokens = _best_route_quote(
                         w3, quoter, collateral_token, debt, seized
                     )
-                except Exception as quote_exc:
-                    route_error = {
-                        "market_id": market_id, "borrower": borrower,
-                        "stage": "route_quote", "repay_bps": repay_bps,
-                        "error": type(quote_exc).__name__,
-                        "message": redact_secrets(quote_exc)[:300],
-                    }
-                    candidate_route_errors.append(route_error)
-                    errors.append(route_error)
-                    continue
+                except Exception as uniswap_exc:
+                    try:
+                        quoted, swap_path, quote_gas, route_tokens = _best_quickswap_v2_route(
+                            w3, collateral_token, debt, seized
+                        )
+                        route_fees = []
+                        route_venue = "quickswap_v2"
+                    except Exception as quickswap_exc:
+                        route_error = {
+                            "market_id": market_id, "borrower": borrower,
+                            "stage": "route_quote", "repay_bps": repay_bps,
+                            "error": type(quickswap_exc).__name__,
+                            "message": (
+                                "Uniswap V3: " + redact_secrets(uniswap_exc)[:120] +
+                                "; QuickSwap V2: " + redact_secrets(quickswap_exc)[:120]
+                            ),
+                        }
+                        candidate_route_errors.append(route_error)
+                        errors.append(route_error)
+                        continue
                 amount_out_min = quoted * (10_000 - slippage_bps) // 10_000
                 flash_amount = flash_loan_amount(repay_assets)
                 gross_token = amount_out_min - flash_amount
@@ -380,7 +391,12 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                 all_in_transaction_cost_usd = (
                     repay_cost_usd + gas_cost_usd if gas_cost_usd is not None else None
                 )
-                if gross_token <= 0:
+                if route_venue == "quickswap_v2":
+                    # QuickSwap V2 is quote-discovered only until the dedicated
+                    # multi-router executor and fork simulation are deployed.
+                    # Never let its packed address path enter the Uniswap V3 executor.
+                    status = "alternate_route_found_unverified"
+                elif gross_token <= 0:
                     status = "gross_unprofitable_estimate"
                 elif gas_limit is None:
                     status = "gas_estimate_unavailable"
@@ -415,8 +431,11 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                     "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": str(net_usd) if net_usd is not None else None,
                     "debt_token": debt, "collateral_token": collateral_token,
                     "debt_token_decimals": debt_decimals, "debt_token_price_usd": str(debt_usd),
-                    "native_price_usd": str(native_usd), "swap_route_tokens": route_tokens,
-                    "swap_route_fee_tiers": route_fees, "swap_path": "0x"+swap_path.hex(),
+                    "native_price_usd": str(native_usd), "swap_venue": route_venue,
+                    "swap_route_tokens": route_tokens,
+                    "swap_route_fee_tiers": route_fees,
+                    "swap_path_format": "uniswap_v3_packed_fees" if route_venue == "uniswap_v3" else "quickswap_v2_packed_addresses",
+                    "swap_path": ("0x"+swap_path.hex()) if route_venue == "uniswap_v3" else None,
                     "gas_conversion_route_tokens": [], "gas_conversion_fee_tiers": [], "gas_conversion_path": None,
                     "quoter_gas_estimate": quote_gas, "slippage_bps": slippage_bps,
                     "current_debt_usd": str(Decimal(current_debt) / Decimal(10**debt_decimals) * debt_usd),
@@ -440,7 +459,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                        str(gas_cost_usd) if gas_cost_usd is not None else None,
                        str(net_usd) if net_usd is not None else None,
                        json.dumps(evidence,default=str)))
-                market_plans.append({"repay_bps":repay_bps,"status":status,
+                market_plans.append({"repay_bps":repay_bps,"status":status,"route_venue":route_venue,
                                      "gross_profit_usd":str(gross_usd),
                                      "estimated_net_profit_usd":str(net_usd) if net_usd is not None else None,
                                      "gas_cost_usd":str(gas_cost_usd) if gas_cost_usd is not None else None,
