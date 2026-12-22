@@ -321,6 +321,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
             gas_route_tokens = []
             lif = liquidation_incentive_factor_wad(int(params[4]))
             market_plans = []
+            candidate_route_errors = []
             for repay_bps in size_options:
                 repay_shares = max(1, borrow_shares * repay_bps // 10_000)
                 repay_shares = min(repay_shares, borrow_shares)
@@ -330,9 +331,20 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                 seized = seized_assets_for_repay(repay_assets, lif, oracle_price)
                 if seized <= 0 or seized > collateral:
                     continue
-                quoted, swap_path, route_fees, quote_gas, route_tokens = _best_route_quote(
-                    w3, quoter, collateral_token, debt, seized
-                )
+                try:
+                    quoted, swap_path, route_fees, quote_gas, route_tokens = _best_route_quote(
+                        w3, quoter, collateral_token, debt, seized
+                    )
+                except Exception as quote_exc:
+                    route_error = {
+                        "market_id": market_id, "borrower": borrower,
+                        "stage": "route_quote", "repay_bps": repay_bps,
+                        "error": type(quote_exc).__name__,
+                        "message": redact_secrets(quote_exc)[:300],
+                    }
+                    candidate_route_errors.append(route_error)
+                    errors.append(route_error)
+                    continue
                 amount_out_min = quoted * (10_000 - slippage_bps) // 10_000
                 flash_amount = flash_loan_amount(repay_assets)
                 gross_token = amount_out_min - flash_amount
@@ -383,10 +395,44 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                 plans.append({"market_id":market_id,"borrower":borrower,"best_size":best,
                               "debt_notional_usd":str(Decimal(current_debt) / Decimal(10**debt_decimals) * debt_usd),
                               "sizes_tested":len(market_plans)})
+            elif candidate_route_errors:
+                # Preserve a durable per-candidate explanation when every
+                # repayment size fails to obtain a collateral-to-debt route.
+                with store.connect() as conn:
+                    conn.execute(
+                        """INSERT INTO morpho_liquidation_plans
+                          (market_id,borrower_address,repay_bps,status,evidence)
+                          VALUES(%s,%s,0,'route_unavailable',%s::jsonb)""",
+                        (market_id, borrower, json.dumps({
+                            "chain_id": 137, "block_number": block,
+                            "market_id": market_id, "borrower": borrower,
+                            "current_debt_assets": str(current_debt),
+                            "current_debt_usd": str(Decimal(current_debt) / Decimal(10**debt_decimals) * debt_usd),
+                            "debt_token": debt, "collateral_token": collateral_token,
+                            "route_quote_failures": candidate_route_errors,
+                            "simulation_performed": False, "broadcast": False,
+                        }, default=str))
+                    )
         except Exception as exc:
             error = {"market_id":market_id,"borrower":borrower,"error":type(exc).__name__,
-                     "message":redact_secrets(exc)[:300]}
+                     "stage":"candidate_planning","message":redact_secrets(exc)[:300]}
             errors.append(error)
+            # A zero-size diagnostic row makes failures visible in Neon and
+            # prevents silent disappearance from the candidate-to-plan handoff.
+            try:
+                with store.connect() as conn:
+                    conn.execute(
+                        """INSERT INTO morpho_liquidation_plans
+                          (market_id,borrower_address,repay_bps,status,evidence)
+                          VALUES(%s,%s,0,'planner_error',%s::jsonb)""",
+                        (market_id, borrower, json.dumps({
+                            **error, "chain_id": 137, "block_number": block,
+                            "simulation_performed": False, "broadcast": False,
+                        }, default=str))
+                    )
+            except Exception as persist_exc:
+                errors.append({"market_id":market_id,"borrower":borrower,
+                               "stage":"persist_planner_error","error":type(persist_exc).__name__})
     plans.sort(key=lambda x:Decimal(x.get("debt_notional_usd","0")),reverse=True)
     result = {"ok":True,"chain_id":137,"block_number":block,"rpc_source":"configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
               "candidates_considered":len(candidates),"plans_created":sum(x["sizes_tested"] for x in plans),
