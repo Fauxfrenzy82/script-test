@@ -20,6 +20,7 @@ import requests
 from web3 import Web3
 from polygon_rpc import connect_polygon_web3
 from morpho_event_indexer import sync_morpho_market_events, set_known_borrower_active
+from morpho_oracle_intelligence import inspect_oracle, classify_trigger
 
 MORPHO_API = os.getenv("MORPHO_READ_API_URL", "https://api.morpho.org").rstrip("/")
 MORPHO_POLYGON = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
@@ -192,6 +193,18 @@ CREATE TABLE IF NOT EXISTS morpho_liquidation_candidates (
 );
 CREATE INDEX IF NOT EXISTS morpho_candidates_status_idx
  ON morpho_liquidation_candidates(status, observed_at DESC);
+CREATE TABLE IF NOT EXISTS morpho_oracle_intelligence (
+ chain_id integer NOT NULL, market_id text NOT NULL, oracle_address text NOT NULL,
+ family text NOT NULL, confidence text NOT NULL, inspection jsonb NOT NULL,
+ observed_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(chain_id,market_id)
+);
+CREATE TABLE IF NOT EXISTS morpho_health_observations (
+ chain_id integer NOT NULL, market_id text NOT NULL, borrower_address text NOT NULL,
+ oracle_price numeric(78,0) NOT NULL, borrowed_assets numeric(78,0) NOT NULL,
+ trigger_cause text NOT NULL, evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
+ observed_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(chain_id,market_id,borrower_address)
+);
 CREATE TABLE IF NOT EXISTS morpho_scan_cursors (
  cursor_key text PRIMARY KEY, cursor_value text, updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -465,6 +478,18 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             market_bytes = bytes.fromhex(market_id[2:])
             params = _market_params(morpho.functions.idToMarketParams(market_bytes).call(block_identifier=block))
             health_context = _market_health_context(w3, morpho, market_bytes, params, block)
+            oracle_intel = inspect_oracle(w3, params[2], block)
+            # Never infer OPEN or low competition without a verified chain-specific registry.
+            oracle_intel["chain_id"] = CHAIN_ID
+            with store.connect() as conn:
+                conn.execute("""INSERT INTO morpho_oracle_intelligence
+                  (chain_id,market_id,oracle_address,family,confidence,inspection,observed_at)
+                  VALUES (%s,%s,%s,%s,%s,%s::jsonb,now())
+                  ON CONFLICT (chain_id,market_id) DO UPDATE SET
+                  oracle_address=EXCLUDED.oracle_address,family=EXCLUDED.family,
+                  confidence=EXCLUDED.confidence,inspection=EXCLUDED.inspection,observed_at=now()""",
+                  (CHAIN_ID,market_id,params[2],oracle_intel["family"],oracle_intel["confidence"],
+                   json.dumps(oracle_intel)))
             market_state = health_context["market"]
             if int(market_state[2]) <= 0 or int(market_state[3]) <= 0:
                 market_skips += 1
@@ -544,7 +569,26 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                     verified += 1
                     status = "healthy" if healthy else "unhealthy_candidate"
                     unhealthy += int(not healthy)
-                    evidence = {"api_borrow_shares": str(api_shares), "api_collateral_assets": str(api_collateral),
+                    current_health = {"oracle_price":int(health_evidence["oracle_price_1e36"]),
+                                      "borrowed_assets":int(health_evidence["borrowed_assets"])}
+                    with store.connect() as conn, conn.cursor() as cur:
+                        cur.execute("""SELECT oracle_price,borrowed_assets FROM morpho_health_observations
+                          WHERE chain_id=%s AND market_id=%s AND borrower_address=%s""",
+                          (CHAIN_ID,market_id,address))
+                        prior = cur.fetchone()
+                        previous_health = ({"oracle_price":int(prior[0]),"borrowed_assets":int(prior[1])}
+                                           if prior else None)
+                        trigger = classify_trigger(previous_health,current_health)
+                        cur.execute("""INSERT INTO morpho_health_observations
+                          (chain_id,market_id,borrower_address,oracle_price,borrowed_assets,trigger_cause,evidence,observed_at)
+                          VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,now())
+                          ON CONFLICT (chain_id,market_id,borrower_address) DO UPDATE SET
+                          oracle_price=EXCLUDED.oracle_price,borrowed_assets=EXCLUDED.borrowed_assets,
+                          trigger_cause=EXCLUDED.trigger_cause,evidence=EXCLUDED.evidence,observed_at=now()""",
+                          (CHAIN_ID,market_id,address,str(current_health["oracle_price"]),
+                           str(current_health["borrowed_assets"]),trigger["cause"],json.dumps(trigger)))
+                    evidence = {"oracle_intelligence":oracle_intel,"liquidation_trigger":trigger,
+                        "api_borrow_shares": str(api_shares), "api_collateral_assets": str(api_collateral),
                         "onchain_borrow_shares": str(shares), "onchain_collateral_assets": str(collateral),
                         "api_position_matches_onchain": api_shares == shares and api_collateral == collateral,
                         "api_indexed_block": indexed_block,
