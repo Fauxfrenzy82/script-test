@@ -24,6 +24,12 @@ from morpho_event_indexer import sync_morpho_market_events, set_known_borrower_a
 MORPHO_API = os.getenv("MORPHO_READ_API_URL", "https://api.morpho.org").rstrip("/")
 MORPHO_POLYGON = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
 CHAIN_ID = 137
+FORENSIC_TARGET_MARKET_IDS = {
+    "0x7a940c048ca396d1bbd5ca4dc6fbc6bee49f18460d76f37c52a6f4bde0feabc8",
+    "0x7675bf76c38e14b5e333ccf2c91e8404e01661a7650737915c3b708f8b1a4e65",
+    "0xbb8f9841d542f365fac6ac4d026c3257450aaebe63ce113798fb6d5a75686b8b",
+    "0xd9d3170e57717c0983662cee4e41d0e7244c49ef7a3422892a3b9c1d19523fad",
+}
 MULTICALL3 = Web3.to_checksum_address("0xca11bde05977b3631167028862be2a173976ca11")
 MULTICALL_ABI = [{"type":"function","name":"aggregate3","stateMutability":"payable","inputs":[
  {"name":"calls","type":"tuple[]","components":[{"name":"target","type":"address"},
@@ -310,7 +316,33 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         tier_name = next((name for name,lower,upper in tier_specs if lower <= lltv < upper), "unknown")
         row["_kratos_lltv_tier"] = tier_name
         markets_by_id[market_key] = row
+    # Keep the four active forensic targets at the front of every scan, even
+    # when the chain-wide Morpho API cursor is on a different page.
+    with store.connect() as conn, conn.cursor() as cur:
+        cur.execute("""
+            SELECT market_id,loan_token,collateral_token,oracle_address,irm_address,
+                   lltv_wad,lltv_tier,listed
+            FROM morpho_market_inventory
+            WHERE chain_id=137 AND lower(market_id)=ANY(%s)
+        """, (list(FORENSIC_TARGET_MARKET_IDS),))
+        for row in cur.fetchall():
+            market_id = str(row[0]).lower()
+            markets_by_id.setdefault(market_id, {
+                "market_id": market_id, "loan_token": row[1],
+                "collateral_token": row[2], "oracle_address": row[3],
+                "irm_address": row[4], "lltv_wad": int(row[5] or 0),
+                "_kratos_lltv_tier": row[6], "listed": row[7],
+                "_kratos_priority_source": "stored_market_inventory",
+            })
     markets = list(markets_by_id.values())
+    priority_markets = [
+        markets_by_id[market_id] for market_id in FORENSIC_TARGET_MARKET_IDS
+        if market_id in markets_by_id
+    ]
+    priority_ids = {str(_market_identifier(row)).lower() for row in priority_markets}
+    markets = priority_markets + [
+        row for row in markets if str(_market_identifier(row)).lower() not in priority_ids
+    ]
     with store.connect() as conn:
         for row in markets:
             import re
@@ -396,6 +428,21 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             for row in borrowers:
                 if isinstance(row,dict) and row.get("borrower_address"):
                     merged[str(row["borrower_address"]).lower()] = row
+            # Recheck the exact four stored target borrowers on every pass, even
+            # if Morpho's paginated borrower cursor has moved beyond their page.
+            if market_id in FORENSIC_TARGET_MARKET_IDS:
+                with store.connect() as conn, conn.cursor() as cur:
+                    cur.execute("""
+                        SELECT borrower_address FROM morpho_liquidation_candidates
+                        WHERE chain_id=137 AND market_id=%s
+                          AND candidate_id IN (280,277,415,439)
+                    """, (market_id,))
+                    for (borrower_address,) in cur.fetchall():
+                        merged.setdefault(str(borrower_address).lower(), {
+                            "borrower_address": borrower_address,
+                            "borrow_shares": None, "collateral_assets": None,
+                            "source": "kratos_forensic_target_recheck",
+                        })
             if event_sync:
                 for event_address in event_sync.get("borrowers_to_recheck",[]):
                     merged.setdefault(str(event_address).lower(),{
