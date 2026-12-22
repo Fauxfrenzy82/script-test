@@ -98,8 +98,8 @@ export async function getLiveGasSnapshot(chain: string): Promise<GasSnapshot> {
     gasPriceGwei,
     nativePriceUsd,
     observedAt: new Date().toISOString(),
-    rpcSource: rpcUrl.replace(/^https?:\/\//, '').split('/')[0],
-    priceSource: nativePriceUsd === null ? null : 'CoinGecko public simple-price endpoint',
+    rpcSource,
+    priceSource,
     status,
     error: [rpcError, priceError].filter(Boolean).join('; ') || undefined,
   };
