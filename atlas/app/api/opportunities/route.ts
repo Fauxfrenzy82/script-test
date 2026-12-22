@@ -6,7 +6,7 @@ export const runtime='nodejs';
 export async function GET(){
  try{
   const sql=db();
-  const [scan,rawLeads,history,economicRows]=await Promise.all([
+  const [scan,rawLeads,history,economicRows,genericRows]=await Promise.all([
    sql.unsafe(`SELECT a.run_id,a.observed_at,a.content_text::jsonb AS summary
     FROM raw_artifacts a WHERE a.artifact_type='opportunity_scan_summary'
     ORDER BY a.observed_at DESC LIMIT 1`),
@@ -34,10 +34,17 @@ export async function GET(){
     ) s ON true
     WHERE e.observed_at>now()-interval '24 hours'
     ORDER BY e.observed_at DESC LIMIT 100`)
+   ,sql.unsafe(`SELECT product_id,chain_key,status,protocol,source,payload,observed_at
+    FROM protocol_observations
+    WHERE source<>'cycle-arbitrage'
+      AND observed_at>now()-interval '24 hours'
+      AND (payload ? 'gross_profit_usd' OR payload ? 'net_profit_estimate_usd')
+    ORDER BY observed_at DESC LIMIT 200`)
   ]);
   const chains=[...new Set([
     ...rawLeads.map((r:any)=>String(r.chain_key||'polygon').toLowerCase()),
-    ...economicRows.map((r:any)=>String(r.chain_key||'').toLowerCase())
+    ...economicRows.map((r:any)=>String(r.chain_key||'').toLowerCase()),
+    ...genericRows.map((r:any)=>String(r.chain_key||'').toLowerCase())
   ].filter(Boolean))];
   const snapshots=await Promise.all(chains.map(getLiveGasSnapshot));
   const snapshotByChain=new Map(snapshots.map((s:any)=>[s.chain,s]));
@@ -52,6 +59,17 @@ export async function GET(){
     const snapshot=snapshotByChain.get(String(row.chain_key||'').toLowerCase());
     const gas=snapshot && row.gas_used != null && row.gas_cost_usd != null && row.net_profit_usd != null ? priceOpportunityGas({gross_profit_usd:Number(row.net_profit_usd)+Number(row.gas_cost_usd),gas_units_estimate:row.gas_used,uncertainty_buffer_usd:0,market_observation_at:row.observed_at},snapshot,300):null;
     return {...row,live_gas:gas,live_net_profit_usd:gas?.net_profit_usd??null,execution_eligible:false};
+  });
+  const genericLeads=genericRows.map((row:any)=>{
+    const snapshot=snapshotByChain.get(String(row.chain_key||'').toLowerCase());
+    const priorGross=row.payload?.gross_profit_usd;
+    const reconstructedGross=priorGross!=null?Number(priorGross):
+      row.payload?.net_profit_estimate_usd!=null&&row.payload?.gas_cost_usd!=null
+        ? Number(row.payload.net_profit_estimate_usd)+Number(row.payload.gas_cost_usd)+Number(row.payload.uncertainty_buffer_usd??0)
+        : null;
+    const gas=snapshot?priceOpportunityGas({...row.payload,gross_profit_usd:reconstructedGross,market_observation_at:row.payload?.market_observation_at||row.observed_at},snapshot,300):null;
+    const payload={...row.payload,gross_profit_usd:reconstructedGross,gas_cost_usd:gas?.gas_cost_usd??null,gas_cost_native:gas?.gas_cost_native??null,gas_price_wei:gas?.gas_price_wei??null,net_profit_estimate_usd:gas?.net_profit_usd??null,gas_analysis:gas||{status:'gas_snapshot_missing',execution_eligible:false},execution_eligible:false};
+    return {...row,status:gas?.status||'gas_snapshot_missing',payload};
   });
   const economicLeads=economicEstimates.map((row:any)=>({
     product_id:'economic-'+row.estimate_id,
@@ -76,7 +94,7 @@ export async function GET(){
       execution_eligible:false
     }
   }));
-  const allLeads=[...leads,...economicLeads];
+  const allLeads=[...leads,...genericLeads,...economicLeads];
   const latest=scan[0]||null;
   const positive=allLeads.filter((r:any)=>r.payload?.gas_analysis?.status==='positive_net_estimate').length;
   const top=allLeads.reduce((best:any,r:any)=>Number(r.payload?.net_profit_estimate_usd)>Number(best?.payload?.net_profit_estimate_usd??-Infinity)?r:best,null);
