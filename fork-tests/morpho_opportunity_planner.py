@@ -81,7 +81,7 @@ def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int) -> dict[str, Any]:
     }
 
 
-def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -> dict[str, Any]:
+def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 150) -> dict[str, Any]:
     if os.getenv("ACTIVE_CHAIN", "polygon").lower() != "polygon":
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho planner",
                 "execution_authorized": False, "broadcast": False}
@@ -91,12 +91,14 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
     block = int(w3.eth.block_number)
     fee_data = live_polygon_fee_data(w3)
     gas_price = int(fee_data["gas_price_wei"])
-    gas_cap = max_gas_price_wei()
-    # Research must continue when gas is expensive. The cap is an execution
-    # guard only; exact transaction gas and net economics are evaluated later
-    # against final executor calldata. Never discard discovery because of gas.
-    execution_gas_gate = _execution_gas_gate(gas_price, gas_cap)
-    execution_gas_eligible = execution_gas_gate["eligible"]
+    # Gas price is never an eligibility gate. It is priced at the live fee quote
+    # and fully deducted in the executor's positive-net-profit calculation.
+    execution_gas_gate = {
+        "eligible": True, "gas_price_wei": gas_price, "gas_price_cap_wei": None,
+        "reason": None, "policy": "no_fixed_gas_price_ceiling; net_profitability_only",
+        "research_continues": True, "broadcast": False,
+    }
+    execution_gas_eligible = True
     morpho = w3.eth.contract(address=MORPHO, abi=MORPHO_ABI)
     quoter = w3.eth.contract(address=QUOTER_V2, abi=QUOTER_ABI)
     # Exact gas is estimated from final executor calldata in morpho_execution.py.
@@ -105,25 +107,139 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
     gas_native_units = None
     slippage_bps = max(10, min(500, int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS", "100"))))
     size_options = tuple(int(x) for x in os.getenv(
-        "MORPHO_REPAY_BPS_OPTIONS", "1000,2500,5000,7500,10000"
+        "MORPHO_REPAY_BPS_OPTIONS", "500,1000,2500,5000,7500,10000"
     ).split(",") if x.strip())
-    size_options = tuple(x for x in size_options if 100 <= x <= 10_000) or (1000,2500,5000,7500,10000)
-    candidate_limit = max(1, min(200, int(limit)))
+    size_options = tuple(x for x in size_options if 100 <= x <= 10_000) or (500,1000,2500,5000,7500,10000)
+    candidate_limit = max(1, min(500, int(os.getenv("MORPHO_PLANNER_CANDIDATE_LIMIT", str(limit)))))
+    priority_pool_limit = max(candidate_limit, min(10000, int(os.getenv("MORPHO_PLANNER_PRIORITY_POOL_LIMIT", "5000"))))
+    freshness_block = max(0, block-5000)
+    select_columns = """c.market_id,c.borrower_address,
+        c.evidence->'health'->>'borrowed_assets' AS debt_raw,
+        c.evidence->'loan_token'->>'address' AS debt_token,
+        c.evidence->'loan_token'->>'decimals' AS debt_decimals,
+        c.evidence->'loan_token'->>'symbol' AS debt_symbol,
+        c.observed_at,c.planner_checked_at"""
     with store.connect() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT c.market_id,c.borrower_address
+        cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
-          WHERE c.status='unhealthy_candidate' AND c.verified_block >= %s
-          AND (c.planner_checked_at IS NULL OR c.planner_checked_at < now()-interval '5 minutes')
-          AND NOT EXISTS (
-            SELECT 1 FROM morpho_liquidation_plans p
-            WHERE p.market_id=c.market_id AND p.borrower_address=c.borrower_address
-              AND p.created_at > now()-interval '60 seconds'
-          )
-          ORDER BY c.observed_at DESC LIMIT %s""", (max(0, block-5000), candidate_limit))
-        candidates = cur.fetchall()
+          WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
+            AND c.verified_block >= %s
+            AND (c.planner_checked_at IS NULL OR c.planner_checked_at < now()-interval '15 minutes')
+            AND NOT EXISTS (
+              SELECT 1 FROM morpho_liquidation_plans p
+              WHERE p.market_id=c.market_id AND p.borrower_address=c.borrower_address
+                AND p.created_at > now()-interval '5 minutes'
+            )
+          ORDER BY c.planner_checked_at NULLS FIRST,c.observed_at DESC
+          LIMIT %s""", (freshness_block, priority_pool_limit))
+        candidate_pool = cur.fetchall()
+        cur.execute(f"""SELECT {select_columns}
+          FROM morpho_liquidation_candidates c
+          WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
+            AND c.verified_block >= %s
+          ORDER BY c.observed_at DESC""", (freshness_block,))
+        profile_rows = cur.fetchall()
+
+    # Price each distinct debt asset once, then rank borrowers by debt notional
+    # in USD. Raw token units are never compared across different assets.
+    token_prices: dict[str, Decimal | None] = {}
+    token_metadata: dict[str, dict[str, Any]] = {}
+    for row in profile_rows:
+        token_address = str(row[3] or "").strip()
+        token_symbol = str(row[5] or "").strip()
+        try:
+            decimals = int(row[4])
+        except (TypeError, ValueError):
+            continue
+        if not token_address or decimals < 0 or decimals > 36:
+            continue
+        key = token_address.lower()
+        if key in token_prices:
+            continue
+        token_metadata[key] = {"address":token_address,"symbol":token_symbol,"decimals":decimals}
+        if token_symbol.lower().startswith("test-"):
+            token_prices[key] = None
+            continue
+        try:
+            token_prices[key] = _debt_price_usd(w3, quoter, token_address, decimals)
+        except Exception:
+            token_prices[key] = None
+
+    def row_debt_usd(row):
+        try:
+            raw = Decimal(str(row[2]))
+            decimals = int(row[4])
+            token = str(row[3]).lower()
+            price = token_prices.get(token)
+            if price is None or raw < 0 or decimals < 0 or decimals > 36:
+                return None
+            return raw / Decimal(10**decimals) * price
+        except Exception:
+            return None
+
+    priced_profile = []
+    token_profile: dict[str, dict[str, Any]] = {}
+    unpriced_profile = 0
+    for row in profile_rows:
+        value = row_debt_usd(row)
+        token = str(row[3] or "").lower()
+        meta = token_metadata.get(token, {"symbol":str(row[5] or "unknown"),"address":row[3],"decimals":row[4]})
+        if value is None:
+            unpriced_profile += 1
+            continue
+        priced_profile.append(value)
+        entry = token_profile.setdefault(token, {
+            "symbol":meta.get("symbol") or "unknown","address":meta.get("address"),
+            "decimals":meta.get("decimals"),"price_usd":str(token_prices[token]),
+            "positions":0,"total_debt_usd":Decimal(0),"max_debt_usd":Decimal(0),
+        })
+        entry["positions"] += 1
+        entry["total_debt_usd"] += value
+        entry["max_debt_usd"] = max(entry["max_debt_usd"], value)
+
+    debt_buckets = {
+        "<$1":0,"$1-$10":0,"$10-$100":0,"$100-$1k":0,"$1k-$10k":0,">=$10k":0,
+        "unpriced":unpriced_profile,
+    }
+    for value in priced_profile:
+        label = "<$1" if value < 1 else "$1-$10" if value < 10 else "$10-$100" if value < 100 else "$100-$1k" if value < 1000 else "$1k-$10k" if value < 10000 else ">=$10k"
+        debt_buckets[label] += 1
+    sorted_profile = sorted(priced_profile)
+    median_debt_usd = None if not sorted_profile else str(
+        sorted_profile[len(sorted_profile)//2] if len(sorted_profile)%2 else
+        (sorted_profile[len(sorted_profile)//2-1]+sorted_profile[len(sorted_profile)//2])/2
+    )
+    debt_profile = {
+        "positions":len(profile_rows),
+        "priced_positions":len(priced_profile),
+        "unpriced_positions":unpriced_profile,
+        "borrowers":len({str(row[1]).lower() for row in profile_rows}),
+        "markets":len({str(row[0]).lower() for row in profile_rows}),
+        "total_priced_debt_usd":str(sum(priced_profile, Decimal(0))),
+        "median_priced_debt_usd":median_debt_usd,
+        "max_priced_debt_usd":None if not sorted_profile else str(sorted_profile[-1]),
+        "debt_buckets_usd":debt_buckets,
+        "by_loan_token":sorted(
+            [{**value,"total_debt_usd":str(value["total_debt_usd"]),"max_debt_usd":str(value["max_debt_usd"])}
+             for value in token_profile.values()],
+            key=lambda item:Decimal(item["total_debt_usd"]),reverse=True
+        ),
+    }
+
+    ranked_pool = []
+    for row in candidate_pool:
+        value = row_debt_usd(row)
+        # Unpriced/test-labelled positions remain discoverable, but follow
+        # positions with a defensible USD debt value in planner priority.
+        ranked_pool.append((value if value is not None else Decimal(-1), row))
+    ranked_pool.sort(key=lambda item:(item[0],item[1][6]), reverse=True)
+    selected = ranked_pool[:candidate_limit]
+    candidates = [(row[0],row[1],None if score < 0 else score) for score,row in selected]
+    debt_profile["selected_for_planning"] = len(candidates)
+    debt_profile["candidate_pool_size"] = len(candidate_pool)
     plans = []
     errors = []
-    for raw_market_id, raw_borrower in candidates:
+    for raw_market_id, raw_borrower, candidate_priority_usd in candidates:
         market_id = str(raw_market_id).lower()
         borrower = Web3.to_checksum_address(raw_borrower)
         with store.connect() as conn:
@@ -204,6 +320,8 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
                     "swap_route_fee_tiers": route_fees, "swap_path": "0x"+swap_path.hex(),
                     "gas_conversion_route_tokens": [], "gas_conversion_fee_tiers": [], "gas_conversion_path": None,
                     "quoter_gas_estimate": quote_gas, "slippage_bps": slippage_bps,
+                    "current_debt_usd": str(Decimal(current_debt) / Decimal(10**debt_decimals) * debt_usd),
+                    "candidate_priority_debt_usd": str(candidate_priority_usd) if candidate_priority_usd is not None else None,
                     "market_lltv_wad": str(params[4]), "oracle_price_1e36": str(oracle_price),
                     "rpc_source": "configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
                     "execution_gas_eligible": execution_gas_eligible,
@@ -225,18 +343,19 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int = 5) -
             if market_plans:
                 best = max(market_plans,key=lambda x:Decimal(x["gross_profit_usd"]))
                 plans.append({"market_id":market_id,"borrower":borrower,"best_size":best,
+                              "debt_notional_usd":str(Decimal(current_debt) / Decimal(10**debt_decimals) * debt_usd),
                               "sizes_tested":len(market_plans)})
         except Exception as exc:
             error = {"market_id":market_id,"borrower":borrower,"error":type(exc).__name__,
                      "message":redact_secrets(exc)[:300]}
             errors.append(error)
-    plans.sort(key=lambda x:Decimal(x["best_size"]["gross_profit_usd"]),reverse=True)
+    plans.sort(key=lambda x:Decimal(x.get("debt_notional_usd","0")),reverse=True)
     result = {"ok":True,"chain_id":137,"block_number":block,"rpc_source":"configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
               "candidates_considered":len(candidates),"plans_created":sum(x["sizes_tested"] for x in plans),
               "gross_positive_candidates":sum(1 for x in plans if x["best_size"]["status"]=="awaiting_exact_transaction_simulation"),
               "top_opportunities":plans[:10],
               "errors":errors,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
-              "gas_price_cap_wei":gas_cap,"execution_gas_gate":execution_gas_gate,
+              "gas_price_cap_wei":None,"execution_gas_gate":execution_gas_gate,"debt_profile":debt_profile,
               "gas_limit_estimate":None,"gas_estimate_is_exact":False,
               "net_profit_authority":"morpho_execution_exact_simulation",
               "execution_authorized":False,"broadcast":False}
