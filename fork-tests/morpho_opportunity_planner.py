@@ -391,13 +391,13 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                 all_in_transaction_cost_usd = (
                     repay_cost_usd + gas_cost_usd if gas_cost_usd is not None else None
                 )
-                if route_venue == "quickswap_v2":
+                if gross_token <= 0:
+                    status = "gross_unprofitable_estimate"
+                elif route_venue == "quickswap_v2":
                     # QuickSwap V2 is quote-discovered only until the dedicated
                     # multi-router executor and fork simulation are deployed.
                     # Never let its packed address path enter the Uniswap V3 executor.
                     status = "alternate_route_found_unverified"
-                elif gross_token <= 0:
-                    status = "gross_unprofitable_estimate"
                 elif gas_limit is None:
                     status = "gas_estimate_unavailable"
                 elif gas_cost_error or gas_cost_debt is None:
