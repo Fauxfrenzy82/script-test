@@ -650,14 +650,25 @@ def execute_morpho_candidates(store, limit=50):
  if enabled and reconciliation.get("pending_remaining",0)>0:
   return {"ok":True,"enabled":True,"broadcast":False,"status":"waiting_for_pending_transactions",
           "reconciliation":reconciliation}
- readiness=morpho_execution_readiness(store,require_execution_enabled=enabled,require_private_submission=enabled)
- if not readiness.get("ok"):
-  diagnostics_written = _record_readiness_blocked_simulations(store, readiness)
+ # Simulation and broadcast have different prerequisites. A private
+ # submission endpoint is required to broadcast, but it is not required for
+ # eth_estimateGas/eth_call. Keep running exact simulations when only the
+ # submission path is missing; never let that path silently suppress research.
+ readiness=morpho_execution_readiness(
+  store,require_execution_enabled=enabled,require_private_submission=enabled
+ )
+ simulation_readiness=morpho_execution_readiness(
+  store,require_execution_enabled=False,require_private_submission=False
+ )
+ if not simulation_readiness.get("ok"):
+  diagnostics_written = _record_readiness_blocked_simulations(store, simulation_readiness)
   return {"ok":not enabled,"enabled":enabled,"broadcast":False,
-          "status":"simulation_blocked_until_executor_ready" if not enabled else "execution_blocked",
-          "reason":"Morpho executor prerequisites are not complete","missing":readiness.get("missing",[]),
+          "status":"simulation_blocked_by_executor_state",
+          "reason":"Executor state still prevents exact calldata simulation",
+          "simulation_missing":simulation_readiness.get("missing",[]),
+          "execution_missing":readiness.get("missing",[]),
           "diagnostic_rows_persisted":diagnostics_written,
-          "diagnostic_status":"blocked_by_readiness; exact gas/net simulation not performed",
+          "diagnostic_status":"blocked_by_executor_state; exact gas/net simulation not performed",
           "reconciliation":reconciliation}
  key,_key_source=resolve_polygon_execution_key()
  address=_resolve_executor_address(store)
@@ -739,13 +750,18 @@ def execute_morpho_candidates(store, limit=50):
  if best_context is None:
   return {"ok":True,"enabled":enabled,"broadcast":False,"processed":len(results),
           "profitable_simulations":0,"results":results,"reconciliation":reconciliation,"readiness":readiness}
- if enabled:
+ if enabled and readiness.get("ok"):
   market_id,borrower,position,bps=best_context
   final=_execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,
                      position,repay_bps=bps,allow_broadcast=True)
   return {"ok":final.get("status") not in ("error","reverted"),"enabled":True,
           "broadcast":final.get("status") in ("confirmed","confirmed_unprofitable","reverted","confirmed_unverified"),"best_simulation":best,
           "execution":final,"processed":len(results),"results":results,"readiness":readiness}
+ if enabled:
+  return {"ok":True,"enabled":True,"broadcast":False,"status":"simulated_but_broadcast_blocked",
+          "reason":"Exact simulation completed, but full execution readiness is not satisfied.",
+          "best_simulation":best,"processed":len(results),"results":results,
+          "readiness":readiness}
  return {"ok":True,"enabled":False,"broadcast":False,"best_simulation":best,
          "processed":len(results),"profitable_simulations":sum(1 for x in results if x.get("status")=="profitable_simulation"),
          "results":results,"reconciliation":reconciliation,"readiness":readiness}
@@ -806,8 +822,11 @@ def morpho_execution_readiness(store,require_execution_enabled=True,require_priv
      legacy_gas_cap=value if value>0 else None
    except Exception:
     pass
-   if legacy_gas_cap is not None:
-    missing.append("deployed executor has immutable legacy gas-price ceiling: "+str(legacy_gas_cap)+" wei; deploy verified uncapped v2 before trading above it")
+   live_gas_price = int(w3.eth.gas_price)
+   if legacy_gas_cap is not None and live_gas_price > legacy_gas_cap:
+    missing.append("deployed executor has immutable legacy gas-price ceiling: "+str(legacy_gas_cap)+" wei, below live gas price "+str(live_gas_price)+" wei; deploy verified uncapped v2 before broadcasting")
+   result.update({"legacy_gas_price_cap_wei":legacy_gas_cap,
+                  "live_gas_price_wei":str(live_gas_price)})
    if registry and registry[0].lower()!=owner.lower(): missing.append("deployment registry owner mismatch")
    if registry and registry[3]:
     try:
