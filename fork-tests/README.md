@@ -14,7 +14,7 @@ This document describes the active production worker. Older multi-chain, cross-D
 
 The Morpho lane runs continuously on the Polygon new-head stream, with HTTP block polling fallback.
 
-1. Fetch Morpho Blue markets from the public Read API using persistent pagination cursors.
+1. Fetch the chain-wide Polygon Morpho Blue market feed using the documented cursor pagination; include listed and unlisted markets and classify every returned LLTV band locally.
 2. Rotate a bounded set of markets through the Morpho transaction/event indexer. Persist event cursors and known borrower addresses.
 3. Enumerate borrower positions through the public Read API with independent per-market cursors.
 4. Merge API positions and event-indexed borrowers.
@@ -22,21 +22,21 @@ The Morpho lane runs continuously on the Polygon new-head stream, with HTTP bloc
 6. Recompute health locally. API health is never execution authority.
 7. Persist current healthy/unhealthy status, API index block, verified Polygon block and evidence.
 
-The event indexer is required because the public Read API is not a complete market-wide health feed. The scanner does not claim complete borrower coverage from a bounded page.
+The event indexer is required because the public Read API is not a complete market-wide health feed. Market coverage advances through the complete cursor feed; borrower coverage remains page-bounded per market and is reported explicitly until each borrower cursor is exhausted.
 
 ## 3. Morpho opportunity planner
 
-For each fresh unhealthy candidate, the read-only planner:
+For the current unhealthy-position universe, the read-only planner builds a debt profile and ranks the largest dollar-denominated debt positions first. It does not compare raw token units across different assets. For each selected fresh unhealthy candidate, it:
 
 - recalculates debt shares and accrued assets;
-- tests multiple repay sizes (10%, 25%, 50%, 75%, 100% by default);
+- tests multiple repay sizes (5%, 10%, 25%, 50%, 75%, 100% by default);
 - computes collateral seizure using Morpho liquidation incentive math;
 - obtains exact-input Uniswap V3 quotes for direct, two-hop and bounded three-hop routes;
 - batches route quote calls through Polygon Multicall3, with individual-call fallback if Multicall is unavailable;
 - applies configured slippage;
-- estimates gas using a conservative 900,000-unit planning ceiling and current Polygon gas price;
-- converts gas cost into the debt token with direct/two-hop quotes;
-- rejects plans whose estimated net token or USD profit is not positive;
+- records indicative quote economics but leaves net profit unknown until final executor calldata is estimated and simulated;
+- prices final padded gas at the live Polygon fee quote and converts it to the debt token;
+- rejects any execution whose conservative post-gas net proceeds are not strictly positive. There is no fixed Gwei ceiling, arbitrary USD profit floor, margin floor, or configured trade gas-unit ceiling.
 - records every size and the best plan in Neon.
 
 A positive plan never approves a market. An operator must explicitly approve each market through the authenticated market-allowlist control; KRATOS verifies the live Morpho market ID, requires both token assets to be allowlisted, and submits the on-chain market permission. The contract independently enforces that market permission.
@@ -60,11 +60,11 @@ The contract does not discover borrowers, compute health, estimate USD gas or ch
 
 ## 5. Economic policy
 
-- Hard gas-price ceiling: 300 Gwei.
-- No fixed $5 Morpho profit threshold.
+- No fixed gas-price ceiling. Any positive live gas quote may be considered, but the complete gas cost is deducted from liquidation proceeds.
+- No arbitrary fixed-dollar profit threshold or percentage margin threshold.
 - No 1.5× profit-to-gas multiplier.
 - No Morpho flash-loan fee buffer.
-- The worker reserves the padded gas limit in its break-even estimate; the 20% gas-limit margin is not an additional profit multiple.
+- The worker reserves the padded, transaction-specific gas estimate in the break-even calculation; the 20% gas-limit margin is not an additional profit multiple.
 - The contract's `minProfit` is the estimated gas budget expressed in debt-token units plus one smallest token unit.
 - Exact `eth_estimateGas` and `eth_call` run against final calldata before signing.
 - Actual receipt gas and token profit are used for realised net USD accounting.
@@ -82,9 +82,9 @@ The contract does not discover borrowers, compute health, estimate USD gas or ch
 
 ## 7. Gas and RPC policy
 
-- All supported transaction adapters use the shared 300 Gwei ceiling.
+- Morpho liquidation has no fixed Gwei ceiling. The exact live fee quote is included in per-transaction profitability.
 - Read-only discovery uses configured Polygon RPC first and keyless public Polygon endpoints as fallback.
-- Multicall3 reduces the route-quote workload; the planner is bounded to one candidate per refresh.
+- Multicall3 reduces the route-quote workload; a configurable priority pool is ranked by current debt USD and the largest candidates are evaluated first.
 - Block polling fallback defaults to 5 seconds; Morpho analysis refresh defaults to 30 seconds.
 - No paid RPC key is required for the read-only Morpho pipeline.
 - A private transaction endpoint is required for the default execution path; public fallback is a deliberate opt-in and carries mempool exposure.
@@ -125,6 +125,9 @@ Control endpoints (all require `Authorization: Bearer <CONTROL_TOKEN>`):
 - `GET /morpho/execution-readiness` — full execution gate report.
 - `GET /morpho/market-allowlist` and `POST /morpho/market-allowlist` — inspect and explicitly change approved markets.
 - `POST /morpho/executor-pause` — pause or unpause; unpause is refused until the other readiness checks pass.
+
+
+**Existing deployment migration:** the previously deployed Morpho V1 bytecode contains an immutable 300 Gwei check. Source changes cannot remove a check already on-chain. The uncapped V2 source must be compiled, tested, explicitly deployed as a new address, verified, and have its market/token allowlists restored before execution above 300 Gwei is possible. The old contract must remain paused and must not be assumed to have the new policy.
 
 ## 10. Neon evidence tables
 

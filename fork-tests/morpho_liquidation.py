@@ -76,12 +76,30 @@ def _market_health_context(w3, morpho, market_id: bytes, params: tuple, block: i
             "accrued_borrow_assets": accrued, "oracle_price": price, "block": block}
 
 def _token_metadata(w3, address: str, block: int) -> dict:
-    token = w3.eth.contract(address=Web3.to_checksum_address(address), abi=ERC20_META_ABI)
-    try: symbol = token.functions.symbol().call(block_identifier=block)
-    except Exception: symbol = None
-    try: decimals = int(token.functions.decimals().call(block_identifier=block))
-    except Exception: decimals = None
-    return {"address":Web3.to_checksum_address(address),"symbol":symbol,"decimals":decimals}
+    checksum = Web3.to_checksum_address(address)
+    token = w3.eth.contract(address=checksum, abi=ERC20_META_ABI)
+    symbol = None
+    try:
+        symbol = token.functions.symbol().call(block_identifier=block)
+    except Exception:
+        # Some older ERC-20s expose symbol() as bytes32 rather than string.
+        try:
+            legacy = w3.eth.contract(address=checksum, abi=[{
+                "type":"function","name":"symbol","stateMutability":"view",
+                "inputs":[],"outputs":[{"name":"","type":"bytes32"}]
+            }])
+            raw = legacy.functions.symbol().call(block_identifier=block)
+            symbol = raw.rstrip(b"\x00").decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+        except Exception:
+            symbol = None
+    if isinstance(symbol, bytes):
+        symbol = symbol.rstrip(b"\x00").decode("utf-8", errors="replace")
+    symbol = str(symbol).strip() if symbol is not None else None
+    try:
+        decimals = int(token.functions.decimals().call(block_identifier=block))
+    except Exception:
+        decimals = None
+    return {"address":checksum,"symbol":symbol or None,"decimals":decimals}
 
 def _health_from_context(context: dict, params: tuple, position: tuple) -> tuple[bool, dict]:
     borrow_shares, collateral = int(position[1]), int(position[2])
@@ -133,6 +151,22 @@ CREATE INDEX IF NOT EXISTS morpho_candidates_status_idx
 CREATE TABLE IF NOT EXISTS morpho_scan_cursors (
  cursor_key text PRIMARY KEY, cursor_value text, updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS morpho_market_inventory (
+ market_id text PRIMARY KEY,
+ chain_id integer NOT NULL DEFAULT 137,
+ loan_token text,
+ collateral_token text,
+ oracle_address text,
+ irm_address text,
+ lltv_wad numeric(78,0),
+ lltv_tier text,
+ listed boolean,
+ api_payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+ first_seen_at timestamptz NOT NULL DEFAULT now(),
+ last_seen_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS morpho_market_inventory_tier_idx
+ ON morpho_market_inventory(chain_id,lltv_tier,last_seen_at DESC);
 CREATE TABLE IF NOT EXISTS morpho_market_allowlist (
  market_id text PRIMARY KEY, approved_at timestamptz NOT NULL DEFAULT now(),
  approved_by text NOT NULL DEFAULT 'operator', enabled boolean NOT NULL DEFAULT true
@@ -165,12 +199,13 @@ def _api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         raise ValueError("Morpho API returned a non-object response")
     return data
 
-def _markets(limit: int, cursor: str | None = None, lltv_min: int | None = None, lltv_max: int | None = None) -> tuple[list[dict[str, Any]], str | None]:
-    # Include listed and unlisted markets; independently paginate LLTV tiers.
-    params = {"chain_id": CHAIN_ID, "limit": min(1000, max(1, limit)), "sort_by": "lltv_wad", "sort_direction": "desc"}
-    if lltv_min is not None: params["lltv_wad_gte"] = str(lltv_min)
-    if lltv_max is not None: params["lltv_wad_lte"] = str(lltv_max)
-    if cursor: params["cursor"] = cursor
+def _markets(limit: int, cursor: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
+    # Use the documented chain-wide cursor feed. Do not filter by LLTV or listed
+    # status here: classify every returned market locally so lower-LLTV and
+    # unlisted markets are included in the research universe.
+    params = {"chain_id": CHAIN_ID, "limit": min(1000, max(1, limit))}
+    if cursor:
+        params["cursor"] = cursor
     payload = _api_get("/v0/blue/markets", params)
     page = payload.get("data") or []
     return [x for x in page if isinstance(x, dict)], payload.get("cursor")
@@ -210,6 +245,15 @@ def _set_cursor(store, key: str, value: str | None) -> None:
           VALUES(%s,%s,now()) ON CONFLICT(cursor_key) DO UPDATE SET
           cursor_value=EXCLUDED.cursor_value,updated_at=now()""", (key,value))
 
+def _market_inventory_count(store) -> int:
+    try:
+        with store.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM morpho_market_inventory WHERE chain_id=137")
+            return int(cur.fetchone()[0])
+    except Exception:
+        return 0
+
+
 def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     """Discover indexed borrowers and verify each position's current health on Polygon."""
     if os.getenv("ACTIVE_CHAIN", "polygon").lower() != "polygon":
@@ -217,26 +261,61 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     _ensure_schema(store)
     w3, rpc_source = connect_polygon_web3(timeout=15, require_code=(MORPHO_POLYGON, MULTICALL3))
     morpho = w3.eth.contract(address=MORPHO_POLYGON, abi=MORPHO_ABI)
-    market_limit = max(3, min(300, int(os.getenv("MORPHO_SCAN_MARKET_LIMIT", "120"))))
-    borrower_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_BORROWERS_PER_MARKET", "500"))))
-    tier_specs = [("medium",700_000_000_000_000_000,850_000_000_000_000_000),("high",850_000_000_000_000_000,900_000_000_000_000_000),("very_high",900_000_000_000_000_000,1_000_000_000_000_000_000)]
-    per_tier = max(1, market_limit // len(tier_specs))
-    markets_by_id = {}; next_market_cursors = {}
-    for tier_name, lower_lltv, upper_lltv in tier_specs:
-        tier_cursor = _get_cursor(store, "markets:" + tier_name)
-        tier_markets, next_cursor = _markets(per_tier, tier_cursor, lower_lltv, upper_lltv)
-        next_market_cursors[tier_name] = next_cursor
-        for row in tier_markets:
-            market_key = _market_identifier(row)
-            if market_key:
-                row["_kratos_lltv_tier"] = tier_name
-                markets_by_id[market_key] = row
+    market_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_MARKET_LIMIT", "300"))))
+    borrower_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_BORROWERS_PER_MARKET", "1000"))))
+    tier_specs = [
+        ("very_low",0,500_000_000_000_000_000),
+        ("low",500_000_000_000_000_000,650_000_000_000_000_000),
+        ("medium_low",650_000_000_000_000_000,700_000_000_000_000_000),
+        ("medium",700_000_000_000_000_000,850_000_000_000_000_000),
+        ("high",850_000_000_000_000_000,900_000_000_000_000_000),
+        ("very_high",900_000_000_000_000_000,1_000_000_000_000_000_001),
+    ]
+    markets_cursor = _get_cursor(store, "markets:all")
+    market_rows, next_market_cursor = _markets(market_limit, markets_cursor)
+    markets_by_id = {}
+    for row in market_rows:
+        market_key = _market_identifier(row)
+        if not market_key:
+            continue
+        try:
+            lltv = int(row.get("lltv_wad") or 0)
+        except (TypeError, ValueError):
+            lltv = 0
+        tier_name = next((name for name,lower,upper in tier_specs if lower <= lltv < upper), "unknown")
+        row["_kratos_lltv_tier"] = tier_name
+        markets_by_id[market_key] = row
     markets = list(markets_by_id.values())
+    with store.connect() as conn:
+        for row in markets:
+            import re
+            raw_id = _market_identifier(row)
+            match = re.search(r"0x[0-9a-fA-F]{64}", raw_id)
+            market_id = match.group(0).lower() if match else ""
+            if not market_id:
+                continue
+            try:
+                lltv_wad = int(row.get("lltv_wad") or 0)
+            except (TypeError, ValueError):
+                lltv_wad = None
+            conn.execute("""INSERT INTO morpho_market_inventory
+              (market_id,chain_id,loan_token,collateral_token,oracle_address,irm_address,
+               lltv_wad,lltv_tier,listed,api_payload,last_seen_at)
+              VALUES(%s,137,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,now())
+              ON CONFLICT(market_id) DO UPDATE SET
+               loan_token=EXCLUDED.loan_token,collateral_token=EXCLUDED.collateral_token,
+               oracle_address=EXCLUDED.oracle_address,irm_address=EXCLUDED.irm_address,
+               lltv_wad=EXCLUDED.lltv_wad,lltv_tier=EXCLUDED.lltv_tier,
+               listed=EXCLUDED.listed,api_payload=EXCLUDED.api_payload,last_seen_at=now()""",
+              (market_id,row.get("loan_token"),row.get("collateral_token"),
+               row.get("oracle_address"),row.get("irm_address"),lltv_wad,
+               row.get("_kratos_lltv_tier"),row.get("listed"),
+               json.dumps(row,sort_keys=True,default=str)))
     block = w3.eth.block_number
     seen = verified = unhealthy = errors = market_skips = markets_processed = 0
     event_errors = 0
     event_indexers = []
-    event_market_limit = max(1,min(30,int(os.getenv("MORPHO_EVENT_MARKET_LIMIT","10"))))
+    event_market_limit = max(1,min(100,int(os.getenv("MORPHO_EVENT_MARKET_LIMIT","30"))))
     event_market_index = int(_get_cursor(store,"event_market_index") or 0)
     selected_event_markets = []
     if markets:
@@ -281,8 +360,8 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             loan_meta = _token_metadata(w3, params[0], block)
             collateral_meta = _token_metadata(w3, params[1], block)
             for meta in (loan_meta, collateral_meta):
-                if meta.get("decimals") is None or not 0 <= int(meta["decimals"]) <= 36:
-                    raise RuntimeError("token decimals missing or unsupported")
+                if not meta.get("symbol") or meta.get("decimals") is None or not 0 <= int(meta["decimals"]) <= 36:
+                    raise RuntimeError("token symbol/decimals missing or unsupported")
                 if not w3.eth.get_code(Web3.to_checksum_address(meta["address"]), block_identifier=block):
                     raise RuntimeError("token has no Polygon bytecode")
             merged = {}
@@ -379,11 +458,18 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             store.artifact(run_id, artifact_type, f"{market_id}.json",
                            json.dumps({"market_id":market_id,"error":type(exc).__name__,"message":message[:500]}))
     if markets_processed + market_skips > 0:
-        for tier_name, next_cursor in next_market_cursors.items():
-            _set_cursor(store, "markets:" + tier_name, next_cursor)
+        # Advance one cursor over the complete chain-wide market universe.
+        _set_cursor(store, "markets:all", next_market_cursor)
     return {"ok": markets_processed > 0 or not markets, "chain_id":137, "block_number":block,
         "rpc_source": "configured" if rpc_source == (os.getenv("POLYGON_RPC_URL") or "").strip() else "public_fallback",
-        "markets_scanned":len(markets), "markets_processed":markets_processed,"market_tiers":{name:sum(1 for m in markets if m.get("_kratos_lltv_tier")==name) for name,_,_ in tier_specs},"borrower_page_size":borrower_limit,
+        "markets_scanned":len(markets), "markets_processed":markets_processed,
+        "market_tiers":{name:sum(1 for m in markets if m.get("_kratos_lltv_tier")==name) for name,_,_ in tier_specs},
+        "market_tier_unknown":sum(1 for m in markets if m.get("_kratos_lltv_tier")=="unknown"),
+        "market_page_limit":market_limit,"market_page_cursor_present":bool(next_market_cursor),
+        "market_scan_cycle_complete":next_market_cursor is None,
+        "market_scope":"all Polygon Morpho Blue markets returned by chain_id=137 cursor feed; listed and unlisted; full LLTV range",
+        "market_inventory_total":_market_inventory_count(store),
+        "borrower_page_size":borrower_limit,
         "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
         "market_errors":errors, "market_skips":market_skips, "event_index_errors":event_errors,
         "event_markets_indexed":len(event_indexers),

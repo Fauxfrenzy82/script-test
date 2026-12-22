@@ -12,7 +12,7 @@ class MorphoPublicApiTests(unittest.TestCase):
         self.assertEqual(len(markets),1)
         self.assertEqual(cursor,"next-page")
         self.assertEqual(api.call_args.args[0],"/v0/blue/markets")
-        self.assertEqual(api.call_args.args[1],{"chain_id":137,"limit":100,"sort_by":"lltv_wad","sort_direction":"desc","cursor":"previous-page"})
+        self.assertEqual(api.call_args.args[1],{"chain_id":137,"limit":100,"cursor":"previous-page"})
 
     def test_borrower_page_preserves_indexed_block_and_cursor(self):
         market_id="0x"+"cd"*32
@@ -28,13 +28,11 @@ class MorphoPublicApiTests(unittest.TestCase):
         market_id="0x"+"ef"*32
         self.assertEqual(_market_identifier({"market_id":market_id,"id":"wrong"}),market_id)
 
-    def test_market_discovery_accepts_lltv_tier_bounds(self):
-        with patch("morpho_liquidation._api_get", return_value={"data": [], "cursor": None}) as api:
-            _markets(40, None, 700_000_000_000_000_000, 850_000_000_000_000_000)
+    def test_market_discovery_uses_unfiltered_chain_wide_cursor_feed(self):
+        with patch("morpho_liquidation._api_get", return_value={"data": [], "cursor": "next"}) as api:
+            _markets(300, "cursor-1")
         self.assertEqual(api.call_args.args[1], {
-            "chain_id": 137, "limit": 40, "sort_by": "lltv_wad",
-            "sort_direction": "desc", "lltv_wad_gte": "700000000000000000",
-            "lltv_wad_lte": "850000000000000000",
+            "chain_id": 137, "limit": 300, "cursor": "cursor-1",
         })
 
 

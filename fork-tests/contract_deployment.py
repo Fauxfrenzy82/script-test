@@ -206,6 +206,16 @@ def _existing_verified_deployment(store, kind, w3):
     code_hash=Web3.keccak(code).hex()
     if str(row[3]).lower().removeprefix("0x")!=code_hash.lower().removeprefix("0x"):
         raise DeploymentError("Existing verified deployment bytecode hash mismatch; refusing duplicate deployment")
+    if kind == MORPHO:
+        # V1 exposed MAX_GAS_PRICE_WEI as a public constant and hard-reverted
+        # liquidations over 300 Gwei. That immutable bytecode cannot be patched.
+        selector = Web3.keccak(text="MAX_GAS_PRICE_WEI()")[:4]
+        try:
+            legacy_value = w3.eth.call({"to":address,"data":selector})
+            if len(legacy_value) >= 32 and int.from_bytes(legacy_value[-32:],"big") > 0:
+                return None  # Explicit confirmed deployment may install uncapped V2.
+        except Exception:
+            pass
     return {"ok":True,"status":"already_verified","contract":TARGETS[kind]["contract"],
             "chain_id":137,"address":address,"owner":row[1],"transaction_hash":row[2],
             "block_number":row[4],"runtime_bytecode_bytes":len(code),"runtime_bytecode_hash":code_hash}

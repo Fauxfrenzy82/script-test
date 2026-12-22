@@ -400,7 +400,7 @@ def _morpho_liquidation_layer(run_id, network=None):
                 "execution": {"enabled": False, "broadcast": False},
                 "profit_milestone": morpho_profit_milestone(STORE)}
     planner = plan_morpho_liquidations(
-        STORE, run_id, limit=int(os.getenv("MORPHO_PLANNER_CANDIDATE_LIMIT", "50"))
+        STORE, run_id, limit=int(os.getenv("MORPHO_PLANNER_CANDIDATE_LIMIT", "100"))
     )
     execution = execute_morpho_candidates(STORE, limit=int(os.getenv("MORPHO_EXECUTION_BATCH_LIMIT", "50")))
     execution_ok = execution.get("ok") is not False

@@ -287,8 +287,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   "uniswapFee":0,"deadline":deadline,"swapPath":swap_path}
  fee_data=live_polygon_fee_data(w3)
  gas_price=int(fee_data["gas_price_wei"])
- max_gas_price=max_gas_price_wei()
- if max_gas_price<=0 or gas_price>max_gas_price: return {"status":"skip","reason":"Polygon gas price exceeds the hard 300 Gwei ceiling or configured lower cap"}
+ if gas_price<=0: return {"status":"skip","reason":"live Polygon fee quote is missing or invalid"}
  if executor.functions.owner().call().lower()!=account.address.lower():
   return {"status":"skip","reason":"signer is not executor owner"}
  if executor.functions.paused().call():
@@ -308,8 +307,6 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  except Exception as exc:
   return {"status":"skip","reason":"gas estimation failed: "+type(exc).__name__}
  gas_limit=estimated+estimated//5
- max_gas_units=int(os.getenv("MORPHO_MAX_GAS_UNITS","900000"))
- if gas_limit>max_gas_units: return {"status":"skip","reason":"gas estimate exceeds configured cap"}
  # Reserve the padded gas limit itself; this is a gas ceiling, not a profit multiplier.
  gas_cost_native=gas_limit*gas_price
  wallet_gas_required=gas_cost_native
@@ -334,14 +331,6 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   return {"status":"skip","reason":"conservative net profit is not positive after gas",
           "estimated_net_profit_usd":str(Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd)}
  estimated_net_profit_usd=Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd
- minimum_profit_usd=Decimal(os.getenv("MORPHO_MIN_NET_PROFIT_USD","0.01"))
- minimum_margin_bps=max(0,min(10000,int(os.getenv("MORPHO_MIN_NET_MARGIN_BPS","25"))))
- repay_notional_usd=Decimal(repay_assets)/Decimal(10**debt_decimals)*debt_usd
- required_net_usd=max(minimum_profit_usd,repay_notional_usd*Decimal(minimum_margin_bps)/Decimal(10000))
- if estimated_net_profit_usd < required_net_usd:
-  return {"status":"skip","reason":"net profit below configured economic minimum",
-          "estimated_net_profit_usd":str(estimated_net_profit_usd),"minimum_net_profit_usd":str(required_net_usd),
-          "minimum_profit_floor_usd":str(minimum_profit_usd),"minimum_margin_bps":minimum_margin_bps}
  provisional["minProfit"]=required_profit
  call=executor.functions.executeLiquidation(provisional)
  try:
@@ -350,8 +339,6 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  except Exception as exc:
   return {"status":"skip","reason":"final calldata gas estimation failed: "+type(exc).__name__}
  final_gas_limit=final_estimated+final_estimated//5
- if final_gas_limit>max_gas_units:
-  return {"status":"skip","reason":"final calldata gas estimate exceeds configured cap","gas_estimate":final_estimated}
  if final_gas_limit!=gas_limit:
   gas_limit=final_gas_limit
   gas_cost_native=gas_limit*gas_price
@@ -370,11 +357,6 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   if conservative_net_token<=0:
    return {"status":"skip","reason":"final gas estimate removes all conservative net profit"}
   estimated_net_profit_usd=Decimal(conservative_net_token)/Decimal(10**debt_decimals)*debt_usd
-  repay_notional_usd=Decimal(repay_assets)/Decimal(10**debt_decimals)*debt_usd
-  required_net_usd=max(minimum_profit_usd,repay_notional_usd*Decimal(minimum_margin_bps)/Decimal(10000))
-  if estimated_net_profit_usd<required_net_usd:
-   return {"status":"skip","reason":"final gas estimate puts net profit below economic minimum",
-           "estimated_net_profit_usd":str(estimated_net_profit_usd),"minimum_net_profit_usd":str(required_net_usd)}
   provisional["minProfit"]=gas_cost_debt+1
   call=executor.functions.executeLiquidation(provisional)
  tx.update({"gas":gas_limit})
@@ -781,11 +763,6 @@ def morpho_execution_readiness(store,require_execution_enabled=True,require_priv
   missing.append("Polygon private transaction submission: "+private_status["reason"])
  if not key: missing.append("Polygon signer key")
  if not address: missing.append("deployed Morpho executor address")
- if max_gas_price_wei()<=0: missing.append("positive gas-price ceiling (maximum 300 Gwei)")
- try:
-  if int(os.getenv("MORPHO_MAX_GAS_UNITS","900000"))<=0: missing.append("positive MORPHO_MAX_GAS_UNITS")
- except ValueError:
-  missing.append("numeric MORPHO_MAX_GAS_UNITS")
  try:
   if not 10<=int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","100"))<=500: missing.append("slippage must be 10-500 bps")
   if not 100<=int(os.getenv("MORPHO_REPAY_BPS","2000"))<=10000: missing.append("repay fraction must be 100-10000 bps")
@@ -815,6 +792,17 @@ def morpho_execution_readiness(store,require_execution_enabled=True,require_priv
    morpho=executor.functions.morpho().call()
    router=executor.functions.swapRouter().call()
    paused=executor.functions.paused().call()
+   legacy_gas_cap = None
+   try:
+    selector=Web3.keccak(text="MAX_GAS_PRICE_WEI()")[:4]
+    raw_cap=w3.eth.call({"to":address,"data":selector})
+    if len(raw_cap)>=32:
+     value=int.from_bytes(raw_cap[-32:],"big")
+     legacy_gas_cap=value if value>0 else None
+   except Exception:
+    pass
+   if legacy_gas_cap is not None:
+    missing.append("deployed executor has immutable legacy gas-price ceiling: "+str(legacy_gas_cap)+" wei; deploy verified uncapped v2 before trading above it")
    if registry and registry[0].lower()!=owner.lower(): missing.append("deployment registry owner mismatch")
    if registry and registry[3]:
     try:

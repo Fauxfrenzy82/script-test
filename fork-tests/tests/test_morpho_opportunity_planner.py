@@ -39,21 +39,22 @@ class MorphoPlannerPriceTests(unittest.TestCase):
         self.assertEqual(quote.call_args.args[4], 10**16)
 
 
-    def test_high_live_gas_blocks_execution_but_not_research(self):
+    def test_high_live_gas_does_not_block_economic_eligibility(self):
         gate = planner._execution_gas_gate(394_726_492_977, 300_000_000_000)
-        self.assertFalse(gate["eligible"])
+        self.assertTrue(gate["eligible"])
+        self.assertIsNone(gate["gas_price_cap_wei"])
+        self.assertEqual(gate["policy"], "no_fixed_gas_price_ceiling; net_profitability_only")
         self.assertTrue(gate["research_continues"])
         self.assertFalse(gate["broadcast"])
-        self.assertIn("research continues", gate["reason"])
 
-    def test_live_gas_below_execution_ceiling_is_eligible(self):
-        gate = planner._execution_gas_gate(80_000_000_000, 300_000_000_000)
+    def test_very_high_live_gas_is_still_eligible_for_profitability_testing(self):
+        gate = planner._execution_gas_gate(5_000_000_000_000, 1)
         self.assertTrue(gate["eligible"])
         self.assertTrue(gate["research_continues"])
         self.assertFalse(gate["broadcast"])
 
-    def test_zero_gas_ceiling_fails_closed_for_execution(self):
-        gate = planner._execution_gas_gate(1, 0)
+    def test_invalid_zero_fee_quote_is_not_eligible(self):
+        gate = planner._execution_gas_gate(0, None)
         self.assertFalse(gate["eligible"])
         self.assertTrue(gate["research_continues"])
 
