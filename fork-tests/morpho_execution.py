@@ -240,7 +240,7 @@ def _candidate_status(store, market_id: str, borrower: str, status: str) -> None
   conn.execute("UPDATE morpho_liquidation_candidates SET status=%s,observed_at=now() WHERE market_id=%s AND borrower_address=%s",
                (status,market_id,borrower))
 
-def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,position,repay_bps=None,allow_broadcast=False):
+def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,position,repay_bps=None,allow_broadcast=False,planned_route=None):
  market_bytes=bytes.fromhex(market_id[2:])
  params=tuple(morpho.functions.idToMarketParams(market_bytes).call())
  state,borrow_assets=_accrued_market(w3,morpho,market_bytes,params)
@@ -279,7 +279,18 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
   return {"status":"skip","reason":"loan or collateral token has no Polygon bytecode"}
  debt_usd=_price_usd(debt)
  native_usd=_price_usd(WMATIC)
- collateral_quote,swap_path,swap_fees,swap_quote_gas,swap_tokens=_best_route_quote(w3,quoter,coll,debt,seized)
+ if planned_route and planned_route.get("swap_path"):
+  raw_path=str(planned_route["swap_path"])
+  swap_path=bytes.fromhex(raw_path.removeprefix("0x"))
+  raw_tokens=planned_route.get("swap_route_tokens") or planned_route.get("swap_tokens") or []
+  swap_tokens=[Web3.to_checksum_address(token) for token in raw_tokens]
+  swap_fees=tuple(int(fee) for fee in (planned_route.get("swap_route_fee_tiers") or planned_route.get("swap_fees") or []))
+  if len(swap_tokens)<2 or swap_tokens[0].lower()!=coll.lower() or swap_tokens[-1].lower()!=debt.lower():
+   raise RuntimeError("planned route endpoints do not match the live market tokens")
+  quote_result=quoter.functions.quoteExactInput(swap_path,int(seized)).call()
+  collateral_quote=int(quote_result[0]); swap_quote_gas=int(quote_result[3])
+ else:
+  collateral_quote,swap_path,swap_fees,swap_quote_gas,swap_tokens=_best_route_quote(w3,quoter,coll,debt,seized)
  slippage_bps=max(10,min(500,int(os.getenv("MORPHO_MAX_SLIPPAGE_BPS","100"))))
  amount_out_min=collateral_quote*(10000-slippage_bps)//10000
  # Flash principal must cover Morpho's rounded-up repayment amount.
@@ -316,16 +327,14 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  wallet_gas_required=gas_cost_native
  if w3.eth.get_balance(account.address) < wallet_gas_required:
   return {"status":"skip","reason":"insufficient POL balance for the estimated transaction gas"}
+ gas_cost_usd=(Decimal(gas_cost_native)/Decimal(10**18))*native_usd
  if debt.lower()==WMATIC.lower():
   gas_cost_debt=gas_cost_native
-  gas_cost_path=b""
  else:
-  gas_cost_debt,gas_cost_path,gas_cost_fees,gas_quote_gas,gas_cost_route_tokens=_best_route_quote(
-   w3,quoter,WMATIC,debt,gas_cost_native,allow_three_hop=False
-  )
- if debt.lower()!=WMATIC.lower():
-  gas_cost_debt=(int(gas_cost_debt)*10000 + (10000-slippage_bps)-1)//(10000-slippage_bps)
- gas_cost_usd=(Decimal(gas_cost_native)/Decimal(10**18))*native_usd
+  if debt_usd<=0:
+   return {"status":"skip","reason":"debt-token USD price unavailable for gas-cost conversion"}
+  gas_cost_debt=int((gas_cost_usd/debt_usd*Decimal(10**debt_decimals)).to_integral_value(rounding=ROUND_CEILING))
+ gas_cost_path=b""
  # Morpho Blue native flash loans are fee-free. Require only estimated gas coverage
  # plus one debt-token base unit, not an arbitrary USD profit floor or multiplier.
  required_profit=gas_cost_debt+1
@@ -346,15 +355,14 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  if final_gas_limit!=gas_limit:
   gas_limit=final_gas_limit
   gas_cost_native=gas_limit*gas_price
+  gas_cost_usd=(Decimal(gas_cost_native)/Decimal(10**18))*native_usd
   if debt.lower()==WMATIC.lower():
    gas_cost_debt=gas_cost_native
-   gas_cost_path=b""
   else:
-   gas_cost_debt,gas_cost_path,gas_cost_fees,gas_quote_gas,gas_cost_route_tokens=_best_route_quote(
-    w3,quoter,WMATIC,debt,gas_cost_native,allow_three_hop=False
-   )
-   gas_cost_debt=(int(gas_cost_debt)*10000+(10000-slippage_bps)-1)//(10000-slippage_bps)
-  gas_cost_usd=(Decimal(gas_cost_native)/Decimal(10**18))*native_usd
+   if debt_usd<=0:
+    return {"status":"skip","reason":"debt-token USD price unavailable for final gas-cost conversion"}
+   gas_cost_debt=int((gas_cost_usd/debt_usd*Decimal(10**debt_decimals)).to_integral_value(rounding=ROUND_CEILING))
+  gas_cost_path=b""
   if w3.eth.get_balance(account.address)<gas_cost_native:
    return {"status":"skip","reason":"insufficient POL balance for final gas estimate"}
   conservative_net_token=amount_out_min-flash_amount-gas_cost_debt
