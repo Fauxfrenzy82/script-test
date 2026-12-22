@@ -200,7 +200,12 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
     # Read their factory and ERC1155 token ID, then fingerprint the factory
     # and probe common ERC1155 metadata/custody interfaces.
     factory_raw = _asset_call(w3, token, "factory()", block=block)
+    multi_token_raw = _asset_call(w3, token, "multiToken()", block=block)
     token_id_raw = _asset_call(w3, token, "tokenId()", block=block)
+    wrapped_multi_token = (
+        Web3.to_checksum_address("0x" + multi_token_raw[-20:].hex())
+        if multi_token_raw and len(multi_token_raw) >= 32 else None
+    )
     wrapped_factory = (
         Web3.to_checksum_address("0x" + factory_raw[-20:].hex())
         if factory_raw and len(factory_raw) >= 32 else None
@@ -210,6 +215,7 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
         if token_id_raw and len(token_id_raw) >= 32 else None
     )
     result["wrapped1155_factory"] = wrapped_factory
+    result["wrapped1155_multi_token"] = wrapped_multi_token
     result["wrapped1155_token_id"] = str(wrapped_token_id) if wrapped_token_id is not None else None
     if wrapped_factory and int(wrapped_factory, 16) != 0:
         factory_code = bytes(w3.eth.get_code(wrapped_factory, block_identifier=block))
@@ -284,8 +290,80 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
                 if supply_raw and len(supply_raw) >= 32 else None
             )
         result["wrapped1155_factory_diagnostic"] = factory_diag
+
+        if wrapped_multi_token and int(wrapped_multi_token, 16) != 0 and wrapped_token_id is not None:
+            multi_code = bytes(w3.eth.get_code(wrapped_multi_token, block_identifier=block))
+            multi_diag: dict[str, Any] = {
+                "address": wrapped_multi_token,
+                "code_bytes": len(multi_code),
+                "code_hash": Web3.keccak(multi_code).hex() if multi_code else None,
+                "runtime_code_hex": multi_code.hex() if multi_code else None,
+            }
+            interface_raw = _asset_call(
+                w3, wrapped_multi_token, "supportsInterface(bytes4)",
+                bytes.fromhex("d9b67a26") + bytes(28), block
+            )
+            multi_diag["supports_erc1155_interface"] = (
+                bool(int.from_bytes(interface_raw[-32:], "big"))
+                if interface_raw and len(interface_raw) >= 32 else None
+            )
+            uri_raw = _asset_call(
+                w3, wrapped_multi_token, "uri(uint256)",
+                wrapped_token_id.to_bytes(32, "big"), block
+            )
+            multi_diag["uri_for_token_id"] = _decode_optional_erc20_text(uri_raw) if uri_raw else None
+            for label, account in (("factory", wrapped_factory), ("morpho", MORPHO)):
+                balance_raw = _asset_call(
+                    w3, wrapped_multi_token, "balanceOf(address,uint256)",
+                    bytes(12) + bytes.fromhex(Web3.to_checksum_address(account)[2:])
+                    + wrapped_token_id.to_bytes(32, "big"), block
+                )
+                multi_diag[label + "_erc1155_balance"] = (
+                    str(int.from_bytes(balance_raw[-32:], "big"))
+                    if balance_raw and len(balance_raw) >= 32 else None
+                )
+            multi_supply_raw = _asset_call(
+                w3, wrapped_multi_token, "totalSupply(uint256)",
+                wrapped_token_id.to_bytes(32, "big"), block
+            )
+            multi_diag["erc1155_total_supply_for_id"] = (
+                str(int.from_bytes(multi_supply_raw[-32:], "big"))
+                if multi_supply_raw and len(multi_supply_raw) >= 32 else None
+            )
+            result["wrapped1155_multi_token_diagnostic"] = multi_diag
+
+            # Simulate unwrap from Morpho's current wrapper-token balance. eth_call
+            # executes the complete factory burn + ERC1155 transfer without persisting it.
+            try:
+                unwrap_selector = Web3.keccak(
+                    text="unwrap(address,uint256,uint256,address,bytes)"
+                )[:4]
+                unwrap_args = (
+                    bytes(12) + bytes.fromhex(wrapped_multi_token[2:])
+                    + wrapped_token_id.to_bytes(32, "big")
+                    + (1).to_bytes(32, "big")
+                    + bytes(12) + bytes.fromhex("000000000000000000000000000000000000dEaD")
+                    + (160).to_bytes(32, "big") + bytes(32)
+                )
+                w3.eth.call(
+                    {"from": Web3.to_checksum_address(MORPHO),
+                     "to": wrapped_factory,
+                     "data": unwrap_selector + unwrap_args,
+                     "gas": 600000},
+                    block_identifier=block,
+                )
+                result["wrapped1155_unwrap_dry_run"] = "success"
+            except Exception as unwrap_exc:
+                result["wrapped1155_unwrap_dry_run"] = "reverted"
+                result["wrapped1155_unwrap_error_type"] = type(unwrap_exc).__name__
+                result["wrapped1155_unwrap_error"] = redact_secrets(unwrap_exc)[:240]
+        else:
+            result["wrapped1155_multi_token_diagnostic"] = None
+            result["wrapped1155_unwrap_dry_run"] = "missing_factory_or_multitoken_metadata"
     else:
         result["wrapped1155_factory_diagnostic"] = None
+        result["wrapped1155_multi_token_diagnostic"] = None
+        result["wrapped1155_unwrap_dry_run"] = "missing_factory_or_multitoken_metadata"
 
     # Check the custody contract's balance and dry-run a one-unit transfer
     # from Morpho to a burn address. eth_call is non-persistent: it cannot move
