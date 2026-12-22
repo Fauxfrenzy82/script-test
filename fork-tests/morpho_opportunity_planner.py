@@ -438,7 +438,17 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                                      "gas_cost_usd":str(gas_cost_usd) if gas_cost_usd is not None else None,
                                      "evidence":evidence})
             if market_plans:
-                best = max(market_plans,key=lambda x:Decimal(x["gross_profit_usd"]))
+                # Select the best size by estimated NET return after live gas,
+                # not by gross quote output. Unpriced gas is never treated as
+                # zero-cost or as a positive-net opportunity.
+                best = max(
+                    market_plans,
+                    key=lambda x: (
+                        Decimal(x["estimated_net_profit_usd"])
+                        if x.get("estimated_net_profit_usd") is not None
+                        else Decimal("-Infinity")
+                    )
+                )
                 plans.append({"market_id":market_id,"borrower":borrower,"best_size":best,
                               "debt_notional_usd":str(Decimal(current_debt) / Decimal(10**debt_decimals) * debt_usd),
                               "sizes_tested":len(market_plans)})
