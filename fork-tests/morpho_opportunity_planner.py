@@ -455,6 +455,114 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
     return result
 
 
+
+def _inspect_historical_liquidations(w3, store, block: int) -> list[dict[str, Any]]:
+    """Read prior liquidations in the four target markets to recover real routes."""
+    try:
+        with store.connect() as conn:
+            rows = conn.execute("""
+                SELECT DISTINCT ON (tx_hash)
+                    tx_hash,market_id,event_created_at,borrower_address,
+                    event_data->>'caller_address' AS liquidator_address,
+                    event_data->>'repaid_assets' AS repaid_assets,
+                    event_data->>'seized_assets' AS seized_assets,
+                    event_data->>'bad_debt_assets' AS bad_debt_assets
+                FROM morpho_market_events
+                WHERE event_type='liquidate' AND lower(market_id)=ANY(%s)
+                ORDER BY tx_hash,event_created_at DESC
+                LIMIT 16
+            """, (list(FORENSIC_TARGET_MARKET_IDS),)).fetchall()
+    except Exception as exc:
+        return [{"status": "event_query_failed", "error": type(exc).__name__}]
+
+    transfer_topic = bytes(Web3.keccak(text="Transfer(address,address,uint256)"))
+    target_tokens = set(FORENSIC_TARGET_COLLATERALS)
+    debt_tokens = {
+        "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",  # Polygon USDC.e
+        "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",  # native USDC
+    }
+    results = []
+    seen = set()
+    for row in rows:
+        tx_hash = str(row[0] or "")
+        if not tx_hash or tx_hash.lower() in seen:
+            continue
+        seen.add(tx_hash.lower())
+        item: dict[str, Any] = {
+            "tx_hash": tx_hash, "market_id": str(row[1]).lower(),
+            "event_timestamp": int(row[2]) if row[2] else None,
+            "borrower": row[3], "liquidator": row[4],
+            "repaid_assets_raw": row[5], "seized_assets_raw": row[6],
+            "bad_debt_assets_raw": row[7],
+        }
+        try:
+            tx = w3.eth.get_transaction(tx_hash)
+            receipt = w3.eth.get_transaction_receipt(tx_hash)
+            tx_block = int(tx["blockNumber"])
+            tx_to = tx.get("to")
+            tx_from = tx.get("from")
+            tx_input = bytes(tx.get("input") or b"")
+            item.update({
+                "tx_from": tx_from, "tx_to": tx_to,
+                "tx_input_selector": "0x" + tx_input[:4].hex() if len(tx_input) >= 4 else None,
+                "tx_input_hex": "0x" + tx_input.hex()[:8192],
+                "tx_block": tx_block,
+                "tx_value_wei": str(int(tx.get("value") or 0)),
+                "tx_gas_limit": int(tx.get("gas") or 0),
+                "tx_gas_price_wei": str(int(tx.get("gasPrice") or tx.get("maxFeePerGas") or 0)),
+                "receipt_status": int(receipt.get("status", 0)),
+                "gas_used": int(receipt.get("gasUsed", 0)),
+                "effective_gas_price_wei": str(int(receipt.get("effectiveGasPrice") or 0)),
+                "receipt_log_count": len(receipt.get("logs", [])),
+            })
+            for label, address in (("tx_to", tx_to), ("liquidator", row[4])):
+                if not address:
+                    continue
+                try:
+                    code = bytes(w3.eth.get_code(
+                        Web3.to_checksum_address(address), block_identifier=tx_block
+                    ))
+                    item[label + "_code_bytes"] = len(code)
+                    item[label + "_code_hash"] = Web3.keccak(code).hex() if code else None
+                except Exception:
+                    item[label + "_code_bytes"] = None
+                    item[label + "_code_hash"] = None
+
+            transfers = []
+            for log in receipt.get("logs", []):
+                topics = log.get("topics") or []
+                if len(topics) < 3 or bytes(topics[0]) != transfer_topic:
+                    continue
+                token_address = str(log.get("address") or "").lower()
+                try:
+                    from_address = Web3.to_checksum_address("0x" + bytes(topics[1])[-20:].hex())
+                    to_address = Web3.to_checksum_address("0x" + bytes(topics[2])[-20:].hex())
+                    amount = int.from_bytes(bytes(log.get("data") or b""), "big")
+                except Exception:
+                    continue
+                transfers.append({
+                    "token": token_address, "from": from_address, "to": to_address,
+                    "amount_raw": str(amount),
+                    "is_target_collateral": token_address in target_tokens,
+                    "is_debt_asset": token_address in debt_tokens,
+                })
+                if len(transfers) >= 40:
+                    break
+            item["erc20_transfers"] = transfers
+            item["target_collateral_transfers"] = [
+                transfer for transfer in transfers if transfer["is_target_collateral"]
+            ]
+            item["debt_asset_transfers"] = [
+                transfer for transfer in transfers if transfer["is_debt_asset"]
+            ]
+            item["status"] = "inspected"
+        except Exception as exc:
+            item["status"] = "transaction_inspection_failed"
+            item["error"] = type(exc).__name__
+        results.append(item)
+    return results
+
+
 def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int | None = None) -> dict[str, Any]:
     # Compatibility helper for callers/tests. The supplied legacy cap is ignored.
     eligible = int(gas_price_wei) > 0
@@ -487,6 +595,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
         "research_continues": True, "broadcast": False,
     }
     execution_gas_eligible = True
+    historical_liquidation_diagnostics = _inspect_historical_liquidations(w3, store, block)
     morpho = w3.eth.contract(address=MORPHO, abi=MORPHO_ABI)
     quoter = w3.eth.contract(address=QUOTER_V2, abi=QUOTER_ABI)
     # Exact gas is estimated from final executor calldata in morpho_execution.py.
