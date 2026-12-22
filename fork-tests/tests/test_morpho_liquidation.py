@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from morpho_liquidation import _market_identifier
+from morpho_liquidation import _market_identifier, _validate_token_metadata
 from morpho_liquidation import _truth, _market_params, CHAIN_ID, MORPHO_POLYGON
 from morpho_execution import liquidation_incentive_factor_wad, shares_to_assets_up, seized_assets_for_repay, flash_loan_amount
 
@@ -49,6 +49,22 @@ class MorphoLiquidationTests(unittest.TestCase):
         for value in ("0", "false", "no", ""):
             with patch.dict(os.environ, {"KRATOS_MORPHO_EXECUTION_ENABLED": value}, clear=True):
                 self.assertFalse(_truth("KRATOS_MORPHO_EXECUTION_ENABLED"))
+
+    def test_token_metadata_allows_missing_symbol_with_valid_decimals(self):
+        result = _validate_token_metadata({"address":"0x"+"11"*20,"symbol":None,"decimals":18})
+        self.assertTrue(result["symbol_present"] is False)
+        self.assertEqual(result["metadata_status"],"symbol_unknown")
+        self.assertEqual(result["decimals"],18)
+
+    def test_token_metadata_allows_zero_decimal_erc20(self):
+        result = _validate_token_metadata({"address":"0x"+"11"*20,"symbol":"UNIT0","decimals":0})
+        self.assertTrue(result["symbol_present"])
+        self.assertEqual(result["decimals"],0)
+
+    def test_token_metadata_requires_readable_supported_decimals(self):
+        for value in (None,"missing",-1,37):
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                _validate_token_metadata({"address":"0x"+"11"*20,"symbol":"TOKEN","decimals":value})
 
 if __name__ == "__main__":
     unittest.main()
