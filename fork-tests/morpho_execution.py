@@ -388,6 +388,7 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
           "all_in_repay_plus_gas_cost_usd":str(all_in_cost_usd),
           "gas_cost_usd":str(gas_cost_usd),"gas_cost_native":str(gas_cost_native),
           "gas_cost_debt_token":str(gas_cost_debt),
+          "gas_cost_conversion_method":"live_POL_USD_to_debt_USD_price_ratio",
           "gas_limit":gas_limit,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
           "repay_shares":repay_shares,"repay_assets":repay_assets,
           "flash_loan_amount":flash_amount,"quoted_output":collateral_quote,
