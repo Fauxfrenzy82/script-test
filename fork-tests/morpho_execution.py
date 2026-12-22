@@ -755,26 +755,56 @@ def execute_morpho_candidates(store, limit=50):
  simulation_readiness=morpho_execution_readiness(
   store,require_execution_enabled=False,require_private_submission=False
  )
- if not simulation_readiness.get("ok"):
-  diagnostics_written = _record_readiness_blocked_simulations(store, simulation_readiness)
+ # A local Anvil fork can safely simulate the reviewed uncapped V2
+ # bytecode even while the mainnet executor remains paused and unallowlisted.
+ # Only identity, registry, RPC and contract wiring are required on mainnet;
+ # pause/allowlist and legacy V1 gas-cap checks are applied to the fork's V2.
+ simulation_missing=[
+  item for item in simulation_readiness.get("missing",[])
+  if not any(marker in item.lower() for marker in (
+   "executor paused","no explicitly approved morpho markets",
+   "not allowlisted","assets not allowlisted","legacy gas-price ceiling"
+  ))
+ ]
+ identity_ok=all(simulation_readiness.get(k) for k in (
+  "owner_matches_signer","deployment_registry_verified","morpho_matches","router_matches"
+ ))
+ if simulation_missing or not identity_ok:
+  blocked={**simulation_readiness,"missing":simulation_missing or ["executor identity or deployment registry verification failed"]}
+  diagnostics_written = _record_readiness_blocked_simulations(store, blocked)
   return {"ok":not enabled,"enabled":enabled,"broadcast":False,
-          "status":"simulation_blocked_by_executor_state",
-          "reason":"Executor state still prevents exact calldata simulation",
-          "simulation_missing":simulation_readiness.get("missing",[]),
+          "status":"simulation_blocked_by_identity_or_rpc",
+          "simulation_missing":blocked.get("missing",[]),
           "execution_missing":readiness.get("missing",[]),
           "diagnostic_rows_persisted":diagnostics_written,
-          "diagnostic_status":"blocked_by_executor_state; exact gas/net simulation not performed",
+          "diagnostic_status":"blocked; no exact fork simulation performed",
           "reconciliation":reconciliation}
  key,_key_source=resolve_polygon_execution_key()
  address=_resolve_executor_address(store)
  if not key or not address: raise RuntimeError("Missing Polygon signer or deployed Morpho executor")
- w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER,MULTICALL3))
- account=w3.eth.account.from_key(key)
+ base_w3,rpc_source=connect_polygon_web3(timeout=15,require_code=(MORPHO,QUOTER_V2,SWAP_ROUTER,MULTICALL3))
+ account=base_w3.eth.account.from_key(key)
  executor_address=Web3.to_checksum_address(address)
- if not w3.eth.get_code(executor_address): raise RuntimeError("Morpho executor has no runtime bytecode")
- executor=w3.eth.contract(address=executor_address,abi=EXECUTOR_ABI)
- morpho=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
- quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
+ if not base_w3.eth.get_code(executor_address): raise RuntimeError("Morpho executor has no runtime bytecode")
+ actual_executor=base_w3.eth.contract(address=executor_address,abi=EXECUTOR_ABI)
+ actual_morpho=base_w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
+ actual_quoter=base_w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
+ owner=Web3.to_checksum_address(actual_executor.functions.owner().call())
+ fork_block=int(base_w3.eth.block_number)
+ fork_rpc_url=rpc_source or getattr(base_w3.provider,"endpoint_uri",None)
+ fork_process=None
+ try:
+  fork_process,w3=_start_anvil_polygon_fork(fork_rpc_url,fork_block)
+  executor,local_executor_hash=_deploy_local_v2_executor(w3,owner)
+  morpho=w3.eth.contract(address=MORPHO,abi=MORPHO_ABI)
+  quoter=w3.eth.contract(address=QUOTER_V2,abi=QUOTER_ABI)
+ except Exception:
+  if fork_process is not None:
+   try: fork_process.terminate(); fork_process.wait(timeout=5)
+   except Exception:
+    try: fork_process.kill()
+    except Exception: pass
+  raise
  with store.connect() as conn:
   conn.execute("""CREATE TABLE IF NOT EXISTS morpho_liquidation_simulations (
    simulation_id bigserial PRIMARY KEY,created_at timestamptz NOT NULL DEFAULT now(),
