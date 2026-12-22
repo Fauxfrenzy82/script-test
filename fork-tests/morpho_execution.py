@@ -833,7 +833,7 @@ def execute_morpho_candidates(store, limit=50):
        ON c.market_id=p.market_id AND lower(c.borrower_address)=lower(p.borrower_address)
      WHERE p.status IN ('awaiting_exact_transaction_simulation','gas_estimate_unavailable','gas_conversion_unavailable','net_unprofitable_estimate')
        AND p.repay_bps>0 AND p.created_at>now()-interval '30 minutes'
-       AND COALESCE((p.evidence->>'gross_profit_usd')::numeric,0)>0
+       AND COALESCE(p.gross_profit_usd,0)>0
        AND c.status='unhealthy_candidate'
        AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_attempts a
          WHERE a.market_id=p.market_id AND lower(a.borrower_address)=lower(p.borrower_address)
