@@ -33,7 +33,7 @@ FORENSIC_TARGET_MARKET_IDS = {
 # Markets elevated by the full liquidation-history investigation: large live
 # debt positions, repeated liquidations, or substantial historical repayments.
 # These are priorities inside the existing scanner, not a separate subsystem.
-PRIORITY_LIQUIDATION_MARKET_IDS = FORENSIC_TARGET_MARKET_IDS | {
+PRIORITY_LIQUIDATION_MARKET_IDS = {
     "0x1cfe584af3db05c7f39d60e458a87a8b2f6b5d8c6125631984ec489f1d13553b",
     "0x2476bb905e3d94acd7b402b3d70d411eeb6ace82afd3007da69a0d5904dfc998",
     "0x267f344f5af0d85e95f253a2f250985a9fb9fca34a3342299e20c83b6906fc80",
@@ -360,8 +360,8 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         tier_name = next((name for name,lower,upper in tier_specs if lower <= lltv < upper), "unknown")
         row["_kratos_lltv_tier"] = tier_name
         markets_by_id[market_key] = row
-    # Keep the four active forensic targets at the front of every scan, even
-    # when the chain-wide Morpho API cursor is on a different page.
+    # Keep high-value markets at the front of every scan, even when the
+    # chain-wide Morpho API cursor is on a different page.
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute("""
             SELECT market_id,loan_token,collateral_token,oracle_address,irm_address,
