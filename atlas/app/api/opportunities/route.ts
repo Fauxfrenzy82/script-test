@@ -57,7 +57,7 @@ export async function GET(){
   });
   const economicEstimates=economicRows.map((row:any)=>{
     const snapshot=snapshotByChain.get(String(row.chain_key||'').toLowerCase());
-    const gas=snapshot && row.gas_used != null && row.gas_cost_usd != null && row.net_profit_usd != null ? priceOpportunityGas({gross_profit_usd:Number(row.net_profit_usd)+Number(row.gas_cost_usd),gas_units_estimate:row.gas_used,uncertainty_buffer_usd:0,market_observation_at:row.observed_at},snapshot,300):null;
+    const gas=snapshot && row.gas_used != null && row.gas_cost_usd != null && row.net_profit_usd != null ? priceOpportunityGas({gross_profit_usd:Number(row.net_profit_usd)+Number(row.gas_cost_usd),gas_units_estimate:row.gas_used,uncertainty_buffer_usd:0,market_observation_at:row.observed_at},snapshot):null;
     return {...row,live_gas:gas,live_net_profit_usd:gas?.net_profit_usd??null,execution_eligible:false};
   });
   const genericLeads=genericRows.map((row:any)=>{
