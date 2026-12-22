@@ -857,6 +857,18 @@ def execute_morpho_candidates(store, limit=50):
    except Exception:
     try: fork_process.kill()
     except Exception: pass
+  for market_id,borrower,planned_bps,_plan_evidence in rows:
+   try:
+    diagnostic={"simulation_environment":"anvil_polygon_mainnet_fork",
+      "simulation_fork_block":fork_block,"error":type(fork_exc).__name__,
+      "message":redact_secrets(fork_exc)[:300],"broadcast":False}
+    with store.connect() as conn:
+     conn.execute("""INSERT INTO morpho_liquidation_simulations
+      (market_id,borrower_address,repay_bps,status,evidence)
+      VALUES(%s,%s,%s,'local_fork_unavailable',%s::jsonb)""",
+      (str(market_id),str(borrower),int(planned_bps),json.dumps(diagnostic,default=str)))
+   except Exception:
+    pass
   return {"ok":False,"enabled":enabled,"broadcast":False,
           "status":"local_fork_unavailable","error":type(fork_exc).__name__,
           "reason":"Exact fork simulation was not performed; no live transaction was submitted.",
@@ -907,6 +919,17 @@ def execute_morpho_candidates(store, limit=50):
       best=item
       best_context=(str(market_id),str(borrower),bps,item)
    except Exception as exc:
+    diagnostic={"simulation_environment":"anvil_polygon_mainnet_fork",
+      "simulation_fork_block":fork_block,"error":type(exc).__name__,
+      "message":redact_secrets(exc)[:300],"broadcast":False}
+    try:
+     with store.connect() as conn:
+      conn.execute("""INSERT INTO morpho_liquidation_simulations
+       (market_id,borrower_address,repay_bps,status,evidence)
+       VALUES(%s,%s,%s,'simulation_error',%s::jsonb)""",
+       (str(market_id),str(borrower),int(planned_bps),json.dumps(diagnostic,default=str)))
+    except Exception:
+     pass
     results.append({"status":"error","market_id":str(market_id),"borrower":str(borrower),
                     "error":type(exc).__name__,"message":redact_secrets(exc)[:300]})
  finally:
