@@ -410,6 +410,9 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
         ("price_raw", "price()"), ("decimals", "decimals()"),
         ("description", "description()"), ("latest_answer", "latestAnswer()"),
         ("owner", "owner()"), ("admin", "admin()"), ("get_owner", "getOwner()"),
+        ("updater", "updater()"), ("authorized_updater", "authorizedUpdater()"),
+        ("price_updater", "priceUpdater()"), ("operator", "operator()"),
+        ("last_update", "lastUpdate()"), ("get_last_update", "getLastUpdate()"),
         ("aggregator", "aggregator()"), ("base", "base()"), ("quote", "quote()"),
         ("base_feed_1", "BASE_FEED_1()"), ("base_feed_2", "BASE_FEED_2()"),
         ("quote_feed_1", "QUOTE_FEED_1()"), ("quote_feed_2", "QUOTE_FEED_2()"),
@@ -424,6 +427,7 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
         elif label == "description":
             result[label] = _decode_optional_erc20_text(raw)
         elif label in ("aggregator", "base", "quote", "owner", "admin", "get_owner",
+                       "updater", "authorized_updater", "price_updater", "operator",
                        "base_feed_1", "base_feed_2", "quote_feed_1", "quote_feed_2",
                        "base_vault", "quote_vault"):
             result[label] = Web3.to_checksum_address("0x" + raw[-20:].hex()) if len(raw) >= 32 else None
@@ -515,6 +519,19 @@ def _inspect_oracle_contract(w3, address: str, block: int) -> dict[str, Any]:
             if len(target) == 20 and int.from_bytes(target, "big") != 0:
                 oracle_push20_targets.append(Web3.to_checksum_address("0x" + target.hex()))
     result["push20_targets"] = list(dict.fromkeys(oracle_push20_targets))[:12]
+    for owner_label in ("owner", "admin", "get_owner", "updater", "authorized_updater",
+                        "price_updater", "operator"):
+        owner_address = result.get(owner_label)
+        if owner_address and int(owner_address, 16) != 0:
+            try:
+                owner_code = bytes(w3.eth.get_code(owner_address, block_identifier=block))
+                result[owner_label + "_code_bytes"] = len(owner_code)
+                result[owner_label + "_code_hash"] = (
+                    Web3.keccak(owner_code).hex() if owner_code else None
+                )
+            except Exception:
+                result[owner_label + "_code_bytes"] = None
+                result[owner_label + "_code_hash"] = None
     storage_words = {}
     for slot in range(8):
         try:
