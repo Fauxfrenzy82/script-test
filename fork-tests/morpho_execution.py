@@ -839,8 +839,8 @@ def execute_morpho_candidates(store, limit=50):
    cur.execute("""WITH ranked AS (
      SELECT p.market_id,p.borrower_address,p.repay_bps,p.evidence,
        COALESCE(NULLIF(p.evidence->>'current_debt_usd','')::numeric,0) AS debt_usd,
-       ROW_NUMBER() OVER(PARTITION BY p.market_id,lower(p.borrower_address)
-         ORDER BY p.net_profit_usd DESC NULLS LAST,p.gross_profit_usd DESC NULLS LAST,p.created_at DESC) AS rn
+       ROW_NUMBER() OVER(PARTITION BY p.market_id,lower(p.borrower_address),p.repay_bps
+         ORDER BY p.created_at DESC) AS rn
      FROM morpho_liquidation_plans p
      JOIN morpho_liquidation_candidates c
        ON c.market_id=p.market_id AND lower(c.borrower_address)=lower(p.borrower_address)
@@ -850,20 +850,21 @@ def execute_morpho_candidates(store, limit=50):
        AND c.status='unhealthy_candidate'
        AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_simulations s
          WHERE s.market_id=p.market_id AND lower(s.borrower_address)=lower(p.borrower_address)
-           AND s.repay_bps=p.repay_bps AND s.created_at>now()-interval '15 seconds')
+           AND s.repay_bps=p.repay_bps AND s.created_at>=p.created_at)
        AND NOT EXISTS (SELECT 1 FROM morpho_liquidation_attempts a
          WHERE a.market_id=p.market_id AND lower(a.borrower_address)=lower(p.borrower_address)
          AND (a.status='broadcast_pending' OR a.created_at>now()-interval '5 minutes'))
     )
     SELECT market_id,borrower_address,repay_bps,evidence
-    FROM ranked WHERE rn=1 ORDER BY debt_usd DESC LIMIT %s""",(int(limit),))
+    FROM ranked WHERE rn=1
+    ORDER BY debt_usd DESC,repay_bps DESC LIMIT %s""",(int(limit),))
    rows=cur.fetchall()
  if not rows:
   return {"ok":True,"enabled":enabled,"broadcast":False,
           "status":"no_unsimulated_positive_gross_candidates","processed":0,
           "readiness":readiness,"reconciliation":reconciliation}
  try:
-  print(f"[morpho-simulation] starting Anvil fork block={fork_block} candidates={len(rows)}",flush=True)
+  print(f"[morpho-simulation] starting Anvil fork block={fork_block} plan_variants={len(rows)}",flush=True)
   fork_process,w3=_start_anvil_polygon_fork(fork_rpc_url,fork_block)
   print("[morpho-simulation] Anvil RPC ready; deploying reviewed V2 locally",flush=True)
   executor,local_executor_hash=_deploy_local_v2_executor(w3,owner)
@@ -897,7 +898,7 @@ def execute_morpho_candidates(store, limit=50):
  best_context=None
  try:
   for candidate_index,(market_id,borrower,planned_bps,plan_evidence) in enumerate(rows,1):
-   print(f"[morpho-simulation] candidate {candidate_index}/{len(rows)} market={market_id} borrower={borrower} repay_bps={planned_bps}",flush=True)
+   print(f"[morpho-simulation] plan variant {candidate_index}/{len(rows)} market={market_id} borrower={borrower} repay_bps={planned_bps}",flush=True)
    try:
     if isinstance(plan_evidence,str):
      plan_evidence=json.loads(plan_evidence)
