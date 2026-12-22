@@ -44,26 +44,48 @@ export async function getLiveGasSnapshot(chain: string): Promise<GasSnapshot> {
     return { chain: key, chainId: 0, nativeSymbol: '—', gasPriceWei: null, gasPriceGwei: null, nativePriceUsd: null, observedAt: new Date().toISOString(), rpcSource: 'unsupported', priceSource: null, status: 'unavailable', error: 'Unsupported EVM network' };
   }
 
-  const rpcUrl = process.env[config.rpcEnv] || config.rpcFallback;
+  const configuredRpc = process.env[config.rpcEnv];
+  const rpcCandidates = [...new Set([configuredRpc, config.rpcFallback].filter(Boolean))] as string[];
+  let rpcSource = 'unavailable';
   let gasPriceWei: string | null = null;
   let rpcError: string | undefined;
-  try {
-    gasPriceWei = await rpcCall(rpcUrl, 'eth_gasPrice');
-  } catch (error) {
-    rpcError = error instanceof Error ? error.message : 'RPC gas read failed';
+  for (const candidate of rpcCandidates) {
+    try {
+      gasPriceWei = await rpcCall(candidate, 'eth_gasPrice');
+      rpcSource = candidate.replace(/^https?:\\/\\//, '').split('/')[0];
+      break;
+    } catch (error) {
+      rpcError = error instanceof Error ? error.message : 'RPC gas read failed';
+    }
   }
 
   let nativePriceUsd: number | null = null;
+  let priceSource: string | null = null;
   let priceError: string | undefined;
   try {
     const url = 'https://api.coingecko.com/api/v3/simple/price?ids=' + encodeURIComponent(config.coingeckoId) + '&vs_currencies=usd';
     const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-    if (!response.ok) throw new Error('Price HTTP ' + response.status);
+    if (!response.ok) throw new Error('CoinGecko HTTP ' + response.status);
     const body = await response.json();
     nativePriceUsd = asFinite(body?.[config.coingeckoId]?.usd);
-    if (nativePriceUsd === null || nativePriceUsd <= 0) throw new Error('Native-token USD price unavailable');
+    if (nativePriceUsd === null || nativePriceUsd <= 0) throw new Error('CoinGecko native-token USD price unavailable');
+    priceSource = 'CoinGecko public simple-price endpoint';
   } catch (error) {
-    priceError = error instanceof Error ? error.message : 'Native-token price read failed';
+    priceError = error instanceof Error ? error.message : 'CoinGecko price read failed';
+  }
+  if (nativePriceUsd === null) {
+    try {
+      const coin = 'coingecko:' + config.coingeckoId;
+      const response = await fetch('https://coins.llama.fi/prices/current/' + encodeURIComponent(coin), { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      if (!response.ok) throw new Error('DefiLlama HTTP ' + response.status);
+      const body = await response.json();
+      nativePriceUsd = asFinite(body?.coins?.[coin]?.price);
+      if (nativePriceUsd === null || nativePriceUsd <= 0) throw new Error('DefiLlama native-token USD price unavailable');
+      priceSource = 'DefiLlama public price endpoint';
+      priceError = undefined;
+    } catch (error) {
+      priceError = [priceError, error instanceof Error ? error.message : 'DefiLlama price read failed'].filter(Boolean).join('; ');
+    }
   }
 
   const gasPriceGwei = gasPriceWei ? Number(BigInt(gasPriceWei)) / 1e9 : null;
