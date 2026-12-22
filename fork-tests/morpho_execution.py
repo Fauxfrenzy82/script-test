@@ -125,6 +125,13 @@ def _price_usd(address: str) -> Decimal:
   raise RuntimeError("USD price unavailable or stale for token "+address)
  return Decimal(str(p))
 
+QUICKSWAP_V2_ROUTER = Web3.to_checksum_address("0xa5E0829CaCEd8fFDD4De3c43696c57F7D7A678ff")
+QUICKSWAP_V2_ROUTER_ABI = [
+ {"type":"function","name":"getAmountsOut","stateMutability":"view",
+  "inputs":[{"name":"amountIn","type":"uint256"},{"name":"path","type":"address[]"}],
+  "outputs":[{"name":"amounts","type":"uint256[]"}]},
+]
+
 DEFAULT_INTERMEDIATE_TOKENS = (
  "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",  # native USDC
  "0x2791bca1f2de4661ed88a30c99a7a9449aa84174",  # USDC.e
@@ -215,6 +222,66 @@ def _best_route_quote(w3,quoter,token_in: str,token_out: str,amount: int,allow_t
     continue
  if not quotes: raise RuntimeError("No executable one-to-three-hop Uniswap V3 route")
  return max(quotes,key=lambda item:item[0])
+
+def _best_quickswap_v2_route(w3, token_in: str, token_out: str, amount: int, max_hops: int=3):
+ """Read-only QuickSwap V2 route discovery. Returns (amount_out,path,gas_estimate,tokens)."""
+ token_in=Web3.to_checksum_address(token_in)
+ token_out=Web3.to_checksum_address(token_out)
+ if token_in.lower()==token_out.lower() or int(amount)<=0:
+  raise RuntimeError("invalid QuickSwap V2 route endpoints or amount")
+ intermediates=_route_intermediates(token_in,token_out)
+ routes=[(token_in,token_out)]
+ for mid in intermediates:
+  routes.append((token_in,mid,token_out))
+ if max_hops>=3:
+  for first in intermediates:
+   for second in intermediates:
+    if first.lower()!=second.lower():
+     routes.append((token_in,first,second,token_out))
+ # Deduplicate routes while retaining deterministic ordering.
+ unique=[]; seen=set()
+ for route in routes:
+  key=tuple(x.lower() for x in route)
+  if key not in seen:
+   seen.add(key); unique.append(route)
+ router=w3.eth.contract(address=QUICKSWAP_V2_ROUTER,abi=QUICKSWAP_V2_ROUTER_ABI)
+ encoded=[]
+ for route in unique:
+  try:
+   data=router.functions.getAmountsOut(int(amount),list(route))._encode_transaction_data()
+   encoded.append((route,data))
+  except Exception:
+   continue
+ if not encoded:
+  raise RuntimeError("no QuickSwap V2 route candidates")
+ quotes=[]
+ try:
+  multicall=w3.eth.contract(address=MULTICALL3,abi=MULTICALL_ABI)
+  calls=[(QUICKSWAP_V2_ROUTER,True,data) for _route,data in encoded]
+  responses=multicall.functions.aggregate3(calls).call()
+  if len(responses)!=len(encoded):
+   raise RuntimeError("QuickSwap V2 multicall response count mismatch")
+  for (route,_data),(success,return_data) in zip(encoded,responses):
+   if not success: continue
+   try:
+    amounts=w3.codec.decode(["uint256[]"],return_data)[0]
+    if len(amounts)==len(route) and int(amounts[-1])>0:
+     quotes.append((int(amounts[-1]),list(route)))
+   except Exception:
+    continue
+ except Exception:
+  for route,_data in encoded:
+   try:
+    amounts=router.functions.getAmountsOut(int(amount),list(route)).call()
+    if len(amounts)==len(route) and int(amounts[-1])>0:
+     quotes.append((int(amounts[-1]),list(route)))
+   except Exception:
+    continue
+ if not quotes:
+  raise RuntimeError("No executable one-to-three-hop QuickSwap V2 route")
+ best=max(quotes,key=lambda item:item[0])
+ return best[0],b"".join(bytes.fromhex(x[2:]) for x in best[1]),None,best[1]
+
 
 def _best_quote(w3,quoter, token_in: str, token_out: str, amount: int):
  output,path,fees,gas_estimate,tokens=_best_route_quote(w3,quoter,token_in,token_out,amount)
