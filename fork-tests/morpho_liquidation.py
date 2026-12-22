@@ -101,6 +101,25 @@ def _token_metadata(w3, address: str, block: int) -> dict:
         decimals = None
     return {"address":checksum,"symbol":symbol or None,"decimals":decimals}
 
+def _validate_token_metadata(meta: dict) -> dict:
+    """Keep symbol-less ERC-20s discoverable; decimals remain mandatory.
+
+    Missing symbols are metadata warnings, not evidence that a market is invalid.
+    Debt pricing and executable swap routing perform their own stricter checks.
+    """
+    try:
+        decimals = int(meta.get("decimals"))
+    except (TypeError, ValueError):
+        raise RuntimeError("token decimals missing")
+    if not 0 <= decimals <= 36:
+        raise RuntimeError("token decimals outside supported 0..36 range")
+    return {
+        "decimals": decimals,
+        "symbol_present": bool(str(meta.get("symbol") or "").strip()),
+        "metadata_status": "verified" if str(meta.get("symbol") or "").strip() else "symbol_unknown",
+    }
+
+
 def _health_from_context(context: dict, params: tuple, position: tuple) -> tuple[bool, dict]:
     borrow_shares, collateral = int(position[1]), int(position[2])
     if borrow_shares == 0:
@@ -360,8 +379,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
             loan_meta = _token_metadata(w3, params[0], block)
             collateral_meta = _token_metadata(w3, params[1], block)
             for meta in (loan_meta, collateral_meta):
-                if not meta.get("symbol") or meta.get("decimals") is None or not 0 <= int(meta["decimals"]) <= 36:
-                    raise RuntimeError("token symbol/decimals missing or unsupported")
+                meta.update(_validate_token_metadata(meta))
                 if not w3.eth.get_code(Web3.to_checksum_address(meta["address"]), block_identifier=block):
                     raise RuntimeError("token has no Polygon bytecode")
             merged = {}
