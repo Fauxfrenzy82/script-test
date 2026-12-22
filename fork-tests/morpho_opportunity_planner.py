@@ -9,6 +9,7 @@ final executor calldata simulation.
 from __future__ import annotations
 import json
 import os
+import requests
 from decimal import Decimal
 from typing import Any
 
@@ -68,6 +69,158 @@ def _debt_price_usd(w3, quoter, address: str, decimals: int) -> Decimal:
         if price <= 0:
             raise RuntimeError("on-chain token/USDC price quote was zero")
         return price
+
+
+def _decode_optional_erc20_text(raw: bytes) -> str | None:
+    """Decode standard ABI string or legacy bytes32 name/symbol return data."""
+    if not raw:
+        return None
+    try:
+        if len(raw) == 32:
+            value = raw.rstrip(b"\x00").decode("utf-8", errors="strict").strip()
+            return value or None
+        if len(raw) >= 64:
+            offset = int.from_bytes(raw[:32], "big")
+            if offset + 32 <= len(raw):
+                size = int.from_bytes(raw[offset:offset+32], "big")
+                if 0 < size <= 256 and offset + 32 + size <= len(raw):
+                    value = raw[offset+32:offset+32+size].decode("utf-8", errors="strict").strip()
+                    return value or None
+    except Exception:
+        return None
+    return None
+
+
+def _asset_call(w3, address: str, signature: str, args: bytes = b"", block: int | None = None) -> bytes | None:
+    try:
+        data = Web3.keccak(text=signature)[:4] + args
+        return bytes(w3.eth.call({"to": Web3.to_checksum_address(address), "data": data},
+                                 block_identifier=block))
+    except Exception:
+        return None
+
+
+def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict[str, Any]:
+    """Read-only forensic fingerprint for non-standard collateral ERC20s.
+
+    This does not assume decimals=18, does not infer identity from an oracle,
+    and never submits a transaction. It checks metadata variants, proxy slots,
+    ERC4626-style underlying/preview methods, bytecode identity and public DEX
+    pool discovery so an absent route has a concrete explanation.
+    """
+    token = Web3.to_checksum_address(address)
+    code = bytes(w3.eth.get_code(token, block_identifier=block))
+    result: dict[str, Any] = {
+        "address": token,
+        "block_number": int(block),
+        "contract_code_bytes": len(code),
+        "code_hash": Web3.keccak(code).hex() if code else None,
+        "has_code": bool(code),
+    }
+    if not code:
+        result["classification"] = "no_contract_code"
+        return result
+
+    for label, selector in (
+        ("name", "name()"), ("symbol", "symbol()"),
+        ("decimals", "decimals()"), ("total_supply", "totalSupply()"),
+        ("owner", "owner()"), ("paused", "paused()"),
+    ):
+        raw = _asset_call(w3, token, selector, block=block)
+        if raw is None:
+            result[label] = None
+        elif label in ("name", "symbol"):
+            result[label] = _decode_optional_erc20_text(raw)
+        elif label == "owner":
+            result[label] = Web3.to_checksum_address("0x" + raw[-20:].hex()) if len(raw) >= 32 else None
+        elif label == "paused":
+            result[label] = bool(int.from_bytes(raw[-32:], "big")) if len(raw) >= 32 else None
+        else:
+            result[label] = int.from_bytes(raw[-32:], "big") if len(raw) >= 32 else None
+
+    # EIP-1967 proxy slots. A zero implementation slot is normal for non-proxies.
+    implementation_slot = int("360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc", 16)
+    admin_slot = int("b53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103", 16)
+    for label, slot in (("eip1967_implementation", implementation_slot), ("eip1967_admin", admin_slot)):
+        try:
+            raw = bytes(w3.eth.get_storage_at(token, slot, block_identifier=block))
+            value = int.from_bytes(raw, "big") & ((1 << 160) - 1)
+            result[label] = Web3.to_checksum_address("0x" + value.to_bytes(20, "big").hex()) if value else None
+        except Exception:
+            result[label] = None
+
+    amount_word = int(max(0, amount)).to_bytes(32, "big")
+    underlying_raw = _asset_call(w3, token, "asset()", block=block)
+    underlying = None
+    if underlying_raw and len(underlying_raw) >= 32:
+        candidate = Web3.to_checksum_address("0x" + underlying_raw[-20:].hex())
+        if int(candidate, 16) != 0:
+            underlying = candidate
+    result["erc4626_asset"] = underlying
+    for label, signature in (("preview_redeem_raw", "previewRedeem(uint256)"),
+                             ("convert_to_assets_raw", "convertToAssets(uint256)")):
+        raw = _asset_call(w3, token, signature, amount_word, block)
+        result[label] = str(int.from_bytes(raw[-32:], "big")) if raw and len(raw) >= 32 else None
+
+    if underlying:
+        underlying_code = bytes(w3.eth.get_code(underlying, block_identifier=block))
+        result["underlying_code_bytes"] = len(underlying_code)
+        result["underlying_code_hash"] = Web3.keccak(underlying_code).hex() if underlying_code else None
+        for label, signature in (("underlying_name", "name()"), ("underlying_symbol", "symbol()"),
+                                 ("underlying_decimals", "decimals()")):
+            raw = _asset_call(w3, underlying, signature, block=block)
+            if raw is None:
+                result[label] = None
+            elif label.endswith(("name", "symbol")):
+                result[label] = _decode_optional_erc20_text(raw)
+            else:
+                result[label] = int.from_bytes(raw[-32:], "big") if len(raw) >= 32 else None
+
+    # DEX Screener is discovery evidence only; on-chain quotes/simulation remain authoritative.
+    try:
+        response = requests.get(
+            "https://api.dexscreener.com/token-pairs/v1/polygon/" + token,
+            timeout=(3, 7), headers={"User-Agent": "KRATOS/1.0"}
+        )
+        response.raise_for_status()
+        pairs = response.json()
+        if not isinstance(pairs, list):
+            pairs = []
+        normalized = []
+        for pair in pairs:
+            if not isinstance(pair, dict) or str(pair.get("chainId", "")).lower() != "polygon":
+                continue
+            base = pair.get("baseToken") or {}
+            quote = pair.get("quoteToken") or {}
+            if token.lower() not in (str(base.get("address", "")).lower(), str(quote.get("address", "")).lower()):
+                continue
+            liquidity = (pair.get("liquidity") or {}).get("usd")
+            normalized.append({
+                "dex": pair.get("dexId"),
+                "pair_address": pair.get("pairAddress"),
+                "base_symbol": base.get("symbol"),
+                "quote_symbol": quote.get("symbol"),
+                "liquidity_usd": liquidity,
+                "volume_24h_usd": (pair.get("volume") or {}).get("h24"),
+                "price_usd": pair.get("priceUsd"),
+                "pair_url": pair.get("url"),
+            })
+        normalized.sort(key=lambda x: float(x.get("liquidity_usd") or 0), reverse=True)
+        result["dexscreener_pair_count"] = len(normalized)
+        result["dexscreener_top_pairs"] = normalized[:8]
+        result["dexscreener_status"] = "indexed" if normalized else "no_polygon_pairs_indexed"
+    except Exception as exc:
+        result["dexscreener_status"] = "lookup_failed"
+        result["dexscreener_error"] = type(exc).__name__
+
+    if underlying:
+        result["classification"] = "erc4626_like_wrapper_candidate"
+    elif result.get("symbol") or result.get("name"):
+        result["classification"] = "metadata_bearing_erc20"
+    else:
+        result["classification"] = "nonstandard_or_metadata_free_erc20"
+    return result
+
 
 def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int | None = None) -> dict[str, Any]:
     # Compatibility helper for callers/tests. The supplied legacy cap is ignored.
@@ -285,6 +438,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     debt_profile["candidate_limit_policy"] = "unbounded_all_eligible_candidates"
     plans = []
     errors = []
+    collateral_asset_diagnostics: dict[str, dict[str, Any]] = {}
     for raw_market_id, raw_borrower, candidate_priority_usd in candidates:
         market_id = str(raw_market_id).lower()
         borrower = Web3.to_checksum_address(raw_borrower)
@@ -305,6 +459,12 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                 continue
             debt = Web3.to_checksum_address(params[0])
             collateral_token = Web3.to_checksum_address(params[1])
+            asset_key = collateral_token.lower()
+            if asset_key not in collateral_asset_diagnostics:
+                collateral_asset_diagnostics[asset_key] = _inspect_collateral_asset(
+                    w3, collateral_token, collateral, block
+                )
+            collateral_diagnostic = collateral_asset_diagnostics[asset_key]
             oracle = w3.eth.contract(address=Web3.to_checksum_address(params[2]),
                                      abi=[{"type":"function","name":"price","stateMutability":"view",
                                            "inputs":[],"outputs":[{"type":"uint256"}]}])
@@ -431,6 +591,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                     "gas_cost_conversion_error": gas_cost_error,
                     "gross_profit_usd": str(gross_usd), "estimated_net_profit_usd": str(net_usd) if net_usd is not None else None,
                     "debt_token": debt, "collateral_token": collateral_token,
+                    "collateral_asset_diagnostic": collateral_diagnostic,
                     "debt_token_decimals": debt_decimals, "debt_token_price_usd": str(debt_usd),
                     "native_price_usd": str(native_usd), "swap_venue": route_venue,
                     "swap_route_tokens": route_tokens,
@@ -494,6 +655,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                             "current_debt_assets": str(current_debt),
                             "current_debt_usd": str(Decimal(current_debt) / Decimal(10**debt_decimals) * debt_usd),
                             "debt_token": debt, "collateral_token": collateral_token,
+                            "collateral_asset_diagnostic": collateral_diagnostic,
                             "route_quote_failures": candidate_route_errors,
                             "simulation_performed": False, "broadcast": False,
                         }, default=str))
