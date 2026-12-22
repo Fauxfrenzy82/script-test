@@ -61,6 +61,15 @@ class MorphoLiquidationTests(unittest.TestCase):
         self.assertTrue(result["symbol_present"])
         self.assertEqual(result["decimals"],0)
 
+    def test_collateral_metadata_can_keep_unknown_decimals_without_guessing(self):
+        result = _validate_token_metadata(
+            {"address":"0x"+"11"*20,"symbol":None,"decimals":None},
+            require_decimals=False,
+        )
+        self.assertIsNone(result["decimals"])
+        self.assertFalse(result["symbol_present"])
+        self.assertEqual(result["metadata_status"],"decimals_unknown")
+
     def test_token_metadata_requires_readable_supported_decimals(self):
         for value in (None,"missing",-1,37):
             with self.subTest(value=value), self.assertRaises(RuntimeError):
