@@ -26,6 +26,12 @@ from morpho_execution import (
 
 JPYC = Web3.to_checksum_address("0xE7C3D8C9a439feDe00D2600032D5dB0Be71C3c29")
 USDC = Web3.to_checksum_address("0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359")
+FORENSIC_TARGET_COLLATERALS = {
+    "0x609dd5c538cb73a9d8b15f6f5c5384c693a6deab",
+    "0xfdfbae5cca1b308c5efbc643b9abc95e2dfa8e71",
+    "0xe122f7af4284a530d8309e48fa223d52cb4d34b8",
+    "0xafdd55f0683789c43c1326671122145862172762",
+}
 
 
 DDL = """
@@ -157,6 +163,41 @@ def _inspect_collateral_asset(w3, address: str, amount: int, block: int) -> dict
         if int(candidate, 16) != 0:
             underlying = candidate
     result["erc4626_asset"] = underlying
+
+    # Check the custody contract's balance and dry-run a one-unit transfer
+    # from Morpho to a burn address. eth_call is non-persistent: it cannot move
+    # the collateral, but can reveal transfer restrictions on the actual sender.
+    try:
+        balance_data = Web3.keccak(text="balanceOf(address)")[:4] + bytes.fromhex(
+            MORPHO.removeprefix("0x")
+        ).rjust(32, b"\\x00")
+        balance_raw = w3.eth.call(
+            {"to": token, "data": balance_data}, block_identifier=block
+        )
+        morpho_balance = int.from_bytes(balance_raw[-32:], "big")
+        result["morpho_custody_balance_raw"] = str(morpho_balance)
+        if morpho_balance > 0:
+            transfer_data = (
+                Web3.keccak(text="transfer(address,uint256)")[:4]
+                + bytes.fromhex("000000000000000000000000000000000000dEaD".lower())
+                .rjust(32, b"\\x00")
+                + (1).to_bytes(32, "big")
+            )
+            try:
+                w3.eth.call(
+                    {"from": MORPHO, "to": token, "data": transfer_data, "gas": 200000},
+                    block_identifier=block,
+                )
+                result["morpho_transfer_dry_run"] = "success"
+            except Exception as transfer_exc:
+                result["morpho_transfer_dry_run"] = "reverted"
+                result["morpho_transfer_revert_type"] = type(transfer_exc).__name__
+        else:
+            result["morpho_transfer_dry_run"] = "skipped_zero_morpho_balance"
+    except Exception as balance_exc:
+        result["morpho_custody_balance_raw"] = None
+        result["morpho_transfer_dry_run"] = "check_failed"
+        result["morpho_transfer_error"] = type(balance_exc).__name__
     for label, signature in (("preview_redeem_raw", "previewRedeem(uint256)"),
                              ("convert_to_assets_raw", "convertToAssets(uint256)")):
         raw = _asset_call(w3, token, signature, amount_word, block)
@@ -460,11 +501,11 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
             debt = Web3.to_checksum_address(params[0])
             collateral_token = Web3.to_checksum_address(params[1])
             asset_key = collateral_token.lower()
-            if asset_key not in collateral_asset_diagnostics:
+            if asset_key in FORENSIC_TARGET_COLLATERALS and asset_key not in collateral_asset_diagnostics:
                 collateral_asset_diagnostics[asset_key] = _inspect_collateral_asset(
                     w3, collateral_token, collateral, block
                 )
-            collateral_diagnostic = collateral_asset_diagnostics[asset_key]
+            collateral_diagnostic = collateral_asset_diagnostics.get(asset_key)
             oracle = w3.eth.contract(address=Web3.to_checksum_address(params[2]),
                                      abi=[{"type":"function","name":"price","stateMutability":"view",
                                            "inputs":[],"outputs":[{"type":"uint256"}]}])
