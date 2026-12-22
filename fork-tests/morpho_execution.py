@@ -920,11 +920,12 @@ def execute_morpho_candidates(store, limit=50):
   return {"ok":True,"enabled":enabled,"broadcast":False,"processed":len(results),
           "profitable_simulations":0,"results":results,"reconciliation":reconciliation,"readiness":readiness}
  if enabled and readiness.get("ok"):
-  market_id,borrower,bps=best_context
+  market_id,borrower,bps,planned_item=best_context
   mid=bytes.fromhex(str(market_id)[2:])
   actual_position=actual_morpho.functions.position(mid,Web3.to_checksum_address(borrower)).call()
   final=_execute_one(store,base_w3,account,actual_executor,actual_quoter,actual_morpho,
-                     market_id,borrower,actual_position,repay_bps=bps,allow_broadcast=True)
+                     market_id,borrower,actual_position,repay_bps=bps,allow_broadcast=True,
+                     planned_route=planned_item)
   return {"ok":final.get("status") not in ("error","reverted"),"enabled":True,
           "broadcast":final.get("status") in ("confirmed","confirmed_unprofitable","reverted","confirmed_unverified"),
           "best_simulation":best,"execution":final,"processed":len(results),"results":results,
