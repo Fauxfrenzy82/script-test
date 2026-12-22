@@ -660,24 +660,18 @@ def _deploy_local_v2_executor(w3, owner: str):
  return executor,Web3.keccak(w3.eth.get_code(executor.address)).hex()
 
 
-def _allow_local_market_for_simulation(w3, executor, morpho, market_id: str, owner: str) -> None:
- """Allow only this candidate's market and the route assets inside the disposable fork."""
+def _allow_local_market_for_simulation(w3, executor, morpho, market_id: str, owner: str, planned_route=None) -> None:
+ """Allow only this candidate's market and the exact route assets inside the disposable fork."""
  market_bytes=bytes.fromhex(str(market_id).removeprefix("0x"))
  params=tuple(morpho.functions.idToMarketParams(market_bytes).call())
  tokens={Web3.to_checksum_address(params[0]),Web3.to_checksum_address(params[1])}
- configured=os.getenv("MORPHO_INTERMEDIATE_TOKENS","").strip()
- intermediates=configured.split(",") if configured else list(DEFAULT_INTERMEDIATE_TOKENS)
- three_raw=os.getenv(
-  "MORPHO_THREE_HOP_INTERMEDIATES",
-  "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359,0x2791bca1f2de4661ed88a30c99a7a9449aa84174,0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270,0x7ceb23fd6bc0add59e62ac25578270cff1b9f619"
- )
- intermediates += three_raw.split(",")
- for raw in intermediates:
-  try: tokens.add(Web3.to_checksum_address(raw.strip()))
+ route_tokens=(planned_route or {}).get("swap_route_tokens") or (planned_route or {}).get("swap_tokens") or []
+ for raw in route_tokens:
+  try: tokens.add(Web3.to_checksum_address(raw))
   except Exception: continue
  for token in sorted(tokens):
-  if not w3.eth.get_code(token):
-   continue
+  # setAssetAllowed verifies token bytecode on-chain in the fork; avoid an
+  # extra get_code RPC round-trip for every route asset.
   if not executor.functions.allowedAsset(token).call():
    tx_hash=executor.functions.setAssetAllowed(token,True).transact({"from":owner,"gas":120_000})
    receipt=w3.eth.wait_for_transaction_receipt(tx_hash,timeout=30)
@@ -890,7 +884,7 @@ def execute_morpho_candidates(store, limit=50):
     if isinstance(plan_evidence,str):
      plan_evidence=json.loads(plan_evidence)
     mid=bytes.fromhex(str(market_id)[2:])
-    _allow_local_market_for_simulation(w3,executor,morpho,str(market_id),owner)
+    _allow_local_market_for_simulation(w3,executor,morpho,str(market_id),owner,plan_evidence)
     position=morpho.functions.position(mid,Web3.to_checksum_address(borrower)).call()
     if int(position[1])<=0:
      results.append({"market_id":str(market_id),"borrower":str(borrower),"status":"position_no_longer_borrowing"})
