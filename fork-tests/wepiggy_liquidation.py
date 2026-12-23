@@ -106,6 +106,8 @@ def _connect(start: int, end: int, markets: list[str]):
                 for lo in range(start,scan_end+1,CHUNK):
                     hi=min(scan_end,lo+CHUNK-1)
                     logs=w3.eth.get_logs({"address":market,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
+                    if hi < scan_end:
+                        time.sleep(max(0.0,float(os.getenv("WEPIGGY_LOG_DELAY_SECONDS","0.05"))))
                     for log in logs:
                         topics=log.get("topics") or []
                         if len(topics)>1:
@@ -186,7 +188,10 @@ def scan_wepiggy_liquidations(store, run_id: str) -> dict[str, Any]:
     for borrower in due_borrowers:
         account=comptroller.functions.getAccountLiquidity(borrower).call(block_identifier=block)
         shortfall=int(account[2])
-        if shortfall<=0: continue
+        if shortfall<=0:
+            with store.connect() as conn:
+                conn.execute("UPDATE wepiggy_liquidation_candidates SET status='not_currently_unhealthy',observed_at=now(),verified_block=%s WHERE borrower_address=%s",(block,borrower))
+            continue
         checked+=1
         debts=[]
         collaterals=[]
