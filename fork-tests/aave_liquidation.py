@@ -233,8 +233,18 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     for address in (POOL,DATA_PROVIDER,ORACLE,UNISWAP_QUOTER):
         if not w3.eth.get_code(address,block_identifier=block):
             raise RuntimeError("Aave/Uniswap dependency has no bytecode: "+address)
+    archive_available = bool(os.getenv("AAVE_ARCHIVE_RPC_URL")) or bool(PUBLIC_POLYGON_ARCHIVE_RPCS)
+    recent_window = int(os.getenv("AAVE_RECENT_WINDOW_BLOCKS","9000"))
     cursor=_get_cursor(store)
-    start,coverage_mode=_initial_scan_start(block,cursor,(bool(os.getenv("AAVE_ARCHIVE_RPC_URL")) or bool(PUBLIC_POLYGON_ARCHIVE_RPCS)),int(os.getenv("AAVE_RECENT_WINDOW_BLOCKS","9000")))
+    # If an earlier run used only the recent window, move its checkpoint back
+    # once when archive capability becomes available. Keep a durable marker so
+    # failed archive attempts retry from the historical deployment block.
+    if archive_available and _get_cursor(store, "polygon_pool_borrow_archive_backfill_started") is None:
+        if cursor is not None and cursor > POLYGON_START_BLOCK + recent_window:
+            _set_cursor(store, "polygon_pool_borrow", POLYGON_START_BLOCK - 1)
+            cursor = POLYGON_START_BLOCK - 1
+        _set_cursor(store, "polygon_pool_borrow_archive_backfill_started", block)
+    start,coverage_mode=_initial_scan_start(block,cursor,archive_available,recent_window)
     max_blocks=max(1000,min(100000,int(os.getenv("AAVE_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
     chunk=max(100,min(10000,int(os.getenv("AAVE_LOG_SCAN_CHUNK","10000"))))
