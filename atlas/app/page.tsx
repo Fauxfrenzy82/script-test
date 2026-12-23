@@ -68,7 +68,6 @@ export default function AtlasPage() {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
-  const activeNetwork = 'polygon';
   const overview = data.overview || {};
   const runs = data.research?.runs || [];
   const artifacts = data.evidence?.artifacts || [];
@@ -214,7 +213,7 @@ export default function AtlasPage() {
               <Measure label="ACTIVE BORROWER MARKETS" value={num(borrowerSummary.active_markets)} note="Markets with known active borrowers" index="03" />
               <Measure label="ACTIVE BORROWERS" value={num(borrowerSummary.active_borrowers)} note="Known borrower records" index="04" />
             </div>
-            <div className="source-table"><h3>LLTV distribution</h3>{(morpho.marketTiers || []).map((tier: any) => <div className="source-row" key={String(tier.lltv_tier)}><b>{tier.lltv_tier == null ? 'UNCLASSIFIED' : Number(tier.lltv_tier) / 10000 + '%'}</b><span>{num(tier.markets)} markets</span><small>POLYGON / MORPHO BLUE</small></div>)}</div>
+            <div className="source-table"><h3>LLTV distribution</h3>{(morpho.marketTiers || []).map((tier: any) => <div className="source-row" key={String(tier.lltv_tier)}><b>{tier.lltv_tier == null ? 'UNCLASSIFIED' : String(tier.lltv_tier).replaceAll('_', ' ').toUpperCase()}</b><span>{num(tier.markets)} markets</span><small>POLYGON / MORPHO BLUE</small></div>)}</div>
             <p className="footnote">Latest market inventory observation: {date(marketSummary.latest)}. Market discovery is bounded to 100 markets per pass and rotates through the persisted market cursor.</p>
           </>}
 
