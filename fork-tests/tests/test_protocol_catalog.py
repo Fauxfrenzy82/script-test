@@ -20,7 +20,7 @@ class PolygonProtocolCatalogTests(unittest.TestCase):
 
     def test_only_existing_partial_adapters_are_scan_enabled(self):
         self.assertEqual(set(VERIFIED_BORROWER_ADAPTERS), {
-            "Aave V3", "RNT Lend", "Compound V3", "Fluid Lending", "Morpho Blue"
+            "Aave V2", "Aave V3", "RNT Lend", "Compound V3", "Fluid Lending", "Morpho Blue"
         })
 
     def test_deprecated_protocols_are_retained_for_history(self):
