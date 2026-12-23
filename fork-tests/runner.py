@@ -22,6 +22,7 @@ from rnt_liquidation import scan_rnt_liquidations
 from compound_v3_liquidation import scan_compound_v3_liquidations
 from fluid_liquidation import scan_fluid_liquidations
 from wepiggy_liquidation import scan_wepiggy_liquidations
+from cream_liquidation import scan_cream_liquidations
 from protocol_catalog import sync_polygon_protocol_catalog
 from aave_execution import execute_aave_candidates, aave_execution_readiness
 from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist, set_morpho_executor_paused
@@ -56,6 +57,7 @@ CONTINUOUS_INTERVALS = {
     "compound_v3_liquidations": _continuous_interval("CONTINUOUS_COMPOUND_V3_REFRESH_SECONDS", 90, 30),
     "fluid_liquidations": _continuous_interval("CONTINUOUS_FLUID_REFRESH_SECONDS", 90, 30),
     "wepiggy_liquidations": _continuous_interval("CONTINUOUS_WEPIGGY_REFRESH_SECONDS", 90, 30),
+    "cream_liquidations": _continuous_interval("CONTINUOUS_CREAM_REFRESH_SECONDS", 90, 30),
     "wepiggy_liquidations": _continuous_interval("CONTINUOUS_WEPIGGY_REFRESH_SECONDS", 90, 30),
     "morpho_execution": _continuous_interval("CONTINUOUS_MORPHO_EXECUTION_SECONDS", 3, 2),
 }
@@ -318,6 +320,12 @@ def _wepiggy_liquidation_layer(run_id, network=None):
     return scan_wepiggy_liquidations(STORE, run_id)
 
 
+def _cream_liquidation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "CREAM adapter is Polygon-only", "broadcast": False}
+    return scan_cream_liquidations(STORE, run_id)
+
+
 def _morpho_deployment_layer(run_id, network=None):
     """Retry the guarded Morpho executor deployment when gas and wallet gates permit."""
     if (network or "polygon").lower() != "polygon":
@@ -373,6 +381,7 @@ SCHEDULE = {
     "compound_v3_liquidations": _interval("COMPOUND_V3_SCAN_INTERVAL_SECONDS", 300),
     "fluid_liquidations": _interval("FLUID_SCAN_INTERVAL_SECONDS", 300),
     "wepiggy_liquidations": _interval("WEPIGGY_SCAN_INTERVAL_SECONDS", 300),
+    "cream_liquidations": _interval("CREAM_SCAN_INTERVAL_SECONDS", 300),
     "protocol_catalog": _interval("PROTOCOL_CATALOG_REFRESH_SECONDS", 21600),
     "strategy_activation": _interval("KRATOS_STRATEGY_ACTIVATION_INTERVAL_SECONDS", 600),
 }
@@ -560,6 +569,7 @@ def _continuous_block_received(block_number, block_hash, mode):
         "compound_v3_liquidations": _compound_v3_liquidation_layer,
         "fluid_liquidations": _fluid_liquidation_layer,
         "wepiggy_liquidations": _wepiggy_liquidation_layer,
+        "cream_liquidations": _cream_liquidation_layer,
     }
     for name, operation in operations.items():
         with CONTINUOUS_TRIGGER_LOCK:
@@ -593,6 +603,8 @@ def _continuous_block_received(block_number, block_hash, mode):
                         scan["last_fluid_scan_at"] = utc()
                     elif layer == "wepiggy_liquidations":
                         scan["last_wepiggy_scan_at"] = utc()
+                    elif layer == "cream_liquidations":
+                        scan["last_cream_scan_at"] = utc()
                     if result.get("ok") is False:
                         scan["last_error"] = str(result.get("error") or result.get("status") or "scan_failed")[:300]
         threading.Thread(target=launch, daemon=True, name="continuous-" + name).start()
@@ -617,13 +629,14 @@ def scheduler():
         "compound_v3_liquidations": _compound_v3_liquidation_layer,
         "fluid_liquidations": _fluid_liquidation_layer,
         "wepiggy_liquidations": _wepiggy_liquidation_layer,
+        "cream_liquidations": _cream_liquidation_layer,
         "protocol_catalog": _protocol_catalog_layer,
         "strategy_activation": _strategy_activation_layer,
     }
     # Stagger Polygon-only Morpho/Aave work and keep deployment/activation behind explicit flags.
     offsets = {
                "aave_v2_liquidations": 150, "aave_liquidations": 180, "rnt_liquidations": 210,
-               "compound_v3_liquidations": 240, "fluid_liquidations": 270, "wepiggy_liquidations": 300,
+               "compound_v3_liquidations": 240, "fluid_liquidations": 270, "wepiggy_liquidations": 300, "cream_liquidations": 330,
                "strategy_activation": 360}
     now = time.monotonic()
     due = {name: now + offsets.get(name, SCHEDULE[name]) for name in operations}
