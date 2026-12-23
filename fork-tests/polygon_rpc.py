@@ -10,7 +10,7 @@ from execution_policy import MAX_POLYGON_GAS_PRICE_WEI, max_gas_price_wei, gas_p
 
 POLYGON_CHAIN_ID = 137
 PUBLIC_POLYGON_ARCHIVE_RPCS = (
-    "https://rpc.solidrpc.io/public/evm/137",
+    "https://rpc-polygon.blockmachine.io",
 )
 
 PUBLIC_POLYGON_RPCS = (
