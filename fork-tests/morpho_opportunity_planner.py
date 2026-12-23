@@ -15,6 +15,7 @@ from typing import Any
 
 from web3 import Web3
 from polygon_rpc import connect_polygon_web3, live_polygon_fee_data
+from execution_policy import max_gas_price_wei
 from security_utils import redact_secrets
 
 from morpho_execution import (
@@ -1238,14 +1239,30 @@ def _polymarket_exit_quote(
     return ("polymarket_clob", quoted, amount_out_min, b"", [], 0, route_tokens, assessment)
 
 def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int | None = None) -> dict[str, Any]:
-    # Compatibility helper for callers/tests. The supplied legacy cap is ignored.
-    eligible = int(gas_price_wei) > 0
+    # A caller may tighten the cap, but can never raise the shared 300 Gwei limit.
+    cap = max_gas_price_wei()
+    if gas_cap_wei is not None:
+        try:
+            supplied_cap = int(gas_cap_wei)
+            cap = min(cap, supplied_cap) if supplied_cap > 0 else 0
+        except (TypeError, ValueError):
+            cap = 0
+    price = int(gas_price_wei)
+    eligible = price > 0 and cap > 0 and price <= cap
+    if price <= 0:
+        reason = "live Polygon fee quote is missing or invalid"
+    elif cap <= 0:
+        reason = "Polygon execution gas-price cap is disabled or invalid"
+    elif price > cap:
+        reason = "live Polygon gas price exceeds the 300 Gwei execution ceiling"
+    else:
+        reason = None
     return {
         "eligible": eligible,
-        "gas_price_wei": int(gas_price_wei),
-        "gas_price_cap_wei": None,
-        "reason": None if eligible else "live Polygon fee quote is missing or invalid",
-        "policy": "no_fixed_gas_price_ceiling; net_profitability_only",
+        "gas_price_wei": price,
+        "gas_price_cap_wei": cap,
+        "reason": reason,
+        "policy": "max_300_gwei_execution_ceiling; live_net_profitability",
         "research_continues": True,
         "broadcast": False,
     }
@@ -1261,14 +1278,9 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     block = int(w3.eth.block_number)
     fee_data = live_polygon_fee_data(w3)
     gas_price = int(fee_data["gas_price_wei"])
-    # Gas price is never an eligibility gate. It is priced at the live fee quote
-    # and fully deducted in the executor's positive-net-profit calculation.
-    execution_gas_gate = {
-        "eligible": True, "gas_price_wei": gas_price, "gas_price_cap_wei": None,
-        "reason": None, "policy": "no_fixed_gas_price_ceiling; net_profitability_only",
-        "research_continues": True, "broadcast": False,
-    }
-    execution_gas_eligible = True
+    # Research and profitability pricing continue above the cap; execution does not.
+    execution_gas_gate = _execution_gas_gate(gas_price)
+    execution_gas_eligible = bool(execution_gas_gate["eligible"])
     historical_liquidation_diagnostics = _inspect_historical_liquidations(w3, store, block)
     morpho = w3.eth.contract(address=MORPHO, abi=MORPHO_ABI)
     quoter = w3.eth.contract(address=QUOTER_V2, abi=QUOTER_ABI)
@@ -1671,6 +1683,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                     "market_lltv_wad": str(params[4]), "oracle_price_1e36": str(oracle_price),
                     "rpc_source": "configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
                     "execution_gas_eligible": execution_gas_eligible,
+                    "execution_gas_price_cap_wei": execution_gas_gate["gas_price_cap_wei"],
                     "execution_gas_gate_reason": execution_gas_gate["reason"],
                     "execution_authorized": False, "broadcast": False,
                 }
@@ -1755,7 +1768,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
               "net_positive_estimate_candidates":sum(1 for x in plans if x["best_size"]["status"]=="awaiting_exact_transaction_simulation"),
               "top_opportunities":plans[:10],
               "errors":errors,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
-              "gas_price_cap_wei":None,"execution_gas_gate":execution_gas_gate,"debt_profile":debt_profile,
+              "gas_price_cap_wei":execution_gas_gate["gas_price_cap_wei"],"execution_gas_gate":execution_gas_gate,"debt_profile":debt_profile,
               "gas_limit_estimate":gas_limit,"gas_estimate_is_exact":False,
               "gas_estimate_source":"operator_configured_live_fee_estimate_with_margin" if gas_limit is not None else "missing_MORPHO_ESTIMATED_GAS_UNITS",
               "gas_estimate_margin_bps":gas_margin_bps,
