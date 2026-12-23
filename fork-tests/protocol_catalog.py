@@ -173,9 +173,14 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
 
     # On API failure, retain the verified 50-name bootstrap inventory with
     # null TVL and clearly marked stale metadata; never silently erase targets.
-    rows = _polygon_lending_rows(index) if source_ok else []
-    if not rows:
-        rows = [(name, index.get(_key(name), {})) for name in POLYGON_LENDING_PROTOCOLS]
+    discovered_rows = _polygon_lending_rows(index) if source_ok else []
+    by_key = {_key(name): (name, item) for name, item in discovered_rows}
+    # Always preserve the exact 50-category baseline, even if the live feed
+    # temporarily omits a delisted/zero-TVL row. Add any further live Polygon
+    # Lending entries as well; the catalogue can therefore grow beyond 50.
+    for name in POLYGON_LENDING_PROTOCOLS:
+        by_key.setdefault(_key(name), (name, index.get(_key(name), {})))
+    rows = sorted(by_key.values(), key=lambda pair: pair[0].lower())
 
     status_counts: dict[str, int] = {}
     deprecated_count = 0
@@ -234,7 +239,7 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
                  profile["model"], profile["discovery"], adapter_status, scan_enabled,
                  tvl_value, "defillama_protocols_api" if source_ok else "curated_defillama_snapshot",
                  json.dumps({"defillama_slug": item.get("slug"),
-                    "metadata_match": bool(item), "profile_reviewed": True,
+                    "metadata_match": bool(item), "profile_curated": True,
                     "borrower_adapter": adapter, "execution_adapter": None,
                     "warning": "Metadata integration is not a verified borrower scanner or liquidation executor."}))
             )
