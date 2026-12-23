@@ -190,7 +190,8 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
 POLYGON_RPC_FALLBACKS = tuple(polygon_rpc_urls(include_archive=True))
 
 def _scan_borrower_logs(start: int, end: int, chunk: int):
-    urls=polygon_rpc_urls(include_archive=True)
+    use_archive = start < end - 9_000
+    urls=polygon_rpc_urls(include_archive=use_archive)
     errors=[]
     for url in urls:
         try:
@@ -208,7 +209,8 @@ def _scan_borrower_logs(start: int, end: int, chunk: int):
                 hi=min(scan_end,lo+chunk-1)
                 logs=candidate.eth.get_logs({"address":POOL,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
                 borrowers.update(_borrowers_from_logs(logs))
-                time.sleep(max(0.05, float(os.getenv("AAVE_V2_RPC_LOG_DELAY_SECONDS", "1.0"))))
+                default_delay = 60.0 if url in PUBLIC_POLYGON_ARCHIVE_RPCS else 1.0
+                time.sleep(max(0.05, float(os.getenv("AAVE_V2_RPC_LOG_DELAY_SECONDS", str(default_delay))))
             return candidate,borrowers,url,scan_end,provider_block
         except Exception as exc:
             errors.append(url+": "+type(exc).__name__+": "+redact_secrets(exc)[:160])
@@ -232,7 +234,7 @@ def scan_aave_v2_liquidations(store, run_id: str) -> dict[str, Any]:
     start,coverage_mode=_initial_scan_start(block,cursor,(bool(os.getenv("AAVE_ARCHIVE_RPC_URL")) or bool(PUBLIC_POLYGON_ARCHIVE_RPCS)),int(os.getenv("AAVE_V2_RECENT_WINDOW_BLOCKS","9000")))
     max_blocks=max(1000,min(100000,int(os.getenv("AAVE_V2_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
-    chunk=max(100,min(5000,int(os.getenv("AAVE_V2_LOG_SCAN_CHUNK","1000"))))
+    chunk=max(100,min(10000,int(os.getenv("AAVE_V2_LOG_SCAN_CHUNK","10000"))))
     w3,borrowers,rpc_source,end,block=_scan_borrower_logs(start,end,chunk)
     with store.connect() as conn:
         for borrower in borrowers:
