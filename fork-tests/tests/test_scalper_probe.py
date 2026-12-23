@@ -1,7 +1,7 @@
 import unittest
 from decimal import Decimal
 
-from scalper_probe import dynamic_notionals
+from scalper_probe import dynamic_notionals, _select_best_route_candidates
 
 
 class ScalperProbeTests(unittest.TestCase):
@@ -11,6 +11,17 @@ class ScalperProbeTests(unittest.TestCase):
         self.assertEqual(first[-1], Decimal("1.000000"))
         second = dynamic_notionals(Decimal("1.25"))
         self.assertGreater(second[-1], first[-1])
+
+    def test_only_best_size_per_route_is_compounded(self):
+        route = [{"pool": "0xpool", "token_out": "0xtoken"}]
+        rows = [
+            ("small", {"start_token": "0xbase", "route": route, "net_profit_estimate_usd": "0.01"}),
+            ("large", {"start_token": "0xbase", "route": route, "net_profit_estimate_usd": "0.04"}),
+            ("other", {"start_token": "0xbase", "route": [{"pool": "0xother", "token_out": "0xtoken"}],
+                       "net_profit_estimate_usd": "0.02"}),
+        ]
+        selected = _select_best_route_candidates(rows)
+        self.assertEqual({row[0] for row in selected}, {"large", "other"})
 
     def test_zero_balance_has_no_trade_sizes(self):
         self.assertEqual(dynamic_notionals(Decimal("0")), [])

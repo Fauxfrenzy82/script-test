@@ -118,6 +118,27 @@ def _json_value(value: Any) -> Any:
             return {}
     return {}
 
+def _select_best_route_candidates(candidates):
+    """Treat sizes as alternatives: only the best size per route/block can paper-fill."""
+    best = {}
+    for opportunity_id, raw_payload in candidates:
+        payload = _json_value(raw_payload)
+        route = payload.get("route") or []
+        route_key = json.dumps(
+            [str(payload.get("start_token") or "").lower(),
+             [(str(hop.get("pool") or "").lower(), str(hop.get("token_out") or "").lower())
+              for hop in route if isinstance(hop, dict)]],
+            sort_keys=True,
+        )
+        try:
+            net = Decimal(str(payload.get("net_profit_estimate_usd", "0")))
+        except (InvalidOperation, TypeError):
+            continue
+        prior = best.get(route_key)
+        if prior is None or net > prior[2]:
+            best[route_key] = (opportunity_id, payload, net)
+    return [(opportunity_id, payload) for opportunity_id, payload, _ in best.values()]
+
 def _compound_positive_candidates(store, run_id: str, block_number: int | None) -> dict:
     """Record all positive leads; compound only independently screened paper fills."""
     with store.connect() as conn, conn.cursor() as cur:
@@ -128,7 +149,7 @@ def _compound_positive_candidates(store, run_id: str, block_number: int | None) 
                ORDER BY (payload->>'net_profit_estimate_usd')::numeric DESC""",
             (run_id,),
         )
-        candidates = cur.fetchall()
+        candidates = _select_best_route_candidates(cur.fetchall())
         added = 0
         screened = 0
         for opportunity_id, raw_payload in candidates:
