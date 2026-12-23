@@ -39,6 +39,14 @@ class MorphoPlannerPriceTests(unittest.TestCase):
         self.assertEqual(quote.call_args.args[4], 10**16)
 
 
+    def test_gas_at_300_gwei_remains_execution_eligible(self):
+        with patch.dict("os.environ", {}, clear=True):
+            gate = planner._execution_gas_gate(300_000_000_000)
+        self.assertTrue(gate["eligible"])
+        self.assertEqual(gate["gas_price_cap_wei"], 300_000_000_000)
+        self.assertTrue(gate["research_continues"])
+        self.assertFalse(gate["broadcast"])
+
     def test_gas_above_300_gwei_blocks_execution_but_not_research(self):
         with patch.dict("os.environ", {}, clear=True):
             gate = planner._execution_gas_gate(300_000_000_001)
