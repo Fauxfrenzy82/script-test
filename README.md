@@ -28,7 +28,8 @@ The network selector is intentionally locked to Polygon. Historical records are 
 
 ## Economic and execution rules
 
-- No fixed gas-price ceiling for Morpho liquidations. The sole economic gate is strictly positive conservative net profit after the full live transaction gas cost, slippage and repayment.
+- Polygon Morpho execution has a hard 300 Gwei gas-price ceiling. The ceiling only gates execution: discovery, research and simulation continue above it, while every candidate is still priced at the full live gas cost.
+- The environment setting `MORPHO_MAX_GAS_PRICE_WEI` may lower the ceiling but cannot raise it above 300 Gwei.
 - No arbitrary fixed-dollar Morpho profit floor or minimum margin.
 - No 1.5× profit-to-gas multiplier.
 - No Morpho flash-loan fee buffer: Morpho Blue's native flash loan is fee-free.
@@ -37,7 +38,7 @@ The network selector is intentionally locked to Polygon. Historical records are 
 - The contract enforces a minimum debt-token surplus covering the gas budget plus one smallest token unit.
 - Actual receipt gas and realised token profit are reconciled separately. Only positive realised net USD profit counts toward the ten-profit milestone.
 
-Higher gas is not automatically a rejection: KRATOS prices the actual live fee into each candidate and proceeds only when the final conservative net return remains positive.
+Gas above 300 Gwei is retained and priced for research, but it is never eligible for live execution. Below the ceiling, the final conservative net return must still be positive.
 
 ## Runtime architecture
 
@@ -85,7 +86,7 @@ Current safety gates include:
 No contract deployment, live transaction or wallet setting is performed by CI. Deployment and live execution are separate real Polygon actions that spend POL.
 
 
-**Existing executor migration:** the currently deployed Morpho V1 contract has a hard-coded 300 Gwei check. The source update cannot change deployed bytecode. A new uncapped V2 executor must be explicitly deployed and verified, then its asset/market permissions restored before trading above 300 Gwei is possible. The current V1 must not be treated as uncapped.
+**Executor compatibility:** the deployed Morpho V1 contract has an immutable 300 Gwei check. The V2 contract source does not add a second immutable gas-price check, but the worker and all administrative transaction paths enforce the same hard 300 Gwei ceiling. No deployment or configuration may bypass that off-chain ceiling.
 
 ## Important endpoints
 
