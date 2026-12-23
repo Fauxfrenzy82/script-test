@@ -158,6 +158,11 @@ def _connect(start,end,borrowables):
    errors.append(type(exc).__name__+": "+str(exc)[:140])
  raise RuntimeError("Impermax Polygon Borrow log scan failed: "+" | ".join(errors[-5:]))
 
+def _lp_price_from_twap(token_price_usd: Decimal, token_decimals: int, lp_decimals: int, lp_per_token_raw: int) -> Decimal | None:
+ if token_price_usd<=0 or lp_per_token_raw<=0 or token_decimals<0 or lp_decimals<0:
+  return None
+ return token_price_usd*Decimal(10**lp_decimals)*Decimal(SCALE)/(Decimal(10**token_decimals)*Decimal(lp_per_token_raw))
+
 def _price_usd(prices,address):
  item=prices.get("polygon:"+address.lower()) or {}
  try: value=Decimal(str(item.get("price") or "0"))
@@ -187,6 +192,7 @@ def scan_impermax_liquidations(store,run_id):
   initialized=bool(entry[0]); collateral_address=Web3.to_checksum_address(entry[2])
   b0=Web3.to_checksum_address(entry[3]); b1=Web3.to_checksum_address(entry[4])
   if not initialized or not collateral_address or not b0 or not b1: continue
+  if not w3.eth.get_code(collateral_address,block_identifier=block) or not w3.eth.get_code(b0,block_identifier=block) or not w3.eth.get_code(b1,block_identifier=block): continue
   collateral=w3.eth.contract(address=collateral_address,abi=COLLATERAL_ABI)
   pair_contract=w3.eth.contract(address=pair,abi=PAIR_ABI)
   borrow0=w3.eth.contract(address=b0,abi=BORROWABLE_ABI)
@@ -273,8 +279,8 @@ def scan_impermax_liquidations(store,run_id):
   twap0,twap1=collateral.functions.getPrices().call(block_identifier=block)
   lp_price_twap0=None; lp_price_twap1=None; lp_price_spot=None
   if p0 and p1 and total_supply>0 and reserve0>0 and reserve1>0:
-   lp_price_twap0=(p0*Decimal(10**pool["lp_decimals"])*Decimal(SCALE))/(Decimal(10**pool["decimals0"])*Decimal(twap0)) if twap0>0 else None
-   lp_price_twap1=(p1*Decimal(10**pool["lp_decimals"])*Decimal(SCALE))/(Decimal(10**pool["decimals1"])*Decimal(twap1)) if twap1>0 else None
+   lp_price_twap0=_lp_price_from_twap(p0,pool["decimals0"],pool["lp_decimals"],int(twap0))
+   lp_price_twap1=_lp_price_from_twap(p1,pool["decimals1"],pool["lp_decimals"],int(twap1))
    lp_supply_units=Decimal(total_supply)/(Decimal(10)**pool["lp_decimals"])
    spot_value=(Decimal(reserve0)/(Decimal(10)**pool["decimals0"]))*p0+(Decimal(reserve1)/(Decimal(10)**pool["decimals1"]))*p1
    lp_price_spot=spot_value/lp_supply_units if lp_supply_units>0 else None
