@@ -14,7 +14,8 @@ from typing import Any
 
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
-from polygon_rpc import polygon_rpc_urls
+from polygon_rpc import polygon_rpc_urls, connect_polygon_web3
+from collectors import http_json
 from position_economics import collateral_snapshot, polygon_gas_market
 
 CHAIN_ID = 137
@@ -29,6 +30,7 @@ COMPTROLLER_ABI = [
  {"type":"function","name":"getAllMarkets","stateMutability":"view","inputs":[],"outputs":[{"type":"address[]"}]},
  {"type":"function","name":"getAccountLiquidity","stateMutability":"view","inputs":[{"type":"address"}],"outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"}]},
  {"type":"function","name":"markets","stateMutability":"view","inputs":[{"type":"address"}],"outputs":[{"type":"bool"},{"type":"uint256"},{"type":"bool"}]},
+ {"type":"function","name":"checkMembership","stateMutability":"view","inputs":[{"type":"address"},{"type":"address"}],"outputs":[{"type":"bool"}]},
  {"type":"function","name":"oracle","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
  {"type":"function","name":"closeFactorMantissa","stateMutability":"view","inputs":[],"outputs":[{"type":"uint256"}]},
  {"type":"function","name":"liquidationIncentiveMantissa","stateMutability":"view","inputs":[],"outputs":[{"type":"uint256"}]},
@@ -173,7 +175,7 @@ def scan_wepiggy_liquidations(store, run_id: str) -> dict[str, Any]:
               VALUES(%s,%s,%s) ON CONFLICT(borrower_address) DO UPDATE SET
               last_seen_block=GREATEST(wepiggy_borrowers.last_seen_block,EXCLUDED.last_seen_block)""",
               (borrower,start,scanned_to))
-    gas_market=polygon_gas_market(w3,Decimal(str(os.getenv("POLYGON_NATIVE_USD","0.05"))),block="pending")
+    price_payload=http_json("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=12)\n    pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))\n    if pol_usd<=0: raise RuntimeError("Live POL/USD unavailable; refusing to publish gas valuation")\n    gas_market=polygon_gas_market(w3,pol_usd,block="pending")
     checked=0
     candidates=0
     for borrower in sorted(borrowers)[:MAX_BORROWERS]:
@@ -210,7 +212,7 @@ def scan_wepiggy_liquidations(store, run_id: str) -> dict[str, Any]:
             for collateral in collaterals:
                 if debt["market"].lower()==collateral["market"].lower(): continue
                 candidates+=1
-                evidence={"run_id":run_id,"rpc_source":rpc_source,"provider_block":provider_block,
+                evidence={"run_id":run_id,"rpc_source":rpc_source,"provider_block":provider_block,"rpc_probe":rpc_probe,
                     "shortfall_raw":str(shortfall),"shortfall_usd_estimate":str(Decimal(shortfall)/Decimal(10**18)),
                     "debt_symbol":debt["symbol"],"collateral_symbol":collateral["symbol"],
                     "debt_price_raw":str(debt["price"]),"collateral_price_raw":str(collateral["price"]),
