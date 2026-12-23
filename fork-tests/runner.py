@@ -21,6 +21,7 @@ from aave_v2_liquidation import scan_aave_v2_liquidations
 from rnt_liquidation import scan_rnt_liquidations
 from compound_v3_liquidation import scan_compound_v3_liquidations
 from fluid_liquidation import scan_fluid_liquidations
+from wepiggy_liquidation import scan_wepiggy_liquidations
 from protocol_catalog import sync_polygon_protocol_catalog
 from aave_execution import execute_aave_candidates, aave_execution_readiness
 from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist, set_morpho_executor_paused
@@ -54,6 +55,7 @@ CONTINUOUS_INTERVALS = {
     "rnt_liquidations": _continuous_interval("CONTINUOUS_RNT_REFRESH_SECONDS", 60, 15),
     "compound_v3_liquidations": _continuous_interval("CONTINUOUS_COMPOUND_V3_REFRESH_SECONDS", 90, 30),
     "fluid_liquidations": _continuous_interval("CONTINUOUS_FLUID_REFRESH_SECONDS", 90, 30),
+    "wepiggy_liquidations": _continuous_interval("CONTINUOUS_WEPIGGY_REFRESH_SECONDS", 90, 30),
     "morpho_execution": _continuous_interval("CONTINUOUS_MORPHO_EXECUTION_SECONDS", 3, 2),
 }
 _continuous_start = time.monotonic()
@@ -362,7 +364,7 @@ SCHEDULE = {
     "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 300),
     "rnt_liquidations": _interval("RNT_SCAN_INTERVAL_SECONDS", 300),
     "compound_v3_liquidations": _interval("COMPOUND_V3_SCAN_INTERVAL_SECONDS", 300),
-    "fluid_liquidations": _interval("FLUID_SCAN_INTERVAL_SECONDS", 300),
+    "fluid_liquidations": _interval("FLUID_SCAN_INTERVAL_SECONDS", 300),\n    "wepiggy_liquidations": _interval("WEPIGGY_SCAN_INTERVAL_SECONDS", 300),
     "protocol_catalog": _interval("PROTOCOL_CATALOG_REFRESH_SECONDS", 21600),
     "strategy_activation": _interval("KRATOS_STRATEGY_ACTIVATION_INTERVAL_SECONDS", 600),
 }
@@ -609,7 +611,7 @@ def scheduler():
     # Stagger Polygon-only Morpho/Aave work and keep deployment/activation behind explicit flags.
     offsets = {
                "aave_v2_liquidations": 150, "aave_liquidations": 180, "rnt_liquidations": 210,
-               "compound_v3_liquidations": 240, "fluid_liquidations": 270,
+               "compound_v3_liquidations": 240, "fluid_liquidations": 270, "wepiggy_liquidations": 300,
                "strategy_activation": 360}
     now = time.monotonic()
     due = {name: now + offsets.get(name, SCHEDULE[name]) for name in operations}
