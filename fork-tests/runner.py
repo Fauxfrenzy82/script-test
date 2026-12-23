@@ -405,11 +405,12 @@ STATE["continuous_scan"] = {
     "last_profitability_at": None, "last_morpho_scan_at": None, "last_aave_v2_scan_at": None, "last_aave_scan_at": None,
     "last_rnt_scan_at": None, "last_compound_v3_scan_at": None, "last_fluid_scan_at": None, "last_error": None,
 }
+COMPOUND_V2_FORK_LOCK = threading.Lock()
 LAYER_LOCKS = {name: threading.Lock() for name in set(SCHEDULE) | set(CONTINUOUS_INTERVALS)}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_execution", "morpho_deployment", "aave_v2_liquidations", "aave_liquidations", "rnt_liquidations", "compound_v3_liquidations", "fluid_liquidations", "strategy_activation")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_execution", "morpho_deployment", "aave_v2_liquidations", "aave_liquidations", "rnt_liquidations", "compound_v3_liquidations", "fluid_liquidations", "wepiggy_liquidations", "cream_liquidations", "unitus_liquidations", "strategy_activation")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -417,6 +418,13 @@ def _scheduled_run(layer, operation):
         if owns_run_lock:
             RUN_LOCK.release()
         log(f"[scheduler:{layer}] deferred: same layer is active")
+        return None
+    compound_v2_lane = layer in ("wepiggy_liquidations", "cream_liquidations", "unitus_liquidations")
+    if compound_v2_lane and not COMPOUND_V2_FORK_LOCK.acquire(blocking=False):
+        layer_lock.release()
+        if owns_run_lock:
+            RUN_LOCK.release()
+        log(f"[scheduler:{layer}] deferred: another Compound V2-family scan is active")
         return None
     run_id = str(uuid.uuid4())
     started = time.monotonic()
@@ -458,6 +466,8 @@ def _scheduled_run(layer, operation):
         return None
     finally:
         layer_lock.release()
+        if compound_v2_lane:
+            COMPOUND_V2_FORK_LOCK.release()
         if owns_run_lock:
             RUN_LOCK.release()
 
