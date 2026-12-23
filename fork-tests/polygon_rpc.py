@@ -9,6 +9,10 @@ from web3.middleware import ExtraDataToPOAMiddleware
 from execution_policy import MAX_POLYGON_GAS_PRICE_WEI, max_gas_price_wei, gas_price_within_cap
 
 POLYGON_CHAIN_ID = 137
+PUBLIC_POLYGON_ARCHIVE_RPCS = (
+    "https://rpc.solidrpc.io/public/evm/137",
+)
+
 PUBLIC_POLYGON_RPCS = (
     "https://polygon-bor-rpc.publicnode.com",
     "https://polygon.drpc.org",
@@ -18,8 +22,10 @@ PUBLIC_POLYGON_RPCS = (
 
 def polygon_rpc_urls(include_archive: bool = False) -> list[str]:
     values = []
-    if include_archive and os.getenv("AAVE_ARCHIVE_RPC_URL"):
-        values.append(os.getenv("AAVE_ARCHIVE_RPC_URL", "").strip())
+    if include_archive:
+        if os.getenv("AAVE_ARCHIVE_RPC_URL"):
+            values.append(os.getenv("AAVE_ARCHIVE_RPC_URL", "").strip())
+        values.extend(PUBLIC_POLYGON_ARCHIVE_RPCS)
     configured = os.getenv("POLYGON_RPC_URL", "").strip()
     if configured:
         values.append(configured)
