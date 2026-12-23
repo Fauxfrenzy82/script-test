@@ -39,19 +39,31 @@ class MorphoPlannerPriceTests(unittest.TestCase):
         self.assertEqual(quote.call_args.args[4], 10**16)
 
 
-    def test_high_live_gas_does_not_block_economic_eligibility(self):
-        gate = planner._execution_gas_gate(394_726_492_977, 300_000_000_000)
-        self.assertTrue(gate["eligible"])
-        self.assertIsNone(gate["gas_price_cap_wei"])
-        self.assertEqual(gate["policy"], "no_fixed_gas_price_ceiling; net_profitability_only")
+    def test_gas_above_300_gwei_blocks_execution_but_not_research(self):
+        with patch.dict("os.environ", {}, clear=True):
+            gate = planner._execution_gas_gate(300_000_000_001)
+        self.assertFalse(gate["eligible"])
+        self.assertEqual(gate["gas_price_cap_wei"], 300_000_000_000)
+        self.assertIn("300 Gwei", gate["reason"])
         self.assertTrue(gate["research_continues"])
         self.assertFalse(gate["broadcast"])
 
-    def test_very_high_live_gas_is_still_eligible_for_profitability_testing(self):
-        gate = planner._execution_gas_gate(5_000_000_000_000, 1)
-        self.assertTrue(gate["eligible"])
+    def test_configured_cap_can_be_lowered_but_not_raised(self):
+        with patch.dict("os.environ", {"MORPHO_MAX_GAS_PRICE_WEI": "200000000000"}, clear=True):
+            gate = planner._execution_gas_gate(250_000_000_000)
+        self.assertFalse(gate["eligible"])
+        self.assertEqual(gate["gas_price_cap_wei"], 200_000_000_000)
         self.assertTrue(gate["research_continues"])
-        self.assertFalse(gate["broadcast"])
+
+        with patch.dict("os.environ", {}, clear=True):
+            gate = planner._execution_gas_gate(500_000_000_000, 900_000_000_000)
+        self.assertFalse(gate["eligible"])
+        self.assertEqual(gate["gas_price_cap_wei"], 300_000_000_000)
+
+    def test_invalid_zero_fee_quote_is_not_eligible(self):
+        gate = planner._execution_gas_gate(0, None)
+        self.assertFalse(gate["eligible"])
+        self.assertTrue(gate["research_continues"])
 
     def test_invalid_zero_fee_quote_is_not_eligible(self):
         gate = planner._execution_gas_gate(0, None)
