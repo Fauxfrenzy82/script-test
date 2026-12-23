@@ -110,7 +110,7 @@ export default function AtlasPage() {
   const simulationCount = sumRows(simulationRows, 'simulations');
   const positiveSimulations = sumRows(simulationRows, 'positive_net');
   const attemptCount = sumRows(attemptRows, 'attempts');
-  const latestPlan = recentPlans[0] || null;
+  const latestPlan = recentPlans.find((row: any) => row.net_profit_usd != null) || recentPlans[0] || null;
   const completedAt = overview.lastCompletedRun?.finished_at;
   const age = completedAt ? Math.max(0, Math.floor((Date.now() - new Date(completedAt).getTime()) / 60000)) : null;
   const freshness = age == null ? 'NO RUN' : age < 90 ? 'RECENT' : age < 420 ? 'AGING' : 'STALE';
@@ -201,7 +201,7 @@ export default function AtlasPage() {
             <section className="section-block">
               <div className="section-heading"><div><span className="section-no">III — LATEST PLAN</span><h2>Economics without disguise.</h2></div><p>Indicative plan values are not realized profit or execution approval.</p></div>
               <div className="economics-plate">
-                <div><span className="measure-label">LATEST PLANNED NET</span><strong className={Number(latestPlan?.net_profit_usd) < 0 ? 'negative' : ''}>{money(latestPlan?.net_profit_usd)}</strong><span className="estimate-grade">{latestPlan?.status || 'NO PLAN RECORDED'}</span></div>
+                <div><span className="measure-label">LATEST PRICED PLAN NET</span><strong className={Number(latestPlan?.net_profit_usd) < 0 ? 'negative' : ''}>{money(latestPlan?.net_profit_usd)}</strong><span className="estimate-grade">{latestPlan?.status || 'NO PLAN RECORDED'}</span></div>
                 <div className="equation"><span>GROSS REWARD</span><b>{money(latestPlan?.gross_profit_usd)}</b><i>−</i><span>ESTIMATED GAS</span><b>{money(latestPlan?.gas_cost_usd)}</b><i>=</i><span>NET ESTIMATE</span></div>
                 <div className="economics-warning">No realized liquidation PnL is recorded. Execution remains disabled during the research and database audit.</div>
               </div>
