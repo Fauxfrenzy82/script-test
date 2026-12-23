@@ -1,5 +1,6 @@
 import unittest
 from web3 import Web3
+from polygon_rpc import PUBLIC_POLYGON_ARCHIVE_RPCS
 from aave_liquidation import DATA_ABI, POOL_ABI, _borrowers_from_logs, BORROW_TOPIC, POLYGON_START_BLOCK, POOL, DATA_PROVIDER, ORACLE, POLYGON_RPC_FALLBACKS, _initial_scan_start
 
 class AaveDiscoveryTests(unittest.TestCase):
@@ -24,6 +25,11 @@ class AaveDiscoveryTests(unittest.TestCase):
     def test_borrow_topic_is_rpc_compatible_hex(self):
         self.assertTrue(BORROW_TOPIC.startswith("0x"))
         self.assertEqual(len(BORROW_TOPIC),66)
+
+    def test_keyless_public_archive_enables_full_history_mode(self):
+        start, mode = _initial_scan_start(99_000_000, None, bool(PUBLIC_POLYGON_ARCHIVE_RPCS), 9_000)
+        self.assertEqual(start, POLYGON_START_BLOCK)
+        self.assertEqual(mode, "full_archive")
 
     def test_recent_window_mode_avoids_unavailable_archive_history(self):
         start,mode=_initial_scan_start(100000000,None,False,9000)
