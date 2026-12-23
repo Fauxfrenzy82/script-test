@@ -43,7 +43,7 @@ DEPRECATED = {
 PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "Aave": {"family":"aave_v2_v3", "model":"health_factor_close_factor", "discovery":"existing_aave_adapter"},
     "Aave V3": {"family":"aave_v3", "model":"health_factor_close_factor", "discovery":"existing_aave_adapter"},
-    "Aave V2": {"family":"aave_v2", "model":"health_factor_close_factor", "discovery":"aave_v2_deployment_and_abi_discovery"},
+    "Aave V2": {"family":"aave_v2", "model":"health_factor_close_factor", "discovery":"existing_aave_v2_adapter"},
     "RNT Lend": {"family":"aave_v3_fork", "model":"health_factor_close_factor", "discovery":"existing_rnt_adapter"},
     "Compound V3": {"family":"compound_comet", "model":"absorb_then_buy_collateral", "discovery":"existing_compound_v3_adapter"},
     "Fluid Lending": {"family":"fluid_vault", "model":"vault_specific_liquidation", "discovery":"existing_fluid_adapter"},
@@ -102,7 +102,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "Sushi Kashi": {"family":"historical_only", "model":"deprecated", "discovery":"historical_event_indexing"},
 }
 VERIFIED_BORROWER_ADAPTERS = {
-    "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
+    "Aave V2": "aave_v2", "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
     "Compound V3": "compound_v3_comet", "Fluid Lending": "fluid_vault_resolver",
     "Morpho Blue": "morpho_blue",
 }
