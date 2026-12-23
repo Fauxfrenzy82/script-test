@@ -9,6 +9,13 @@ class AaveDiscoveryTests(unittest.TestCase):
         self.assertEqual(Web3.to_checksum_address(ORACLE), ORACLE)
         self.assertGreater(POLYGON_START_BLOCK, 20_000_000)
 
+    def test_reserve_liquidity_abi_exposes_available_underlying(self):
+        method = next(x for x in DATA_ABI if x.get("name") == "getReserveData")
+        self.assertEqual([x["type"] for x in method["outputs"]],
+                         ["uint256"] * 9 + ["uint40"])
+        tokens = next(x for x in DATA_ABI if x.get("name") == "getReserveTokensAddresses")
+        self.assertEqual([x["type"] for x in tokens["outputs"]], ["address"] * 3)
+
     def test_user_reserve_abi_matches_official_aave_tuple(self):
         method = next(x for x in DATA_ABI if x.get("name") == "getUserReserveData")
         self.assertEqual([x["type"] for x in method["outputs"]],
