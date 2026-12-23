@@ -34,7 +34,7 @@ The contract itself also checks Morpho market parameters, allowlisted assets, fl
 - `KRATOS_MORPHO_ALLOWLIST_SYNC_ENABLED` (defaults false): explicit permission for startup allowlist transactions.
 - `KRATOS_MORPHO_EXECUTION_ENABLED` (defaults false)
 - `MORPHO_MAX_GAS_PRICE_WEI` defaults to 300,000,000,000 wei (300 Gwei). It may lower the cap but cannot raise it. The live fee quote and exact padded gas estimate are still fully priced into each transaction.
-- `MORPHO_MAX_SLIPPAGE_BPS`, `MORPHO_REPAY_BPS`, `MORPHO_FLASH_BUFFER_BPS` (1-50 bps; default 10 bps to cover interest accrued between simulation and inclusion)
+- `MORPHO_MAX_SLIPPAGE_BPS` and `MORPHO_REPAY_BPS`. Morpho Blue's native flash loan is fee-free; KRATOS adds no flash-loan fee buffer.
 - Each loan and collateral token must be owner-allowlisted using authenticated `POST /morpho/allowlist` with JSON `{"assets":["0x..."]}`.
 - Each market must be explicitly approved in the Neon market allowlist using authenticated `POST /morpho/market-allowlist` with JSON `{"market_ids":["0x..."],"enabled":true}`. Execution ignores all markets not explicitly approved.
 
