@@ -17,6 +17,7 @@ from continuous_scanner import PolygonBlockWatcher
 from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
 from morpho_opportunity_planner import plan_morpho_liquidations
 from aave_liquidation import scan_aave_liquidations
+from aave_v2_liquidation import scan_aave_v2_liquidations
 from rnt_liquidation import scan_rnt_liquidations
 from compound_v3_liquidation import scan_compound_v3_liquidations
 from fluid_liquidation import scan_fluid_liquidations
@@ -262,6 +263,12 @@ def _strategy_activation_layer(run_id, network=None):
     return {"ok":True,"status":"activation_checked","broadcast":any(x.get("status")=="deployed" for x in outcomes) or bool(sync_result.get("broadcast")),
             "deployments":outcomes,"allowlist_sync":sync_result,"execution_flags_unchanged":True}
 
+def _aave_v2_liquidation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Aave V2 adapter is Polygon-only", "broadcast": False}
+    return scan_aave_v2_liquidations(STORE, run_id)
+
+
 def _aave_liquidation_layer(run_id, network=None):
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "Aave V3 adapter is Polygon-only", "broadcast": False}
@@ -342,6 +349,7 @@ SCHEDULE = {
     "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 21600),
     "morpho_deployment": _interval("MORPHO_DEPLOY_RETRY_INTERVAL_SECONDS", 600),
+    "aave_v2_liquidations": _interval("AAVE_V2_SCAN_INTERVAL_SECONDS", 300),
     "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 300),
     "rnt_liquidations": _interval("RNT_SCAN_INTERVAL_SECONDS", 300),
     "compound_v3_liquidations": _interval("COMPOUND_V3_SCAN_INTERVAL_SECONDS", 300),
@@ -565,6 +573,7 @@ def scheduler():
         "rpc": _rpc_layer,
         "advanced_research": _advanced_research_layer,
         "morpho_deployment": _morpho_deployment_layer,
+        "aave_v2_liquidations": _aave_v2_liquidation_layer,
         "aave_liquidations": _aave_liquidation_layer,
         "rnt_liquidations": _rnt_liquidation_layer,
         "compound_v3_liquidations": _compound_v3_liquidation_layer,
@@ -574,7 +583,7 @@ def scheduler():
     }
     # Stagger Polygon-only Morpho/Aave work and keep deployment/activation behind explicit flags.
     offsets = {
-               "aave_liquidations": 180, "rnt_liquidations": 210,
+               "aave_v2_liquidations": 150, "aave_liquidations": 180, "rnt_liquidations": 210,
                "compound_v3_liquidations": 240, "fluid_liquidations": 270,
                "strategy_activation": 360}
     now = time.monotonic()
@@ -641,7 +650,9 @@ class Handler(BaseHTTPRequestHandler):
                 "reward_source":"merkl",
                 "opportunity_scanner":"disabled_by_scope","opportunity_interval_seconds":0,
                 "cross_dex_enabled":False,"cross_chain_enabled":False,
-                "opportunity_execution_enabled":False,"aave_liquidation_discovery_enabled":True,
+                "opportunity_execution_enabled":False,"aave_v2_liquidation_discovery_enabled":True,
+                "aave_v2_scan_interval_seconds":SCHEDULE["aave_v2_liquidations"],
+                "aave_liquidation_discovery_enabled":True,
                 "rnt_liquidation_discovery_enabled":True,
                 "compound_v3_liquidation_discovery_enabled":True,
                 "fluid_liquidation_discovery_enabled":True,
