@@ -113,8 +113,6 @@ def _connect(start: int, end: int, markets: list[str]):
                             borrower=Web3.to_checksum_address("0x"+raw[-40:])
                             if int(borrower,16):
                                 borrowers.add(borrower)
-                    if len(borrowers)>=MAX_BORROWERS:
-                        return w3,borrowers,url,min(hi,scan_end),int(w3.eth.block_number)
             return w3,borrowers,url,scan_end,int(w3.eth.block_number)
         except Exception as exc:
             errors.append(type(exc).__name__+": "+str(exc)[:140])
