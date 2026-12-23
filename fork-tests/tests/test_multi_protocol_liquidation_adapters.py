@@ -47,7 +47,7 @@ class PolygonMultiProtocolAdapterTests(unittest.TestCase):
         self.assertEqual(len(UNITUS_MARKETS), 11)
         self.assertEqual(len(set(UNITUS_MARKETS)), 11)
         self.assertTrue(all(Web3.to_checksum_address(x) == x for x in UNITUS_MARKETS))
-        self.assertEqual(UNITUS_BORROW_TOPIC, WEPIGGY_BORROW_TOPIC)
+        self.assertEqual(UNITUS_BORROW_TOPIC, "0x2dd79f4fccfd18c360ce7f9132f3621bf05eee18f995224badb32d17f172df73")
         self.assertTrue(any(x.get("name") == "controller" for x in UNITUS_ITOKEN_ABI))
         self.assertTrue(any(x.get("name") == "getAlliTokens" for x in UNITUS_CONTROLLER_ABI))
         self.assertTrue(any(x.get("name") == "calcAccountEquity" for x in UNITUS_CONTROLLER_ABI))
