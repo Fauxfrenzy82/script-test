@@ -1,0 +1,294 @@
+"""Polygon RNT V3 borrower indexer and liquidation opportunity research.
+
+Indexes Pool Borrow events from the verified deployment block, then treats events only
+as leads: every account health factor, reserve balance, collateral flag, oracle price,
+pool liquidity and Uniswap quote is re-read at one pinned block. Read-only; never signs.
+"""
+from __future__ import annotations
+from security_utils import redact_secrets
+
+import json
+import os
+import time
+from decimal import Decimal
+from typing import Any
+
+from web3 import Web3
+from web3.middleware import ExtraDataToPOAMiddleware
+from polygon_rpc import connect_polygon_web3, polygon_rpc_urls
+from collectors import http_json
+
+CHAIN_ID = 137
+POOL = Web3.to_checksum_address("0x67dC8037Db6309Dd5571D82c65F5f593F7da1505")
+DATA_PROVIDER = Web3.to_checksum_address("0x5542ac41138f6a52a13c644f1db56bada71a4021")
+ORACLE = Web3.to_checksum_address("0x9e313d8cda997dceea20bea444720702958cd0f3")
+UNISWAP_QUOTER = Web3.to_checksum_address("0x61fFE014bA17989E743c5F6cB21bF9697530B21e")
+POLYGON_START_BLOCK = 0  # Pool creation transaction: https://polygonscan.com/tx/0xd43315c5f6ca6864d0d59048c9c7d4abf6bad92af9eaa4862a7b819824bf0f18
+
+POOL_ABI = [
+ {"type":"function","name":"getReservesList","stateMutability":"view","inputs":[],"outputs":[{"type":"address[]"}]},
+ {"type":"function","name":"getUserAccountData","stateMutability":"view","inputs":[{"name":"user","type":"address"}],
+  "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"}]},
+ {"type":"function","name":"FLASHLOAN_PREMIUM_TOTAL","stateMutability":"view","inputs":[],"outputs":[{"type":"uint128"}]},
+]
+DATA_ABI = [
+ {"type":"function","name":"getAllReservesTokens","stateMutability":"view","inputs":[],"outputs":[{"type":"tuple[]","components":[{"name":"symbol","type":"string"},{"name":"tokenAddress","type":"address"}]}]},
+ {"type":"function","name":"getUserReserveData","stateMutability":"view","inputs":[{"name":"asset","type":"address"},{"name":"user","type":"address"}],
+  "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint40"},{"type":"uint16"},{"type":"bool"}]},
+ {"type":"function","name":"getReserveConfigurationData","stateMutability":"view","inputs":[{"name":"asset","type":"address"}],
+  "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"bool"},{"type":"bool"},{"type":"bool"},{"type":"bool"},{"type":"bool"}]},
+]
+ORACLE_ABI = [{"type":"function","name":"getAssetPrice","stateMutability":"view","inputs":[{"name":"asset","type":"address"}],"outputs":[{"type":"uint256"}]}]
+ERC20_ABI = [
+ {"type":"function","name":"balanceOf","stateMutability":"view","inputs":[{"name":"account","type":"address"}],"outputs":[{"type":"uint256"}]},
+ {"type":"function","name":"decimals","stateMutability":"view","inputs":[],"outputs":[{"type":"uint8"}]},
+]
+QUOTER_ABI = [{"type":"function","name":"quoteExactInputSingle","stateMutability":"nonpayable",
+ "inputs":[{"name":"params","type":"tuple","components":[{"name":"tokenIn","type":"address"},{"name":"tokenOut","type":"address"},{"name":"amountIn","type":"uint256"},{"name":"fee","type":"uint24"},{"name":"sqrtPriceLimitX96","type":"uint160"}]}],
+ "outputs":[{"type":"uint256"},{"type":"uint160"},{"type":"uint32"},{"type":"uint256"}]}]
+BORROW_TOPIC = Web3.to_hex(Web3.keccak(text="Borrow(address,address,address,uint256,uint8,uint256,uint16)"))
+
+DDL = """
+CREATE TABLE IF NOT EXISTS rnt_scan_state (
+ cursor_key text PRIMARY KEY, cursor_block bigint NOT NULL, updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS rnt_borrowers (
+ borrower_address text PRIMARY KEY, first_seen_block bigint NOT NULL,
+ last_seen_block bigint NOT NULL, last_checked_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS rnt_borrowers_due_idx ON rnt_borrowers(last_checked_at);
+CREATE TABLE IF NOT EXISTS rnt_liquidation_candidates (
+ candidate_id bigserial PRIMARY KEY, observed_at timestamptz NOT NULL DEFAULT now(),
+ chain_id integer NOT NULL, borrower_address text NOT NULL, debt_asset text NOT NULL,
+ collateral_asset text NOT NULL, health_factor numeric(78,0) NOT NULL,
+ debt_balance numeric(78,0) NOT NULL, collateral_balance numeric(78,0) NOT NULL,
+ debt_to_cover numeric(78,0) NOT NULL, quoted_collateral_out numeric(78,0),
+ estimated_gross_profit_usd numeric, estimated_gas_cost_usd numeric,
+ estimated_net_profit_usd numeric, verified_block bigint NOT NULL,
+ status text NOT NULL, evidence jsonb NOT NULL DEFAULT '{}'::jsonb,
+ UNIQUE(borrower_address,debt_asset,collateral_asset)
+);
+CREATE INDEX IF NOT EXISTS rnt_candidate_status_idx
+ ON rnt_liquidation_candidates(status,observed_at DESC);
+"""
+
+def _get_cursor(store) -> int | None:
+    with store.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT cursor_block FROM rnt_scan_state WHERE cursor_key='rnt_pool_borrow'")
+        row = cur.fetchone()
+        return int(row[0]) if row else None
+
+def _initial_scan_start(block: int, cursor: int | None, archive_configured: bool, recent_window: int):
+    if cursor is not None:
+        return cursor+1,"incremental"
+    if archive_configured:
+        return POLYGON_START_BLOCK,"full_archive"
+    window=max(1000,min(10000,int(recent_window)))
+    return max(POLYGON_START_BLOCK,block-window+1),"recent_window_then_live"
+
+def _set_cursor(store, block: int) -> None:
+    with store.connect() as conn:
+        conn.execute("""INSERT INTO rnt_scan_state(cursor_key,cursor_block,updated_at)
+          VALUES('rnt_pool_borrow',%s,now()) ON CONFLICT(cursor_key) DO UPDATE
+          SET cursor_block=EXCLUDED.cursor_block,updated_at=now()""", (block,))
+
+def _borrowers_from_logs(logs: list[dict]) -> set[str]:
+    found=set()
+    for item in logs:
+        topics=item.get("topics") or []
+        if len(topics) < 3:
+            continue
+        raw=topics[2].hex() if hasattr(topics[2],"hex") else str(topics[2])
+        address=Web3.to_checksum_address("0x"+raw[-40:])
+        if int(address,16):
+            found.add(address)
+    return found
+
+def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, gas_price, pol_usd):
+    account = pool.functions.getUserAccountData(borrower).call(block_identifier=block)
+    health_factor=int(account[5])
+    if health_factor >= 10**18 or int(account[1]) <= 0:
+        return []
+    premium_bps=int(pool.functions.FLASHLOAN_PREMIUM_TOTAL().call(block_identifier=block))
+    balances=[]
+    for reserve in reserves:
+        user_data=data.functions.getUserReserveData(reserve,borrower).call(block_identifier=block)
+        current_a=int(user_data[0])
+        stable_debt=int(user_data[1])
+        variable_debt=int(user_data[2])
+        collateral_enabled=bool(user_data[8])
+        if current_a > 0 and collateral_enabled:
+            balances.append({"asset":reserve,"balance":current_a,"kind":"collateral"})
+        if stable_debt+variable_debt > 0:
+            balances.append({"asset":reserve,"balance":stable_debt+variable_debt,"kind":"debt"})
+    collaterals=[x for x in balances if x["kind"]=="collateral"]
+    debts=[x for x in balances if x["kind"]=="debt"]
+    results=[]
+    close_factor_bps=10_000 if health_factor < 95*10**16 else 5_000
+    for debt in debts:
+        debt_asset=Web3.to_checksum_address(debt["asset"])
+        debt_contract=w3.eth.contract(address=debt_asset,abi=ERC20_ABI)
+        debt_decimals=int(debt_contract.functions.decimals().call(block_identifier=block))
+        debt_price=int(oracle.functions.getAssetPrice(debt_asset).call(block_identifier=block))
+        pool_liquidity=int(debt_contract.functions.balanceOf(POOL).call(block_identifier=block))
+        if debt_price<=0 or pool_liquidity<=0:
+            continue
+        debt_to_cover=min(debt["balance"]*close_factor_bps//10_000,pool_liquidity)
+        if debt_to_cover<=0:
+            continue
+        for collateral in collaterals:
+            collateral_asset=Web3.to_checksum_address(collateral["asset"])
+            if collateral_asset.lower()==debt_asset.lower():
+                continue
+            config=data.functions.getReserveConfigurationData(collateral_asset).call(block_identifier=block)
+            collateral_decimals=int(config[0])
+            liquidation_bonus_bps=int(config[3])
+            collateral_price=int(oracle.functions.getAssetPrice(collateral_asset).call(block_identifier=block))
+            if collateral_price<=0 or liquidation_bonus_bps<=10_000:
+                continue
+            collateral_estimate=(debt_to_cover*debt_price*(10**collateral_decimals)*liquidation_bonus_bps//
+                (collateral_price*(10**debt_decimals)*10_000))
+            collateral_estimate=min(collateral_estimate,collateral["balance"])
+            if collateral_estimate<=0:
+                continue
+            quoted=None
+            quote_gas=None
+            best_fee=None
+            for fee in (100,500,3000,10000):
+                try:
+                    q=quoter.functions.quoteExactInputSingle((collateral_asset,debt_asset,collateral_estimate,fee,0)).call(block_identifier=block)
+                    if quoted is None or int(q[0])>quoted:
+                        quoted=int(q[0]); quote_gas=int(q[3]); best_fee=fee
+                except Exception:
+                    continue
+            if quoted is None:
+                continue
+            premium=debt_to_cover*premium_bps//10_000
+            gross_debt=quoted-debt_to_cover-premium
+            debt_usd=Decimal(debt_price)/Decimal(10**8)
+            gross_usd=Decimal(gross_debt)/Decimal(10**debt_decimals)*debt_usd
+            gas_units=max(450_000,int(quote_gas or 0)+300_000)
+            gas_usd=(Decimal(gas_price)*gas_units/Decimal(10**18))*pol_usd
+            net_usd=gross_usd-gas_usd
+            results.append({
+              "borrower":borrower,"debt_asset":debt_asset,"collateral_asset":collateral_asset,
+              "health_factor":health_factor,"debt_balance":debt["balance"],"collateral_balance":collateral["balance"],
+              "debt_to_cover":debt_to_cover,"collateral_estimate":collateral_estimate,"quoted_output":quoted,"uniswap_fee":best_fee,
+              "flash_premium_bps":premium_bps,"liquidation_bonus_bps":liquidation_bonus_bps,
+              "gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"net_profit_usd":str(net_usd),
+              "gas_units_estimate":gas_units,"status":"indicative_positive" if net_usd>0 else "negative_after_costs",
+              "block":block,"quote_fees_tested":[100,500,3000,10000],
+              "warning":"RNT liquidation close-factor, collateral cap, bonus rounding and exact router simulation must be revalidated in the executor eth_call."
+            })
+    return results
+
+POLYGON_RPC_FALLBACKS = tuple(polygon_rpc_urls(include_archive=True))
+
+def _scan_borrower_logs(start: int, end: int, chunk: int):
+    urls=polygon_rpc_urls(include_archive=True)
+    errors=[]
+    for url in urls:
+        try:
+            candidate=Web3(Web3.HTTPProvider(url,request_kwargs={"timeout":20}))
+            candidate.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
+            if not candidate.is_connected() or int(candidate.eth.chain_id)!=CHAIN_ID:
+                errors.append(url+": unavailable or wrong chain")
+                continue
+            provider_block=int(candidate.eth.block_number)
+            scan_end=min(end,provider_block)
+            if scan_end<start:
+                return candidate,set(),url,start-1,provider_block
+            borrowers=set()
+            for lo in range(start,scan_end+1,chunk):
+                hi=min(scan_end,lo+chunk-1)
+                logs=candidate.eth.get_logs({"address":POOL,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
+                borrowers.update(_borrowers_from_logs(logs))
+                time.sleep(0.05)
+            return candidate,borrowers,url,scan_end,provider_block
+        except Exception as exc:
+            errors.append(url+": "+type(exc).__name__+": "+redact_secrets(exc)[:160])
+    raise RuntimeError("RNT Polygon Borrow-event scan failed across RPC failovers: "+" | ".join(errors[-8:]))
+
+def scan_rnt_liquidations(store, run_id: str) -> dict[str, Any]:
+    if os.getenv("ACTIVE_CHAIN","polygon").lower()!="polygon":
+        return {"ok":True,"skipped":True,"reason":"RNT Polygon adapter is Polygon-only"}
+    with store.connect() as conn:
+        conn.execute(DDL)
+    w3,probe_url=connect_polygon_web3(timeout=20,require_code=(POOL,DATA_PROVIDER,ORACLE,UNISWAP_QUOTER))
+    block=int(w3.eth.block_number)
+    pool=w3.eth.contract(address=POOL,abi=POOL_ABI)
+    data=w3.eth.contract(address=DATA_PROVIDER,abi=DATA_ABI)
+    oracle=w3.eth.contract(address=ORACLE,abi=ORACLE_ABI)
+    quoter=w3.eth.contract(address=UNISWAP_QUOTER,abi=QUOTER_ABI)
+    for address in (POOL,DATA_PROVIDER,ORACLE,UNISWAP_QUOTER):
+        if not w3.eth.get_code(address,block_identifier=block):
+            raise RuntimeError("RNT/Uniswap dependency has no bytecode: "+address)
+    cursor=_get_cursor(store)
+    start,coverage_mode=_initial_scan_start(block,cursor,bool(os.getenv("RNT_ARCHIVE_RPC_URL")),int(os.getenv("RNT_RECENT_WINDOW_BLOCKS","9000")))
+    max_blocks=max(1000,min(100000,int(os.getenv("RNT_LOG_SCAN_MAX_BLOCKS","25000"))))
+    end=min(block,start+max_blocks-1)
+    chunk=max(100,min(5000,int(os.getenv("RNT_LOG_SCAN_CHUNK","1000"))))
+    w3,borrowers,rpc_source,end,block=_scan_borrower_logs(start,end,chunk)
+    with store.connect() as conn:
+        for borrower in borrowers:
+            conn.execute("INSERT INTO rnt_borrowers(borrower_address,first_seen_block,last_seen_block) VALUES(%s,%s,%s) ON CONFLICT(borrower_address) DO UPDATE SET last_seen_block=GREATEST(rnt_borrowers.last_seen_block,EXCLUDED.last_seen_block)",(borrower,start,end))
+    _set_cursor(store,end)
+    reserve_rows=data.functions.getAllReservesTokens().call(block_identifier=block)
+    reserves=[Web3.to_checksum_address(row[1]) for row in reserve_rows]
+    gas_price=int(w3.eth.gas_price)
+    price_payload={}
+    try:
+        price_payload=http_json("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=12)
+    except Exception:
+        price_payload={}
+    pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
+    if pol_usd<=0:
+        raise RuntimeError("Current POL/USD price unavailable; cannot value RNT gas")
+    max_accounts=max(1,min(50,int(os.getenv("RNT_MAX_ACCOUNTS_PER_SCAN","10"))))
+    with store.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT borrower_address FROM rnt_borrowers ORDER BY last_checked_at NULLS FIRST,last_seen_block DESC LIMIT %s",(max_accounts,))
+        due_borrowers=[Web3.to_checksum_address(row[0]) for row in cur.fetchall()]
+    all_results=[]
+    checked=[]
+    for borrower in due_borrowers:
+        try:
+            borrower_results=_candidate_pairs(w3,data,oracle,pool,borrower,reserves,block,quoter,gas_price,pol_usd)
+            all_results.extend(borrower_results)
+            if not borrower_results:
+                with store.connect() as conn:
+                    conn.execute("UPDATE rnt_liquidation_candidates SET status='not_currently_actionable',observed_at=now(),verified_block=%s WHERE borrower_address=%s",(block,borrower))
+            checked.append(borrower)
+        except Exception:
+            continue
+    if checked:
+        with store.connect() as conn:
+            conn.execute("UPDATE rnt_borrowers SET last_checked_at=now() WHERE borrower_address = ANY(%s)",(checked,))
+    min_profit=Decimal("0")
+    with store.connect() as conn:
+        for item in all_results:
+            status=item["status"]
+            evidence=dict(item)
+            conn.execute("""INSERT INTO rnt_liquidation_candidates
+              (chain_id,borrower_address,debt_asset,collateral_asset,health_factor,debt_balance,
+               collateral_balance,debt_to_cover,quoted_collateral_out,estimated_gross_profit_usd,
+               estimated_gas_cost_usd,estimated_net_profit_usd,verified_block,status,evidence)
+              VALUES(137,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+              ON CONFLICT(borrower_address,debt_asset,collateral_asset) DO UPDATE SET
+               observed_at=now(),health_factor=EXCLUDED.health_factor,debt_balance=EXCLUDED.debt_balance,
+               collateral_balance=EXCLUDED.collateral_balance,debt_to_cover=EXCLUDED.debt_to_cover,
+               quoted_collateral_out=EXCLUDED.quoted_collateral_out,
+               estimated_gross_profit_usd=EXCLUDED.estimated_gross_profit_usd,
+               estimated_gas_cost_usd=EXCLUDED.estimated_gas_cost_usd,
+               estimated_net_profit_usd=EXCLUDED.estimated_net_profit_usd,
+               verified_block=EXCLUDED.verified_block,status=EXCLUDED.status,evidence=EXCLUDED.evidence""",
+              (item["borrower"],item["debt_asset"],item["collateral_asset"],str(item["health_factor"]),
+               str(item["debt_balance"]),str(item["collateral_balance"]),str(item["debt_to_cover"]),
+               str(item["quoted_output"]),item["gross_profit_usd"],item["gas_cost_usd"],item["net_profit_usd"],
+               block,status,json.dumps(evidence,default=str)))
+    return {"ok":True,"chain_id":137,"block":block,"log_scan":{"from_block":start,"to_block":end,
+      "blocks_scanned":max(0,end-start+1),"next_block":end+1,"indexed_borrowers":len(borrowers)},
+      "accounts_checked":len(checked),"indexed_borrower_total":len(due_borrowers),"candidate_pairs":len(all_results),
+      "positive_estimates":sum(1 for x in all_results if x["status"]=="indicative_positive" and Decimal(x["net_profit_usd"])>=min_profit),
+      "execution_enabled":False,"broadcast":False,"rpc_source":rpc_source,
+      "coverage":coverage_mode,"historical_backfill_available":bool(os.getenv("RNT_ARCHIVE_RPC_URL")),
+      "min_net_profit_usd":"0; strictly positive net required"}

@@ -1,0 +1,25 @@
+import unittest
+from web3 import Web3
+
+from aave_liquidation import BORROW_TOPIC as AAVE_BORROW_TOPIC, POOL as AAVE_POOL
+from rnt_liquidation import BORROW_TOPIC as RNT_BORROW_TOPIC, POOL as RNT_POOL
+from compound_v3_liquidation import MARKETS as COMPOUND_MARKETS
+from fluid_liquidation import VAULT_FACTORY, VAULT_RESOLVER, LIQUIDATION_RESOLVER
+
+class PolygonMultiProtocolAdapterTests(unittest.TestCase):
+    def test_rnt_is_a_separate_aave_fork_deployment(self):
+        self.assertNotEqual(AAVE_POOL.lower(), RNT_POOL.lower())
+        self.assertTrue(RNT_BORROW_TOPIC.startswith("0x"))
+        self.assertEqual(RNT_BORROW_TOPIC, AAVE_BORROW_TOPIC)
+
+    def test_compound_v3_includes_both_polygon_base_markets(self):
+        self.assertEqual(set(COMPOUND_MARKETS), {"usdc", "usdt"})
+        for address in COMPOUND_MARKETS.values():
+            self.assertEqual(Web3.to_checksum_address(address), address)
+
+    def test_fluid_resolver_deployments_are_valid_polygon_addresses(self):
+        for address in (VAULT_FACTORY, VAULT_RESOLVER, LIQUIDATION_RESOLVER):
+            self.assertEqual(Web3.to_checksum_address(address), address)
+
+if __name__ == "__main__":
+    unittest.main()

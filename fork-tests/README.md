@@ -1,12 +1,14 @@
-# KRATOS worker — Polygon Morpho-first architecture
+# KRATOS worker — Polygon multi-protocol liquidation research
 
 This document describes the active production worker. Older multi-chain, cross-DEX, capital-universe and fork-test research descriptions have been retired from the runtime.
 
 ## 1. Scope
 
 - Active chain: Polygon PoS, chain ID 137.
-- Primary strategy: Morpho Blue liquidation.
-- Secondary: Aave V3 liquidation discovery, wallet-specific Merkl rewards, and read-only Beefy harvest observations.
+- Primary strategy: Morpho Blue liquidation research and guarded execution.
+- Additional Polygon liquidation discovery: Aave V3, RNT Lend (separate Aave V3 fork), Compound V3 (Comet), and Fluid Vaults.
+- All four additional lanes are discovery-only in this release. RNT, Compound and Fluid have no live executor; Aave execution remains independently disabled by default.
+- RNT Lend is isolated from the official Aave executor. Recent public incident reporting makes RNT execution a separate security-review gate.
 - Disabled/removed from the active worker: Ethereum, Base, Arbitrum, Optimism, generic cross-DEX arbitrage, cross-chain gas intelligence, capital-universe scans and multi-chain pool cataloguing.
 - The network control endpoint rejects any chain other than Polygon.
 
@@ -98,11 +100,23 @@ The contract does not discover borrowers, compute health, estimate USD gas or ch
 | Reward profitability refresh | 30 seconds | Claim gas versus net reward |
 | Beefy harvest observations | 45 seconds | Supplementary; Polygon catalogue has historically shown EOL vaults |
 | Wallet diagnostics | 5 minutes | Signer/address/chain health |
-| Aave liquidation discovery | 5 minutes | Secondary opportunity source |
+| Aave liquidation discovery | 5 minutes | Secondary opportunity source; indexed Borrow events and pinned-block health rechecks |
+| RNT Lend liquidation discovery | 5 minutes | Separate Aave V3-fork Pool, DataProvider and oracle; discovery only |
+| Compound V3 liquidation discovery | 5 minutes | USDC and USDT Comet markets; absorb/buyCollateral model; discovery only |
+| Fluid liquidation discovery | 5 minutes | Fluid VaultLiquidationResolver available-swap inventory; discovery only |
 | Polygon RPC health | 2 minutes | Connectivity |
 | Morpho core readiness | 6 hours | Contract code/block evidence |
 
 No generic DEX-cycle scanner or cross-chain scan is scheduled.
+
+## 9.1 Multi-protocol discovery boundaries
+
+- **Aave V3:** the existing adapter indexes `Borrow` events, then re-reads health, reserves, oracle values and liquidity at a pinned Polygon block. The Borrow event topic is encoded with an explicit `0x` prefix; the previous encoding caused repeated RPC `invalid argument` failures and prevented borrower indexing.
+- **RNT Lend:** a separate Aave V3 fork. It has its own Pool (`0x67dC8037Db6309Dd5571D82c65F5f593F7da1505`), DataProvider (`0x5542ac41138f6a52a13c644f1db56bada71a4021`) and oracle (`0x9e313d8cda997dceea20bea444720702958cd0f3`). It must not be sent through the official Aave executor. Discovery only; separate security review required.
+- **Compound V3:** both Polygon USDC and USDT Comet markets are indexed. Liquidation uses `isLiquidatable`, `absorb` and `buyCollateral`; it is not Aave's `liquidationCall`. The scanner records debt/collateral and oracle-derived USD values, but does not yet quote `buyCollateral` or execute.
+- **Fluid:** the Polygon `VaultLiquidationResolver` is queried for available liquidation swaps. Resolver output is a liquidation lead, not verified net profit; exact execution quote, gas, token behaviour and transaction simulation are still required.
+- Every new lane is read-only. Morpho flash-loan funding may be evaluated later, but it does not make the protocol-specific liquidation call interchangeable.
+
 
 ## 9. Deployment and activation gates
 
@@ -140,6 +154,9 @@ The Morpho lane uses:
 - `morpho_liquidation_plans`
 - `morpho_liquidation_simulations`
 - `morpho_liquidation_attempts`
+- `rnt_borrowers`, `rnt_liquidation_candidates`, `rnt_scan_state`
+- `compound_v3_borrowers`, `compound_v3_liquidation_candidates`, `compound_v3_scan_state`
+- `fluid_liquidation_swaps`
 - `protocol_observations`
 - `research_runs`
 

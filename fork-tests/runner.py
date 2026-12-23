@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Polygon-only Morpho-first worker: evidence, borrower discovery, economics and gated execution."""
+"""Polygon-only multi-protocol lending research worker with gated execution."""
 from __future__ import annotations
 import json, os, threading, time, uuid
 from datetime import datetime, timezone
@@ -17,6 +17,9 @@ from continuous_scanner import PolygonBlockWatcher
 from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
 from morpho_opportunity_planner import plan_morpho_liquidations
 from aave_liquidation import scan_aave_liquidations
+from rnt_liquidation import scan_rnt_liquidations
+from compound_v3_liquidation import scan_compound_v3_liquidations
+from fluid_liquidation import scan_fluid_liquidations
 from aave_execution import execute_aave_candidates, aave_execution_readiness
 from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist, set_morpho_executor_paused
 
@@ -267,6 +270,26 @@ def _aave_liquidation_layer(run_id, network=None):
             "readiness": aave_execution_readiness(STORE)}
 
 
+def _rnt_liquidation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "RNT Lend adapter is Polygon-only", "broadcast": False}
+    # RNT Lend is a separate Aave V3 fork with its own Pool, DataProvider and oracle.
+    # It is discovery-only: never route RNT candidates into the official Aave executor.
+    return scan_rnt_liquidations(STORE, run_id)
+
+
+def _compound_v3_liquidation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Compound V3 adapter is Polygon-only", "broadcast": False}
+    return scan_compound_v3_liquidations(STORE, run_id)
+
+
+def _fluid_liquidation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Fluid adapter is Polygon-only", "broadcast": False}
+    return scan_fluid_liquidations(STORE, run_id)
+
+
 def _morpho_deployment_layer(run_id, network=None):
     """Retry the guarded Morpho executor deployment when gas and wallet gates permit."""
     if (network or "polygon").lower() != "polygon":
@@ -317,6 +340,9 @@ SCHEDULE = {
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 21600),
     "morpho_deployment": _interval("MORPHO_DEPLOY_RETRY_INTERVAL_SECONDS", 600),
     "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 300),
+    "rnt_liquidations": _interval("RNT_SCAN_INTERVAL_SECONDS", 300),
+    "compound_v3_liquidations": _interval("COMPOUND_V3_SCAN_INTERVAL_SECONDS", 300),
+    "fluid_liquidations": _interval("FLUID_SCAN_INTERVAL_SECONDS", 300),
     "strategy_activation": _interval("KRATOS_STRATEGY_ACTIVATION_INTERVAL_SECONDS", 600),
 }
 STATE["schedule"] = dict(SCHEDULE)
@@ -333,7 +359,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in set(SCHEDULE) | set(CONTINUOUS
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_execution", "morpho_deployment", "aave_liquidations", "strategy_activation")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_execution", "morpho_deployment", "aave_liquidations", "rnt_liquidations", "compound_v3_liquidations", "fluid_liquidations", "strategy_activation")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -365,7 +391,7 @@ def _scheduled_run(layer, operation):
                           "last_error": result.get("error") if failed else None})
             STATE.setdefault("layers", {})[layer] = {"status":status,"started_at":STATE["layers"].get(layer,{}).get("started_at"),
                 "finished_at":finished_at,"run_id":run_id,"last_error":result.get("error") if failed else None,
-                "summary":{k:result.get(k) for k in ("ok","status","markets_scanned","unhealthy_candidates","processed","broadcast") if isinstance(result,dict) and k in result}}
+                "summary":{k:result.get(k) for k in ("ok","status","markets_scanned","unhealthy_candidates","processed","accounts_checked","liquidatable_accounts","candidate_collateral_pairs","available_liquidation_swaps","persisted_swaps","broadcast") if isinstance(result,dict) and k in result}}
         log(f"[scheduler:{layer}] finished duration={time.monotonic()-started:.2f}s result={json.dumps(result,default=str)[:1800]}")
         return result if not failed else None
     except Exception as exc:
@@ -529,11 +555,16 @@ def scheduler():
         "advanced_research": _advanced_research_layer,
         "morpho_deployment": _morpho_deployment_layer,
         "aave_liquidations": _aave_liquidation_layer,
+        "rnt_liquidations": _rnt_liquidation_layer,
+        "compound_v3_liquidations": _compound_v3_liquidation_layer,
+        "fluid_liquidations": _fluid_liquidation_layer,
         "strategy_activation": _strategy_activation_layer,
     }
     # Stagger Polygon-only Morpho/Aave work and keep deployment/activation behind explicit flags.
     offsets = {
-               "aave_liquidations": 180, "strategy_activation": 300}
+               "aave_liquidations": 180, "rnt_liquidations": 210,
+               "compound_v3_liquidations": 240, "fluid_liquidations": 270,
+               "strategy_activation": 360}
     now = time.monotonic()
     due = {name: now + offsets.get(name, SCHEDULE[name]) for name in operations}
 
@@ -599,6 +630,9 @@ class Handler(BaseHTTPRequestHandler):
                 "opportunity_scanner":"disabled_by_scope","opportunity_interval_seconds":0,
                 "cross_dex_enabled":False,"cross_chain_enabled":False,
                 "opportunity_execution_enabled":False,"aave_liquidation_discovery_enabled":True,
+                "rnt_liquidation_discovery_enabled":True,
+                "compound_v3_liquidation_discovery_enabled":True,
+                "fluid_liquidation_discovery_enabled":True,
                 "aave_liquidation_execution_enabled":os.getenv("KRATOS_AAVE_EXECUTION_ENABLED","false").lower() in ("1","true","yes"),
                                 "aave_scan_interval_seconds":SCHEDULE["aave_liquidations"]}))
 

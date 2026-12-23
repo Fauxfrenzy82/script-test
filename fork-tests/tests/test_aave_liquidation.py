@@ -9,6 +9,10 @@ class AaveDiscoveryTests(unittest.TestCase):
         self.assertEqual(Web3.to_checksum_address(ORACLE), ORACLE)
         self.assertGreater(POLYGON_START_BLOCK, 20_000_000)
 
+    def test_borrow_topic_is_rpc_compatible_hex(self):
+        self.assertTrue(BORROW_TOPIC.startswith("0x"))
+        self.assertEqual(len(BORROW_TOPIC),66)
+
     def test_recent_window_mode_avoids_unavailable_archive_history(self):
         start,mode=_initial_scan_start(100000000,None,False,9000)
         self.assertEqual(start,99991001)
