@@ -1,6 +1,5 @@
 import unittest
 from web3 import Web3
-from polygon_rpc import PUBLIC_POLYGON_ARCHIVE_RPCS
 
 from aave_v2_liquidation import (DATA_ABI, POOL_ABI,
     CHAIN_ID, POOL, DATA_PROVIDER, ORACLE, POLYGON_START_BLOCK, BORROW_TOPIC,
@@ -37,8 +36,8 @@ class AaveV2PolygonAdapterTests(unittest.TestCase):
         ))
         self.assertEqual(BORROW_TOPIC, expected)
 
-    def test_keyless_public_archive_enables_full_history_mode(self):
-        start, mode = _initial_scan_start(99_000_000, None, bool(PUBLIC_POLYGON_ARCHIVE_RPCS), 9_000)
+    def test_configured_archive_rpc_enables_full_history_mode(self):
+        start, mode = _initial_scan_start(99_000_000, None, True, 9_000)
         self.assertEqual(start, POLYGON_START_BLOCK)
         self.assertEqual(mode, "full_archive")
 
