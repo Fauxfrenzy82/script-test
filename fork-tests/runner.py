@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Polygon-only Morpho-first worker: evidence, borrower discovery, economics and gated execution."""
+"""Polygon-only multi-protocol lending research worker with gated execution."""
 from __future__ import annotations
 import json, os, threading, time, uuid
 from datetime import datetime, timezone
