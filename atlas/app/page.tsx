@@ -181,8 +181,8 @@ export default function AtlasPage() {
             </section>
 
             <section className="state-band">
-              <div className="state-main"><span className="micro">LATEST RESEARCH CYCLE</span><strong>{fmt(latest.status || (loading ? 'READING' : 'NO RECORD'))}</strong><span className="state-meta">{latest.run_id ? String(latest.run_id).slice(0, 18) + '…' : 'Awaiting durable run record'}</span></div>
-              <div className="state-fresh"><span className="micro">DATA FRESHNESS</span><strong className={'freshness ' + freshness.toLowerCase().replace(' ', '-')}>{freshness}</strong><span className="state-meta">{age == null ? 'No completed cycle recorded' : age + ' minutes since last finish'}</span></div>
+              <div className="state-main"><span className="micro">LATEST MORPHO DISCOVERY</span><strong>{fmt(latest.status || (loading ? 'READING' : 'NO RECORD'))}</strong><span className="state-meta">{latest.run_id ? String(latest.run_id).slice(0, 18) + '…' : 'Awaiting durable run record'}</span></div>
+              <div className="state-fresh"><span className="micro">DISCOVERY FRESHNESS</span><strong className={'freshness ' + freshness.toLowerCase().replace(' ', '-')}>{freshness}</strong><span className="state-meta">{age == null ? 'No completed Morpho discovery pass recorded' : age + ' minutes since last finish'}</span></div>
               <div className="state-next"><span className="micro">ACTIVE RESEARCH SCOPE</span><strong>POLYGON / 137</strong><span className="state-meta">{data.network?.rpc_configured ? 'RPC ready' : 'RPC status unavailable'} · {num(marketSummary.total_markets)} Morpho markets indexed</span></div>
             </section>
 
