@@ -21,7 +21,7 @@ DEFILLAMA_PROTOCOLS_URL = "https://api.llama.fi/protocols"
 # 2026-12-23. This list is a bootstrap snapshot; live API data refreshes TVL,
 # lifecycle and metadata. Do not add unrelated protocols to inflate this set.
 POLYGON_LENDING_PROTOCOLS = [
-    "Aave V3", "RNT Lend", "Compound V3", "Fluid Lending", "Morpho Blue",
+    "Aave", "RNT Lend", "Compound V3", "Fluid Lending", "Morpho Blue",
     "Compound Blue", "Impermax V2", "Timeswap", "Folks Finance xChain",
     "RociFi", "CREAM Lending", "wefi", "PWN", "WePiggy", "dForce",
     "MonoLend", "Fuji Finance", "Unilend V1", "YLDR", "Hundred Finance",
