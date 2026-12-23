@@ -209,8 +209,10 @@ def _scan_borrower_logs(start: int, end: int, chunk: int):
                 hi=min(scan_end,lo+chunk-1)
                 logs=candidate.eth.get_logs({"address":POOL,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
                 borrowers.update(_borrowers_from_logs(logs))
-                default_delay = 60.0 if url in PUBLIC_POLYGON_ARCHIVE_RPCS else 1.0
-                time.sleep(max(0.05, float(os.getenv("POLYGON_RPC_LOG_DELAY_SECONDS", str(default_delay)))))
+                if url in PUBLIC_POLYGON_ARCHIVE_RPCS:
+                    time.sleep(60.0)  # 25 RU/query; two Aave lanes share the 60 RU/min keyless budget.
+                else:
+                    time.sleep(max(0.05, float(os.getenv("POLYGON_RPC_LOG_DELAY_SECONDS", "1.0"))))
             return candidate,borrowers,url,scan_end,provider_block
         except Exception as exc:
             errors.append(url+": "+type(exc).__name__+": "+redact_secrets(exc)[:160])
