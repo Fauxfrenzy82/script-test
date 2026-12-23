@@ -1,4 +1,5 @@
 import unittest
+from decimal import Decimal
 from web3 import Web3
 
 from aave_liquidation import BORROW_TOPIC as AAVE_BORROW_TOPIC, POOL as AAVE_POOL
@@ -7,7 +8,7 @@ from compound_v3_liquidation import MARKETS as COMPOUND_MARKETS
 from fluid_liquidation import VAULT_FACTORY, VAULT_RESOLVER, LIQUIDATION_RESOLVER
 from wepiggy_liquidation import COMPTROLLER as WEPIGGY_COMPTROLLER, COMPTROLLER_ABI as WEPIGGY_ABI, BORROW_TOPIC as WEPIGGY_BORROW_TOPIC, CTOKEN_ABI as WEPIGGY_CTOKEN_ABI, MAX_MARKETS as WEPIGGY_MAX_MARKETS
 from cream_liquidation import COMPTROLLER as CREAM_COMPTROLLER, BORROW_TOPIC as CREAM_BORROW_TOPIC
-from unitus_liquidation import MARKET_ADDRESSES as UNITUS_MARKETS, BORROW_TOPIC as UNITUS_BORROW_TOPIC, ITOKEN_ABI as UNITUS_ITOKEN_ABI, CONTROLLER_ABI as UNITUS_CONTROLLER_ABI, _decode_borrower as decode_unitus_borrower
+from unitus_liquidation import MARKET_ADDRESSES as UNITUS_MARKETS, BORROW_TOPIC as UNITUS_BORROW_TOPIC, ITOKEN_ABI as UNITUS_ITOKEN_ABI, CONTROLLER_ABI as UNITUS_CONTROLLER_ABI, _decode_borrower as decode_unitus_borrower, _oracle_price_usd as unitus_oracle_price_usd, _amount_value_usd as unitus_amount_value_usd
 from protocol_catalog import VERIFIED_BORROWER_ADAPTERS, PROTOCOL_PROFILES
 
 class PolygonMultiProtocolAdapterTests(unittest.TestCase):
@@ -56,6 +57,11 @@ class PolygonMultiProtocolAdapterTests(unittest.TestCase):
         data = "0x" + ("0" * 24) + borrower[2:].lower() + ("0" * 64 * 4)
         self.assertEqual(decode_unitus_borrower({"data": data}), borrower)
         self.assertTrue(all(not item["indexed"] for item in next(x for x in UNITUS_ITOKEN_ABI if x.get("name") == "Borrow")["inputs"]))
+
+    def test_unitus_oracle_prices_are_normalized_for_underlying_decimals(self):
+        self.assertEqual(unitus_oracle_price_usd(10**30, 6), Decimal("1"))
+        self.assertEqual(unitus_oracle_price_usd(10**18, 18), Decimal("1"))
+        self.assertEqual(unitus_amount_value_usd(10**6, 10**30), Decimal("1"))
 
     def test_compound_blue_uses_shared_morpho_market_coverage(self):
         self.assertEqual(VERIFIED_BORROWER_ADAPTERS["Compound Blue"], "shared_morpho_blue")
