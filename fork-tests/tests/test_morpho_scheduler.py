@@ -52,6 +52,16 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         self.assertEqual(result["status"], "disabled_by_scope")
         self.assertFalse(result["broadcast"])
 
+    def test_routine_scheduler_artifacts_are_sampled_but_failures_are_kept(self):
+        runner.ARTIFACT_LAST_WRITTEN.clear()
+        with patch.dict("os.environ", {"KRATOS_SUMMARY_ARTIFACT_INTERVAL_SECONDS": "300"}):
+            with patch.object(runner.time, "monotonic", side_effect=[400, 450, 701]):
+                self.assertTrue(runner._should_write_scheduled_artifact("planner"))
+                self.assertFalse(runner._should_write_scheduled_artifact("planner"))
+                self.assertTrue(runner._should_write_scheduled_artifact("planner"))
+            with patch.object(runner.time, "monotonic", return_value=710):
+                self.assertTrue(runner._should_write_scheduled_artifact("planner", force=True))
+
     def test_aave_liquidation_discovery_has_independent_two_minute_schedule(self):
         self.assertIn("aave_liquidations", runner.SCHEDULE)
         self.assertEqual(runner.SCHEDULE["aave_liquidations"], 300)
