@@ -370,7 +370,8 @@ STATE["continuous_scan"] = {
     "mode": "starting", "chain_id": 137, "latest_block": None,
     "latest_block_hash": None, "last_block_at": None,
     "last_merkl_scan_at": None, "last_beefy_scan_at": None,
-    "last_profitability_at": None, "last_morpho_scan_at": None, "last_aave_v2_scan_at": None, "last_aave_scan_at": None,\n    "last_rnt_scan_at": None, "last_compound_v3_scan_at": None, "last_fluid_scan_at": None, "last_error": None,
+    "last_profitability_at": None, "last_morpho_scan_at": None, "last_aave_v2_scan_at": None, "last_aave_scan_at": None,
+    "last_rnt_scan_at": None, "last_compound_v3_scan_at": None, "last_fluid_scan_at": None, "last_error": None,
 }
 LAYER_LOCKS = {name: threading.Lock() for name in set(SCHEDULE) | set(CONTINUOUS_INTERVALS)}
 
