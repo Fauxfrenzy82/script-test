@@ -21,7 +21,7 @@ DEFILLAMA_PROTOCOLS_URL = "https://api.llama.fi/protocols"
 # 2026-12-23. This list is a bootstrap snapshot; live API data refreshes TVL,
 # lifecycle and metadata. Do not add unrelated protocols to inflate this set.
 POLYGON_LENDING_PROTOCOLS = [
-    "Aave", "RNT Lend", "Compound V3", "Fluid Lending", "Morpho Blue",
+    "Aave V3", "RNT Lend", "Compound V3", "Fluid Lending", "Morpho Blue",
     "Compound Blue", "Impermax V2", "Timeswap", "Folks Finance xChain",
     "RociFi", "CREAM Lending", "wefi", "PWN", "WePiggy", "dForce",
     "MonoLend", "Fuji Finance", "Unilend V1", "YLDR", "Hundred Finance",
@@ -42,6 +42,8 @@ DEPRECATED = {
 # semantics are inferred from a protocol's name or TVL category alone.
 PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "Aave": {"family":"aave_v2_v3", "model":"health_factor_close_factor", "discovery":"existing_aave_adapter"},
+    "Aave V3": {"family":"aave_v3", "model":"health_factor_close_factor", "discovery":"existing_aave_adapter"},
+    "Aave V2": {"family":"aave_v2", "model":"health_factor_close_factor", "discovery":"aave_v2_deployment_and_abi_discovery"},
     "RNT Lend": {"family":"aave_v3_fork", "model":"health_factor_close_factor", "discovery":"existing_rnt_adapter"},
     "Compound V3": {"family":"compound_comet", "model":"absorb_then_buy_collateral", "discovery":"existing_compound_v3_adapter"},
     "Fluid Lending": {"family":"fluid_vault", "model":"vault_specific_liquidation", "discovery":"existing_fluid_adapter"},
@@ -49,6 +51,13 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "Compound Blue": {"family":"compound_family_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
     "Impermax V2": {"family":"lp_collateral_lending", "model":"lp_position_liquidation", "discovery":"deployment_and_abi_discovery"},
     "Timeswap": {"family":"oracleless_term_lending", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
+    "Timeswap V1": {"family":"oracleless_term_lending_v1", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
+    "Timeswap V2": {"family":"oracleless_term_lending_v2", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
+    "RociFi V1": {"family":"credit_scored_lending_v1", "model":"credit_and_collateral_specific", "discovery":"deployment_and_abi_discovery"},
+    "RociFi V2": {"family":"credit_scored_lending_v2", "model":"credit_and_collateral_specific", "discovery":"deployment_and_abi_discovery"},
+    "Unitus": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
+    "Fuji V1": {"family":"lending_aggregator_v1", "model":"underlying_protocol_liquidations", "discovery":"underlying_protocol_attribution"},
+    "dForce Lending": {"family":"dforce_isolated_money_market", "model":"market_specific_liquidation", "discovery":"deployment_and_abi_discovery"},
     "Folks Finance xChain": {"family":"cross_chain_lending", "model":"cross_chain_loan_health", "discovery":"cross_chain_deployment_discovery"},
     "RociFi": {"family":"credit_scored_lending", "model":"credit_and_collateral_specific", "discovery":"deployment_and_abi_discovery"},
     "CREAM Lending": {"family":"compound_fork_candidate", "model":"comptroller_market_liquidation_unverified", "discovery":"deployment_and_abi_discovery"},
@@ -93,7 +102,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "Sushi Kashi": {"family":"historical_only", "model":"deprecated", "discovery":"historical_event_indexing"},
 }
 VERIFIED_BORROWER_ADAPTERS = {
-    "Aave": "aave_v3", "RNT Lend": "aave_v3_fork",
+    "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
     "Compound V3": "compound_v3_comet", "Fluid Lending": "fluid_vault_resolver",
     "Morpho Blue": "morpho_blue",
 }
