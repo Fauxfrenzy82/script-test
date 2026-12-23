@@ -20,8 +20,8 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const chain = String(body?.chain || '').toLowerCase();
     const token = String(body?.token || '');
-    if (!['polygon', 'ethereum'].includes(chain)) {
-      return NextResponse.json({ ok: false, error: 'Unsupported network' }, { status: 400 });
+    if (chain !== 'polygon') {
+      return NextResponse.json({ ok: false, error: 'KRATOS research scope is fixed to Polygon (chain 137).' }, { status: 403 });
     }
     if (!token) return NextResponse.json({ ok: false, error: 'Worker control token required' }, { status: 401 });
     const response = await fetch(workerUrl() + '/network', {
