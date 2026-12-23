@@ -50,7 +50,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "WePiggy": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"existing_wepiggy_comptroller_adapter"},
     "Morpho Blue": {"family":"morpho_blue", "model":"lltv_liquidation_incentive", "discovery":"existing_morpho_adapter"},
     "Compound Blue": {"family":"morpho_vault_frontend", "model":"morpho_lltv_liquidation", "discovery":"shared_morpho_market_attribution"},
-    "Impermax V2": {"family":"lp_collateral_lending", "model":"lp_position_liquidation", "discovery":"deployment_and_abi_discovery"},
+    "Impermax V2": {"family":"impermax_v2_lp_collateral", "model":"twap_lp_shortfall_liquidation", "discovery":"factory_lending_pool_registry"},
     "Timeswap": {"family":"oracleless_term_lending", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
     "Timeswap V1": {"family":"oracleless_term_lending_v1", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
     "Timeswap V2": {"family":"oracleless_term_lending_v2", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
