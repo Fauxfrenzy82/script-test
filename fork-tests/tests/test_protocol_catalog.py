@@ -13,7 +13,7 @@ class PolygonProtocolCatalogTests(unittest.TestCase):
     def test_every_target_has_a_protocol_specific_profile(self):
         self.assertTrue(set(POLYGON_LENDING_PROTOCOLS).issubset(set(PROTOCOL_PROFILES)))
         self.assertTrue({"Aave V2", "Aave V3", "Timeswap V1", "Timeswap V2",
-                         "RociFi V1", "RociFi V2", "Unitus", "Fuji V1",
+                         "RociFi V1", "RociFi V2", "Unitus", "Impermax V2", "Fuji V1",
                          "dForce Lending"}.issubset(set(PROTOCOL_PROFILES)))
         self.assertTrue(all(p["family"] and p["model"] and p["discovery"]
                             for p in PROTOCOL_PROFILES.values()))
