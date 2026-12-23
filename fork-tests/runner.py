@@ -36,11 +36,27 @@ STATE={"status":"starting","started_at":None,"finished_at":None,"last_run_id":No
        "last_error":None,"db":"unknown","active_chain":os.getenv("ACTIVE_CHAIN","polygon").lower(),"next_interval_seconds":int(os.getenv("RUN_INTERVAL_SECONDS","21600")),
        "layers":{},"scheduler_last_tick":None}
 LOCK=threading.Lock()
+ARTIFACT_LOCK=threading.Lock()
+ARTIFACT_LAST_WRITTEN={}
 RUN_LOCK=threading.Lock()
 REWARD_LOCK=threading.Lock()
 HARVEST_LOCK=threading.Lock()
 NETWORK_SWITCH_LOCK=threading.Lock()
 STORE=None
+def _should_write_scheduled_artifact(layer, force=False):
+    try:
+        interval=max(60,min(3600,int(os.getenv("KRATOS_SUMMARY_ARTIFACT_INTERVAL_SECONDS","300"))))
+    except (TypeError,ValueError):
+        interval=300
+    now=time.monotonic()
+    with ARTIFACT_LOCK:
+        last=ARTIFACT_LAST_WRITTEN.get(layer,0)
+        if force or now-last>=interval:
+            ARTIFACT_LAST_WRITTEN[layer]=now
+            return True
+    return False
+
+
 def _continuous_interval(name, default, floor):
     try:
         return max(floor, int(os.getenv(name, str(default))))
@@ -454,8 +470,9 @@ def _scheduled_run(layer, operation):
         result = operation(run_id, network)
         failed = isinstance(result, dict) and result.get("ok") is False
         status = "completed_with_errors" if failed else "completed"
-        STORE.artifact(run_id, "scheduled_layer_summary", layer + "-summary.json",
-                       json.dumps({"layer": layer, "result": result}, sort_keys=True, default=str))
+        if _should_write_scheduled_artifact(layer, force=failed):
+            STORE.artifact(run_id, "scheduled_layer_summary", layer + "-summary.json",
+                           json.dumps({"layer": layer, "result": result}, sort_keys=True, default=str))
         STORE.finish_run(run_id, status, result.get("error") if failed else None)
         with LOCK:
             finished_at=utc()
