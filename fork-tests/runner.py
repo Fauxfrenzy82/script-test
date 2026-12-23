@@ -49,6 +49,11 @@ CONTINUOUS_INTERVALS = {
     "wallet_diagnostic": _continuous_interval("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", 300, 60),
     "harvest": _continuous_interval("CONTINUOUS_BEEFY_REFRESH_SECONDS", 45, 15),
     "morpho_liquidations": _continuous_interval("CONTINUOUS_MORPHO_REFRESH_SECONDS", 30, 5),
+    "aave_v2_liquidations": _continuous_interval("CONTINUOUS_AAVE_V2_REFRESH_SECONDS", 45, 15),
+    "aave_liquidations": _continuous_interval("CONTINUOUS_AAVE_REFRESH_SECONDS", 45, 15),
+    "rnt_liquidations": _continuous_interval("CONTINUOUS_RNT_REFRESH_SECONDS", 60, 15),
+    "compound_v3_liquidations": _continuous_interval("CONTINUOUS_COMPOUND_V3_REFRESH_SECONDS", 90, 30),
+    "fluid_liquidations": _continuous_interval("CONTINUOUS_FLUID_REFRESH_SECONDS", 90, 30),
     "morpho_execution": _continuous_interval("CONTINUOUS_MORPHO_EXECUTION_SECONDS", 3, 2),
 }
 _continuous_start = time.monotonic()
@@ -534,6 +539,11 @@ def _continuous_block_received(block_number, block_hash, mode):
         "harvest": _permissionless_harvest_layer,
         "morpho_liquidations": _morpho_liquidation_layer,
         "morpho_execution": _morpho_execution_layer,
+        "aave_v2_liquidations": _aave_v2_liquidation_layer,
+        "aave_liquidations": _aave_liquidation_layer,
+        "rnt_liquidations": _rnt_liquidation_layer,
+        "compound_v3_liquidations": _compound_v3_liquidation_layer,
+        "fluid_liquidations": _fluid_liquidation_layer,
     }
     for name, operation in operations.items():
         with CONTINUOUS_TRIGGER_LOCK:
