@@ -2,7 +2,7 @@ import unittest
 from web3 import Web3
 
 from aave_liquidation import BORROW_TOPIC as AAVE_BORROW_TOPIC, POOL as AAVE_POOL
-from rnt_liquidation import BORROW_TOPIC as RNT_BORROW_TOPIC, POOL as RNT_POOL
+from rnt_liquidation import BORROW_TOPIC as RNT_BORROW_TOPIC, POOL as RNT_POOL, DATA_ABI as RNT_DATA_ABI
 from compound_v3_liquidation import MARKETS as COMPOUND_MARKETS
 from fluid_liquidation import VAULT_FACTORY, VAULT_RESOLVER, LIQUIDATION_RESOLVER
 
@@ -11,6 +11,10 @@ class PolygonMultiProtocolAdapterTests(unittest.TestCase):
         self.assertNotEqual(AAVE_POOL.lower(), RNT_POOL.lower())
         self.assertTrue(RNT_BORROW_TOPIC.startswith("0x"))
         self.assertEqual(RNT_BORROW_TOPIC, AAVE_BORROW_TOPIC)
+
+    def test_rnt_user_reserve_abi_decodes_all_uint_fields_and_collateral_flag(self):
+        fn = next(item for item in RNT_DATA_ABI if item.get("name") == "getUserReserveData")
+        self.assertEqual([x["type"] for x in fn["outputs"]], ["uint256"] * 7 + ["uint40", "bool"])
 
     def test_compound_v3_includes_both_polygon_base_markets(self):
         self.assertEqual(set(COMPOUND_MARKETS), {"usdc", "usdt"})
