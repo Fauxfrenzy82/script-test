@@ -264,5 +264,5 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
         "adapter_status_counts": status_counts,
         "source_error": source_error,
         "transactions_submitted": False,
-        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Six have partial borrower-discovery scanners; unknown deployments remain scan-disabled until verified. Execution remains disabled."
+        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Nine catalogue entries now route to eight read-only discovery engines, including Compound Blue through shared Morpho coverage; unknown deployments remain scan-disabled until verified. Execution remains disabled."
     }
