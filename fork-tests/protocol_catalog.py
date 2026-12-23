@@ -47,6 +47,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "RNT Lend": {"family":"aave_v3_fork", "model":"health_factor_close_factor", "discovery":"existing_rnt_adapter"},
     "Compound V3": {"family":"compound_comet", "model":"absorb_then_buy_collateral", "discovery":"existing_compound_v3_adapter"},
     "Fluid Lending": {"family":"fluid_vault", "model":"vault_specific_liquidation", "discovery":"existing_fluid_adapter"},
+    "WePiggy": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"existing_wepiggy_comptroller_adapter"},
     "Morpho Blue": {"family":"morpho_blue", "model":"lltv_liquidation_incentive", "discovery":"existing_morpho_adapter"},
     "Compound Blue": {"family":"compound_family_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
     "Impermax V2": {"family":"lp_collateral_lending", "model":"lp_position_liquidation", "discovery":"deployment_and_abi_discovery"},
@@ -104,7 +105,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
 VERIFIED_BORROWER_ADAPTERS = {
     "Aave V2": "aave_v2", "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
     "Compound V3": "compound_v3_comet", "Fluid Lending": "fluid_vault_resolver",
-    "Morpho Blue": "morpho_blue",
+    "Morpho Blue": "morpho_blue", "WePiggy": "compound_v2_comptroller",
 }
 DDL = """
 CREATE TABLE IF NOT EXISTS protocol_catalog (
