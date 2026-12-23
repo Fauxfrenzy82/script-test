@@ -87,7 +87,12 @@ def polygon_gas_market(w3, native_token_usd: Decimal | str | int, block: int | s
     native_usd = Decimal(str(native_token_usd))
     if not native_usd.is_finite() or native_usd <= 0:
         raise ValueError("native-token USD price must be positive and current")
-    head = w3.eth.get_block(block)
+    try:
+        head = w3.eth.get_block(block)
+        head_source = str(block)
+    except Exception:
+        head = w3.eth.get_block("latest")
+        head_source = "latest_fallback"
     base_fee = int(head.get("baseFeePerGas") or 0)
     try:
         provider_quote = int(w3.eth.gas_price)
@@ -98,6 +103,7 @@ def polygon_gas_market(w3, native_token_usd: Decimal | str | int, block: int | s
     except Exception:
         priority = max(0, provider_quote - base_fee)
     effective = max(provider_quote, base_fee + priority) if base_fee else provider_quote
+    max_fee = (2 * base_fee + priority) if base_fee else provider_quote
     return {
         "chain_id": int(w3.eth.chain_id),
         "block_number": int(head["number"]) if head.get("number") is not None else None,
@@ -105,6 +111,8 @@ def polygon_gas_market(w3, native_token_usd: Decimal | str | int, block: int | s
         "priority_fee_per_gas_wei": str(priority),
         "provider_gas_quote_wei": str(provider_quote),
         "effective_gas_price_wei": str(effective),
+        "recommended_max_fee_per_gas_wei": str(max_fee),
+        "block_source": head_source,
         "native_token_symbol": "POL",
         "native_token_usd": str(native_usd),
         "gas_price_source": "Polygon RPC eth_gasPrice + pending baseFeePerGas/max_priority_fee",
