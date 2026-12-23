@@ -58,8 +58,8 @@ CONTINUOUS_INTERVALS = {
     "compound_v3_liquidations": _continuous_interval("CONTINUOUS_COMPOUND_V3_REFRESH_SECONDS", 90, 30),
     "fluid_liquidations": _continuous_interval("CONTINUOUS_FLUID_REFRESH_SECONDS", 90, 30),
     "wepiggy_liquidations": _continuous_interval("CONTINUOUS_WEPIGGY_REFRESH_SECONDS", 90, 30),
-    "cream_liquidations": _continuous_interval("CONTINUOUS_CREAM_REFRESH_SECONDS", 90, 30),
-    "unitus_liquidations": _continuous_interval("CONTINUOUS_UNITUS_REFRESH_SECONDS", 90, 30),
+    "cream_liquidations": _continuous_interval("CONTINUOUS_CREAM_REFRESH_SECONDS", 120, 30),
+    "unitus_liquidations": _continuous_interval("CONTINUOUS_UNITUS_REFRESH_SECONDS", 150, 30),
     "wepiggy_liquidations": _continuous_interval("CONTINUOUS_WEPIGGY_REFRESH_SECONDS", 90, 30),
     "morpho_execution": _continuous_interval("CONTINUOUS_MORPHO_EXECUTION_SECONDS", 3, 2),
 }
