@@ -63,7 +63,8 @@ The contract does not discover borrowers, compute health, estimate USD gas or ch
 
 ## 5. Economic policy
 
-- No fixed gas-price ceiling. Any positive live gas quote may be considered, but the complete gas cost is deducted from liquidation proceeds.
+- Live Polygon Morpho execution is capped at 300 Gwei. Research and exact fork simulation continue above the ceiling, but no live execution or administrative transaction is eligible.
+- `MORPHO_MAX_GAS_PRICE_WEI` may lower the cap but cannot raise it above 300 Gwei; complete live gas cost is still deducted from liquidation proceeds.
 - No arbitrary fixed-dollar profit threshold or percentage margin threshold.
 - No 1.5× profit-to-gas multiplier.
 - No Morpho flash-loan fee buffer.
@@ -144,7 +145,7 @@ Control endpoints (all require `Authorization: Bearer <CONTROL_TOKEN>`):
 - `POST /morpho/executor-pause` — pause or unpause; unpause is refused until the other readiness checks pass.
 
 
-**Existing deployment migration:** the previously deployed Morpho V1 bytecode contains an immutable 300 Gwei check. Source changes cannot remove a check already on-chain. The uncapped V2 source must be compiled, tested, explicitly deployed as a new address, verified, and have its market/token allowlists restored before execution above 300 Gwei is possible. The old contract must remain paused and must not be assumed to have the new policy.
+**Executor compatibility:** the previously deployed Morpho V1 bytecode contains an immutable 300 Gwei check. The V2 source may not contain that immutable check, but the worker and every administrative transaction path enforce a hard 300 Gwei ceiling. Research and fork simulation may continue above the ceiling; live execution remains blocked. The old contract must remain paused until all separate execution-readiness requirements are satisfied.
 
 ## 10. Neon evidence tables
 
