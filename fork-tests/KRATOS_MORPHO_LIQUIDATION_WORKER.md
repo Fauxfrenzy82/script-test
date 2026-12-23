@@ -11,7 +11,8 @@
 
 ## Independent scheduler lanes
 
-- Discovery scans the market and borrower feed every 120 seconds by default.
+- Discovery scans up to 100 markets per pass and up to 25 event histories, using persisted cursors to rotate through the full Polygon market inventory.
+- Discovery runs every 120 seconds by default; borrower pages can contain up to 1,000 positions per market.
 - Planning reads the latest persisted candidates every 30 seconds by default, independently of discovery pagination.
 - Exact simulation/execution checks existing plans every 15 seconds by default.
 - Each lane has its own lock. A slow market/borrower pagination pass cannot prevent new plans from being generated.
