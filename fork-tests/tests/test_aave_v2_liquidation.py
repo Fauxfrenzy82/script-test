@@ -1,7 +1,7 @@
 import unittest
 from web3 import Web3
 
-from aave_v2_liquidation import (
+from aave_v2_liquidation import DATA_ABI, POOL_ABI, (
     CHAIN_ID, POOL, DATA_PROVIDER, ORACLE, POLYGON_START_BLOCK, BORROW_TOPIC,
     _initial_scan_start,
 )
@@ -13,6 +13,15 @@ class AaveV2PolygonAdapterTests(unittest.TestCase):
         self.assertEqual(DATA_PROVIDER.lower(), "0x7551b5d2763519d4e37e8b81929d336de671d46d")
         self.assertEqual(ORACLE.lower(), "0x0229f777b0fab107f9591a41d5f02e4e98db6f2d")
         self.assertGreater(POLYGON_START_BLOCK, 0)
+
+    def test_user_reserve_abi_matches_official_aave_v2_tuple(self):
+        method = next(x for x in DATA_ABI if x.get("name") == "getUserReserveData")
+        self.assertEqual([x["type"] for x in method["outputs"]],
+                         ["uint256"] * 7 + ["uint40", "bool"])
+
+    def test_v2_flashloan_premium_uses_uint256(self):
+        method = next(x for x in POOL_ABI if x.get("name") == "FLASHLOAN_PREMIUM_TOTAL")
+        self.assertEqual(method["outputs"][0]["type"], "uint256")
 
     def test_v2_borrow_event_signature_uses_uint256_rate_mode(self):
         expected = Web3.to_hex(Web3.keccak(
