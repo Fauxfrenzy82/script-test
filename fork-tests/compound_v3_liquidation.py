@@ -93,7 +93,7 @@ def _scan_market_logs(comet, start: int, end: int, chunk: int):
                         if len(topics)>=3:
                             borrowers.add(_topic_address(topics[1]))
                             borrowers.add(_topic_address(topics[2]))
-                time.sleep(0.03)
+                time.sleep(max(0.05, float(os.getenv("POLYGON_RPC_LOG_DELAY_SECONDS", "1.0"))))
             return w3,borrowers,url,scan_end,provider_block
         except Exception as exc:
             errors.append(type(exc).__name__+": "+str(exc)[:160])
