@@ -32,6 +32,7 @@ export async function GET() {
                EXTRACT(EPOCH FROM (finished_at-started_at))::int AS duration_seconds
         FROM research_runs
         WHERE config_public->>'ACTIVE_CHAIN'='polygon'
+          AND config_public->>'RESEARCH_LAYER'='morpho_liquidations'
         ORDER BY started_at DESC
         LIMIT 1
       `),
@@ -41,6 +42,7 @@ export async function GET() {
         WHERE finished_at IS NOT NULL
           AND status IN ('completed','completed_partial')
           AND config_public->>'ACTIVE_CHAIN'='polygon'
+          AND config_public->>'RESEARCH_LAYER'='morpho_liquidations'
         ORDER BY started_at DESC
         LIMIT 1
       `),
