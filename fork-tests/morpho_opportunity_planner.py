@@ -1300,19 +1300,21 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
         "MORPHO_REPAY_BPS_OPTIONS", "500,1000,2500,5000,7500,10000"
     ).split(",") if x.strip())
     size_options = tuple(x for x in size_options if 100 <= x <= 10_000) or (500,1000,2500,5000,7500,10000)
-    freshness_block = max(0, block-5000)
+    # Stale evidence is only a priority hint. Every selected candidate is
+    # re-read from Polygon at the current block before it can become a plan.
     select_columns = """c.market_id,c.borrower_address,
         c.evidence->'health'->>'borrowed_assets' AS debt_raw,
         c.evidence->'loan_token'->>'address' AS debt_token,
         c.evidence->'loan_token'->>'decimals' AS debt_decimals,
         c.evidence->'loan_token'->>'symbol' AS debt_symbol,
         c.observed_at,c.planner_checked_at,
-        c.evidence->'health'->>'max_borrow_assets' AS max_borrow_raw"""
+        c.evidence->'health'->>'max_borrow_assets' AS max_borrow_raw,
+        c.verified_block"""
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
           WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
-            AND c.verified_block >= %s
+            AND c.observed_at >= now()-interval '7 days'
             AND (c.planner_checked_at IS NULL OR c.planner_checked_at < now()-interval '2 minutes')
             AND NOT EXISTS (
               SELECT 1 FROM morpho_liquidation_plans p
@@ -1325,13 +1327,13 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                   ELSE interval '5 minutes'
                 END
             )
-          ORDER BY c.planner_checked_at NULLS FIRST,c.observed_at DESC""", (freshness_block,))
+          ORDER BY c.planner_checked_at NULLS FIRST,c.observed_at DESC""")
         candidate_pool = cur.fetchall()
         cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
           WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
-            AND c.verified_block >= %s
-          ORDER BY c.observed_at DESC""", (freshness_block,))
+            AND c.observed_at >= now()-interval '7 days'
+          ORDER BY c.observed_at DESC""")
         profile_rows = cur.fetchall()
 
     # Price each distinct debt asset once, then rank borrowers by debt notional
@@ -1410,6 +1412,8 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
             "max_borrow_units":None if max_borrow_units is None else str(max_borrow_units),
             "health_deficit_units":None if max_borrow_units is None or debt_units is None else str(max(Decimal(0),debt_units-max_borrow_units)),
             "health_deficit_usd":None if max_borrow_units is None or debt_units is None else str(max(Decimal(0),debt_units-max_borrow_units)*token_prices[token]),
+            "observed_at":str(row[6]),
+            "verified_block":int(row[9] or 0),
         })
         priced_profile.append(value)
         entry = token_profile.setdefault(token, {
@@ -1435,6 +1439,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     )
     debt_profile = {
         "positions":len(profile_rows),
+        "candidate_age_policy":"up to 7 days; selected candidates are reverified on-chain at the current block before planning",
         "priced_positions":len(priced_profile),
         "unpriced_positions":unpriced_profile,
         "borrowers":len({str(row[1]).lower() for row in profile_rows}),
@@ -1469,8 +1474,8 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     debt_profile["candidate_pool_size"] = len(candidate_pool)
     debt_profile["candidate_limit"] = limit
     debt_profile["candidate_limit_policy"] = (
-        "all_fresh_unhealthy_candidates_ranked_by_live_usd_debt"
-        if limit is None else "top_live_usd_debt_candidates_with_explicit_limit"
+        "all_unhealthy_candidates_seen_within_7_days_ranked_by_usd_debt_and_reverified_onchain"
+        if limit is None else "top_usd_debt_candidates_seen_within_7_days_reverified_onchain"
     )
     plans = []
     errors = []
