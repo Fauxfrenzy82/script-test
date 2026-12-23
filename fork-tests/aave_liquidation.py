@@ -15,7 +15,7 @@ from typing import Any
 
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
-from polygon_rpc import connect_polygon_web3, polygon_rpc_urls
+from polygon_rpc import connect_polygon_web3, polygon_rpc_urls, PUBLIC_POLYGON_ARCHIVE_RPCS
 from collectors import http_json
 
 CHAIN_ID = 137
