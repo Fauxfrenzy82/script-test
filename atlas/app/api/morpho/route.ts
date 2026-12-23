@@ -119,9 +119,14 @@ export async function GET() {
                p.gas_cost_usd::text AS gas_cost_usd, p.net_profit_usd::text AS net_profit_usd,
                p.gas_price_wei::text AS gas_price_wei,
                p.gas_limit_estimate::text AS gas_limit_estimate, p.created_at,
-               p.evidence->'loan_token'->>'symbol' AS debt_token
+               COALESCE(p.evidence->'loan_token'->>'symbol', c.evidence->'loan_token'->>'symbol') AS debt_token
         FROM morpho_liquidation_plans p
         JOIN morpho_market_inventory m USING (market_id)
+        LEFT JOIN LATERAL (
+          SELECT evidence FROM morpho_liquidation_candidates
+          WHERE market_id=p.market_id AND lower(borrower_address)=lower(p.borrower_address)
+          ORDER BY observed_at DESC LIMIT 1
+        ) c ON true
         WHERE m.chain_id=137
         ORDER BY p.created_at DESC
         LIMIT 30
