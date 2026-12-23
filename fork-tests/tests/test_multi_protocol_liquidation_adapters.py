@@ -9,6 +9,7 @@ from fluid_liquidation import VAULT_FACTORY, VAULT_RESOLVER, LIQUIDATION_RESOLVE
 from wepiggy_liquidation import COMPTROLLER as WEPIGGY_COMPTROLLER, COMPTROLLER_ABI as WEPIGGY_ABI, BORROW_TOPIC as WEPIGGY_BORROW_TOPIC, CTOKEN_ABI as WEPIGGY_CTOKEN_ABI, MAX_MARKETS as WEPIGGY_MAX_MARKETS
 from cream_liquidation import COMPTROLLER as CREAM_COMPTROLLER, BORROW_TOPIC as CREAM_BORROW_TOPIC
 from unitus_liquidation import MARKET_ADDRESSES as UNITUS_MARKETS, BORROW_TOPIC as UNITUS_BORROW_TOPIC, ITOKEN_ABI as UNITUS_ITOKEN_ABI, CONTROLLER_ABI as UNITUS_CONTROLLER_ABI, _decode_borrower as decode_unitus_borrower, _oracle_price_usd as unitus_oracle_price_usd, _amount_value_usd as unitus_amount_value_usd
+from impermax_liquidation import ROUTER as IMPERMAX_ROUTER, FACTORY_EXPECTED as IMPERMAX_FACTORY, BORROW_TOPIC as IMPERMAX_BORROW_TOPIC, BORROWABLE_ABI as IMPERMAX_BORROWABLE_ABI, COLLATERAL_ABI as IMPERMAX_COLLATERAL_ABI, _lp_price_from_twap as impermax_lp_price_from_twap
 from protocol_catalog import VERIFIED_BORROWER_ADAPTERS, PROTOCOL_PROFILES
 
 class PolygonMultiProtocolAdapterTests(unittest.TestCase):
@@ -62,6 +63,17 @@ class PolygonMultiProtocolAdapterTests(unittest.TestCase):
         self.assertEqual(unitus_oracle_price_usd(10**30, 6), Decimal("1"))
         self.assertEqual(unitus_oracle_price_usd(10**18, 18), Decimal("1"))
         self.assertEqual(unitus_amount_value_usd(10**6, 10**30), Decimal("1"))
+
+    def test_impermax_v2_router_factory_and_borrowable_event_abi(self):
+        self.assertEqual(IMPERMAX_ROUTER, Web3.to_checksum_address(IMPERMAX_ROUTER))
+        self.assertEqual(IMPERMAX_FACTORY, Web3.to_checksum_address(IMPERMAX_FACTORY))
+        event = next(x for x in IMPERMAX_BORROWABLE_ABI if x.get("name") == "Borrow")
+        self.assertEqual([i["indexed"] for i in event["inputs"][:3]], [True, True, True])
+        self.assertTrue(any(x.get("name") == "accountLiquidity" for x in IMPERMAX_COLLATERAL_ABI))
+        self.assertTrue(any(x.get("name") == "getPrices" for x in IMPERMAX_COLLATERAL_ABI))
+
+    def test_impermax_lp_price_uses_underlying_and_lp_decimals(self):
+        self.assertEqual(impermax_lp_price_from_twap(Decimal("1"), 6, 18, 5 * 10**29), Decimal("2"))
 
     def test_compound_blue_uses_shared_morpho_market_coverage(self):
         self.assertEqual(VERIFIED_BORROWER_ADAPTERS["Compound Blue"], "shared_morpho_blue")

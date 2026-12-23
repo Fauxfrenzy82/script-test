@@ -50,7 +50,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "WePiggy": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"existing_wepiggy_comptroller_adapter"},
     "Morpho Blue": {"family":"morpho_blue", "model":"lltv_liquidation_incentive", "discovery":"existing_morpho_adapter"},
     "Compound Blue": {"family":"morpho_vault_frontend", "model":"morpho_lltv_liquidation", "discovery":"shared_morpho_market_attribution"},
-    "Impermax V2": {"family":"lp_collateral_lending", "model":"lp_position_liquidation", "discovery":"deployment_and_abi_discovery"},
+    "Impermax V2": {"family":"impermax_v2_lp_collateral", "model":"twap_lp_shortfall_liquidation", "discovery":"factory_lending_pool_registry"},
     "Timeswap": {"family":"oracleless_term_lending", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
     "Timeswap V1": {"family":"oracleless_term_lending_v1", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
     "Timeswap V2": {"family":"oracleless_term_lending_v2", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
@@ -105,7 +105,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
 VERIFIED_BORROWER_ADAPTERS = {
     "Aave": "shared_aave_v2_v3", "wefi": "shared_aave_v2_v3", "Aave V2": "aave_v2", "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
     "Compound V3": "compound_v3_comet", "Fluid Lending": "fluid_vault_resolver",
-    "Morpho Blue": "morpho_blue", "Compound Blue": "shared_morpho_blue", "WePiggy": "compound_v2_comptroller", "CREAM Lending": "compound_v2_comptroller", "Unitus": "dforce_itoken_v2_controller",
+    "Morpho Blue": "morpho_blue", "Compound Blue": "shared_morpho_blue", "WePiggy": "compound_v2_comptroller", "CREAM Lending": "compound_v2_comptroller", "Unitus": "dforce_itoken_v2_controller", "Impermax V2": "impermax_v2_factory",
 }
 DDL = """
 CREATE TABLE IF NOT EXISTS protocol_catalog (
@@ -264,5 +264,5 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
         "adapter_status_counts": status_counts,
         "source_error": source_error,
         "transactions_submitted": False,
-        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Twelve catalogue entries now route to nine read-only discovery engines, including Compound Blue through shared Morpho coverage; unknown deployments remain scan-disabled until verified. Execution remains disabled."
+        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Thirteen catalogue entries now route to ten read-only discovery engines, including Compound Blue through shared Morpho coverage; unknown deployments remain scan-disabled until verified. Execution remains disabled."
     }
