@@ -23,7 +23,7 @@ POOL = Web3.to_checksum_address("0x8dFf5E27EA6b7AC08EbFdf9eB090F32ee9a30fcf")
 DATA_PROVIDER = Web3.to_checksum_address("0x7551b5D2763519d4e37e8B81929D336De671d46d")
 ORACLE = Web3.to_checksum_address("0x0229F777B0fAb107F9591a41d5F02E4e98dB6f2d")
 UNISWAP_QUOTER = Web3.to_checksum_address("0x61fFE014bA17989E743c5F6cB21bF9697530B21e")
-POLYGON_START_BLOCK = 12_687_245  # Pool creation transaction: https://polygonscan.com/tx/0xd43315c5f6ca6864d0d59048c9c7d4abf6bad92af9eaa4862a7b819824bf0f18
+POLYGON_START_BLOCK = 12_687_245  # Aave V2 Polygon LendingPool deployment block
 
 POOL_ABI = [
  {"type":"function","name":"getReservesList","stateMutability":"view","inputs":[],"outputs":[{"type":"address[]"}]},
