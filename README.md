@@ -20,6 +20,7 @@ A scan, unhealthy position, quote, simulation, broadcast or successful receipt i
 - The route planner searches direct and multi-hop paths, batches quote calls through Polygon Multicall3, and evaluates several repayment sizes.
 - A persistent Morpho event indexer complements the public Read API; every candidate is rechecked against current on-chain market, position, IRM and oracle state.
 - Aave V3 liquidation discovery is a secondary Polygon lane.
+- A 50-protocol Polygon lending catalog is synchronized from a curated DeFiLlama category snapshot and refreshed with public metadata. Catalog membership is not treated as a live deployment, borrower scanner, or execution adapter; deprecated and unmapped protocols remain explicitly classified.
 - Merkl wallet rewards and Beefy harvest observations are supplementary, not substitutes for Morpho liquidation opportunities.
 - Generic cross-DEX cycle arbitrage, Base, Ethereum, Arbitrum, Optimism, multi-chain gas intelligence and capital-universe scans are not active KRATOS runtime features.
 
