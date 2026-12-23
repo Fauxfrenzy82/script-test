@@ -40,7 +40,15 @@ export default function AtlasPage() {
   const refresh = useCallback(async (quiet = false) => {
     if (!quiet) setRefreshing(true);
     try {
-      const keys = ['overview', 'research', 'delta', 'evidence', 'observatory', 'gas', 'morpho', 'rewards'];
+      const keys = ['overview', 'gas', 'morpho', 'rewards'];
+      const viewSource: Partial<Record<View, string>> = {
+        research: 'research',
+        delta: 'delta',
+        evidence: 'evidence',
+        observatory: 'observatory',
+      };
+      const activeSource = viewSource[view];
+      if (activeSource) keys.push(activeSource);
       const results: { key: string; payload: any; error?: string }[] = await Promise.all(keys.map(async (key) => {
         try {
           const response = await fetch('/api/' + key, { cache: 'no-store' });
@@ -75,7 +83,7 @@ export default function AtlasPage() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [view]);
 
   useEffect(() => {
     refresh();
