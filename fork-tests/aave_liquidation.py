@@ -241,9 +241,8 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     if not archive_available and marker_cursor is not None:
         # An archive candidate may later prove to be key-gated. Fall back to a
         # fresh recent window and clear the marker so a real archive can retry.
-        if cursor is not None and cursor <= POLYGON_START_BLOCK:
-            cursor = max(POLYGON_START_BLOCK, block - recent_window)
-            _set_cursor(store, cursor, "polygon_pool_borrow")
+        cursor = max(POLYGON_START_BLOCK, block - recent_window)
+        _set_cursor(store, cursor, "polygon_pool_borrow")
         _delete_cursor(store, "polygon_pool_borrow_archive_backfill_started")
     elif archive_available and marker_cursor is None:
         # Rewind a previous recent-only checkpoint exactly once for full history.
