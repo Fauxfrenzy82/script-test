@@ -105,7 +105,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
 VERIFIED_BORROWER_ADAPTERS = {
     "Aave": "shared_aave_v2_v3", "wefi": "shared_aave_v2_v3", "Aave V2": "aave_v2", "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
     "Compound V3": "compound_v3_comet", "Fluid Lending": "fluid_vault_resolver",
-    "Morpho Blue": "morpho_blue", "Compound Blue": "shared_morpho_blue", "WePiggy": "compound_v2_comptroller", "CREAM Lending": "compound_v2_comptroller", "Unitus": "dforce_itoken_v2_controller",
+    "Morpho Blue": "morpho_blue", "Compound Blue": "shared_morpho_blue", "WePiggy": "compound_v2_comptroller", "CREAM Lending": "compound_v2_comptroller", "Unitus": "dforce_itoken_v2_controller", "Impermax V2": "impermax_v2_factory",
 }
 DDL = """
 CREATE TABLE IF NOT EXISTS protocol_catalog (
@@ -264,5 +264,5 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
         "adapter_status_counts": status_counts,
         "source_error": source_error,
         "transactions_submitted": False,
-        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Twelve catalogue entries now route to nine read-only discovery engines, including Compound Blue through shared Morpho coverage; unknown deployments remain scan-disabled until verified. Execution remains disabled."
+        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Thirteen catalogue entries now route to ten read-only discovery engines, including Compound Blue through shared Morpho coverage; unknown deployments remain scan-disabled until verified. Execution remains disabled."
     }
