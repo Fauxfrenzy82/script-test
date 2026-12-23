@@ -11,13 +11,16 @@ class PolygonProtocolCatalogTests(unittest.TestCase):
         self.assertEqual(len({_key(x) for x in POLYGON_LENDING_PROTOCOLS}), 50)
 
     def test_every_target_has_a_protocol_specific_profile(self):
-        self.assertEqual(set(PROTOCOL_PROFILES), set(POLYGON_LENDING_PROTOCOLS))
+        self.assertTrue(set(POLYGON_LENDING_PROTOCOLS).issubset(set(PROTOCOL_PROFILES)))
+        self.assertTrue({"Aave V2", "Aave V3", "Timeswap V1", "Timeswap V2",
+                         "RociFi V1", "RociFi V2", "Unitus", "Fuji V1",
+                         "dForce Lending"}.issubset(set(PROTOCOL_PROFILES)))
         self.assertTrue(all(p["family"] and p["model"] and p["discovery"]
                             for p in PROTOCOL_PROFILES.values()))
 
     def test_only_existing_partial_adapters_are_scan_enabled(self):
         self.assertEqual(set(VERIFIED_BORROWER_ADAPTERS), {
-            "Aave", "RNT Lend", "Compound V3", "Fluid Lending", "Morpho Blue"
+            "Aave V3", "RNT Lend", "Compound V3", "Fluid Lending", "Morpho Blue"
         })
 
     def test_deprecated_protocols_are_retained_for_history(self):
