@@ -864,8 +864,9 @@ def _execute_morpho_candidates_impl(store, limit=50):
  simulation_readiness=morpho_execution_readiness(
   store,require_execution_enabled=False,require_private_submission=False
  )
- # A local Anvil fork can safely simulate the reviewed uncapped V2
- # bytecode even while the mainnet executor remains paused and unallowlisted.
+ # A local Anvil fork can safely simulate the reviewed V2 contract bytecode
+ # while the mainnet executor remains paused and unallowlisted. The 300 Gwei
+ # worker ceiling still governs any later live execution.
  # Only identity, registry, RPC and contract wiring are required on mainnet;
  # pause/allowlist and legacy V1 gas-cap checks are applied to the fork's V2.
  simulation_missing=[
@@ -993,7 +994,7 @@ def _execute_morpho_candidates_impl(store, limit=50):
     item["planned_gas_limit_estimate"]=plan_evidence.get("gas_limit_estimate")
     item["simulation_environment"]="anvil_polygon_mainnet_fork"
     item["simulation_fork_block"]=fork_block
-    item["simulation_executor_version"]="uncapped_v2_local_deployment"
+    item["simulation_executor_version"]="v2_local_deployment_worker_cap_300_gwei"
     item["simulation_executor_code_hash"]=local_executor_hash
     item["simulation_executor_address"]=executor.address
     item["mainnet_executor_address"]=executor_address
