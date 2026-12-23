@@ -7,6 +7,7 @@ This document describes the active production worker. Older multi-chain, cross-D
 - Active chain: Polygon PoS, chain ID 137.
 - Primary strategy: Morpho Blue liquidation research and guarded execution.
 - Additional Polygon liquidation discovery: Aave V3, RNT Lend (separate Aave V3 fork), Compound V3 (Comet), and Fluid Vaults.
+- The worker synchronizes all 50 Polygon Lending targets with per-protocol family, liquidation-model and discovery profiles. Five existing partial borrower adapters are mapped (Morpho, Aave, RNT, Compound V3, Fluid); other targets enter deployment/ABI discovery and remain borrower-scan-disabled until their actual Polygon deployments and mechanics are verified. Deprecated protocols are historical-only.
 - All four additional lanes are discovery-only in this release. RNT, Compound and Fluid have no live executor; Aave execution remains independently disabled by default.
 - RNT Lend is isolated from the official Aave executor. Recent public incident reporting makes RNT execution a separate security-review gate.
 - Disabled/removed from the active worker: Ethereum, Base, Arbitrum, Optimism, generic cross-DEX arbitrage, cross-chain gas intelligence, capital-universe scans and multi-chain pool cataloguing.
