@@ -41,7 +41,7 @@ DEPRECATED = {
 # Per-protocol mechanics profiles. 'unverified' is intentional: no liquidation
 # semantics are inferred from a protocol's name or TVL category alone.
 PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
-    "Aave": {"family":"aave_v2_v3", "model":"health_factor_close_factor", "discovery":"existing_aave_adapter"},
+    "Aave": {"family":"aave_v2_v3_aggregate", "model":"health_factor_close_factor", "discovery":"versioned_aave_market_attribution"},
     "Aave V3": {"family":"aave_v3", "model":"health_factor_close_factor", "discovery":"existing_aave_adapter"},
     "Aave V2": {"family":"aave_v2", "model":"health_factor_close_factor", "discovery":"existing_aave_v2_adapter"},
     "RNT Lend": {"family":"aave_v3_fork", "model":"health_factor_close_factor", "discovery":"existing_rnt_adapter"},
