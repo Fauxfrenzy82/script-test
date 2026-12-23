@@ -52,7 +52,8 @@ CONTINUOUS_INTERVALS = {
     "profitability": _continuous_interval("CONTINUOUS_PROFITABILITY_REFRESH_SECONDS", 30, 10),
     "wallet_diagnostic": _continuous_interval("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", 300, 60),
     "harvest": _continuous_interval("CONTINUOUS_BEEFY_REFRESH_SECONDS", 45, 15),
-    "morpho_liquidations": _continuous_interval("CONTINUOUS_MORPHO_REFRESH_SECONDS", 30, 5),
+    "morpho_liquidations": _continuous_interval("CONTINUOUS_MORPHO_REFRESH_SECONDS", 120, 30),
+    "morpho_planner": _continuous_interval("CONTINUOUS_MORPHO_PLANNER_SECONDS", 30, 10),
     "aave_v2_liquidations": _continuous_interval("CONTINUOUS_AAVE_V2_REFRESH_SECONDS", 45, 15),
     "aave_liquidations": _continuous_interval("CONTINUOUS_AAVE_REFRESH_SECONDS", 45, 15),
     "rnt_liquidations": _continuous_interval("CONTINUOUS_RNT_REFRESH_SECONDS", 60, 15),
@@ -63,7 +64,7 @@ CONTINUOUS_INTERVALS = {
     "unitus_liquidations": _continuous_interval("CONTINUOUS_UNITUS_REFRESH_SECONDS", 150, 30),
     "impermax_liquidations": _continuous_interval("CONTINUOUS_IMPERMAX_REFRESH_SECONDS", 180, 30),
     "wepiggy_liquidations": _continuous_interval("CONTINUOUS_WEPIGGY_REFRESH_SECONDS", 90, 30),
-    "morpho_execution": _continuous_interval("CONTINUOUS_MORPHO_EXECUTION_SECONDS", 3, 2),
+    "morpho_execution": _continuous_interval("CONTINUOUS_MORPHO_EXECUTION_SECONDS", 15, 5),
 }
 _continuous_start = time.monotonic()
 CONTINUOUS_LAST_RUN = {
@@ -423,7 +424,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in set(SCHEDULE) | set(CONTINUOUS
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_execution", "morpho_deployment", "aave_v2_liquidations", "aave_liquidations", "rnt_liquidations", "compound_v3_liquidations", "fluid_liquidations", "wepiggy_liquidations", "cream_liquidations", "unitus_liquidations", "impermax_liquidations", "strategy_activation")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_planner", "morpho_execution", "morpho_deployment", "aave_v2_liquidations", "aave_liquidations", "rnt_liquidations", "compound_v3_liquidations", "fluid_liquidations", "wepiggy_liquidations", "cream_liquidations", "unitus_liquidations", "impermax_liquidations", "strategy_activation")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -524,16 +525,29 @@ def _permissionless_harvest_layer(run_id, network=None):
         HARVEST_LOCK.release()
 
 def _morpho_liquidation_layer(run_id, network=None):
-    """Discovery only: never block the fast simulation/execution lane on API pagination."""
+    """Discovery only: scan market/borrower pages without holding up planning."""
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho discovery", "broadcast": False}
     discovery = scan_morpho_liquidations(STORE, run_id)
-    # Planning remains on the scan lane; the fast execution lane never waits for it.
-    planner = plan_morpho_liquidations(STORE, run_id)
-    return {"ok": discovery.get("ok") is not False and planner.get("ok") is not False,
-            "discovery": discovery, "planner": planner,
+    return {"ok": discovery.get("ok") is not False,
+            "discovery": discovery,
             "unhealthy_candidates": discovery.get("unhealthy_candidates"),
             "broadcast": False}
+
+
+def _morpho_planner_layer(run_id, network=None):
+    """Plan from the latest persisted candidates independently of discovery pagination."""
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho planning", "broadcast": False}
+    planner = plan_morpho_liquidations(STORE, run_id)
+    log("[morpho-planner] plan pass: " + json.dumps({
+        "ok": planner.get("ok"),
+        "status": planner.get("status"),
+        "plans_created": planner.get("plans_created"),
+        "candidates_checked": planner.get("candidates_checked"),
+        "execution_gas_eligible": planner.get("execution_gas_eligible"),
+    }, default=str))
+    return {"ok": planner.get("ok") is not False, "planner": planner, "broadcast": False}
 
 
 def _morpho_execution_layer(run_id, network=None):
@@ -594,6 +608,7 @@ def _continuous_block_received(block_number, block_hash, mode):
         "wallet_diagnostic": _wallet_diagnostic_layer,
         "harvest": _permissionless_harvest_layer,
         "morpho_liquidations": _morpho_liquidation_layer,
+        "morpho_planner": _morpho_planner_layer,
         "morpho_execution": _morpho_execution_layer,
         "aave_v2_liquidations": _aave_v2_liquidation_layer,
         "aave_liquidations": _aave_liquidation_layer,
@@ -623,6 +638,8 @@ def _continuous_block_received(block_number, block_hash, mode):
                         scan["last_profitability_at"] = utc()
                     elif layer == "morpho_liquidations":
                         scan["last_morpho_scan_at"] = utc()
+                    elif layer == "morpho_planner":
+                        scan["last_morpho_planner_at"] = utc()
                     elif layer == "morpho_execution":
                         scan["last_morpho_execution_at"] = utc()
                     elif layer == "aave_v2_liquidations":
