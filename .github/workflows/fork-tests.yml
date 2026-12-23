@@ -18,8 +18,6 @@ on:
         description: "Seconds to warp before harvest"
         required: false
         default: "3600"
-  schedule:
-    - cron: "0 */6 * * *"
 
 jobs:
   fork-tests:

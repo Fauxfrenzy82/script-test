@@ -460,11 +460,9 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
         notional_values = [float(x.strip()) for x in os.getenv(
             "OPPORTUNITY_NOTIONALS_USD", ",".join(str(x) for x in DEFAULT_NOTIONALS_USD)).split(",")
             if x.strip()]
-        notional_values = sorted(set(x for x in notional_values if math.isfinite(x) and 0.1 <= x <= 1000))
+        notional_values = sorted(set(x for x in notional_values if math.isfinite(x) and 0.001 <= x <= 1000))
         if not notional_values:
             notional_values = list(DEFAULT_NOTIONALS_USD)
-        if notional_values[0] > 0.50:
-            notional_values.insert(0, 0.50)
         cycles = _cycles(pools, max(1, min(5000, int(os.getenv("OPPORTUNITY_MAX_CYCLES", "180")))))
         quote_cache, observations = {}, []
         max_results = max(1, min(200, int(os.getenv("OPPORTUNITY_MAX_RESULTS", "100"))))
@@ -503,7 +501,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                 gas_units = int(gas_units * 1.25)
                 gas_native = (Decimal(gas_price_wei) * gas_units) / Decimal(10**18)
                 gas_usd = gas_native * native_price
-                uncertainty_buffer = max(Decimal("0.005"), max(Decimal(0), gross_usd) * Decimal("0.25"))
+                uncertainty_buffer = max(Decimal(0), gross_usd) * Decimal("0.25")
                 net_usd = gross_usd - gas_usd - uncertainty_buffer
                 token_screen_ok = all(x.get("status") == "screen_pass" for x in route_security)
                 status = "indicative_positive" if net_usd > 0 else "negative_after_costs"

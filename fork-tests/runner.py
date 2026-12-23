@@ -730,6 +730,18 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(200 if payload["ok"] else 503,json.dumps(payload))
         elif self.path=="/status":
             with LOCK: self.respond(200,json.dumps(STATE,default=str))
+        elif self.path=="/scalper/status":
+            try:
+                from scalper_probe import get_scalper_status
+                self.respond(200,json.dumps(get_scalper_status(STORE),default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
+        elif self.path=="/scalper/trades":
+            try:
+                from scalper_probe import get_recent_paper_trades
+                self.respond(200,json.dumps({"ok":True,"trades":get_recent_paper_trades(STORE)},default=str))
+            except Exception as exc:
+                self.respond(503,json.dumps({"ok":False,"error":safe_error(exc)}))
         elif self.path=="/network":
             network=STATE.get("active_chain","polygon")
             self.respond(200,json.dumps({"ok":True,"active_chain":"polygon","chain_id":137,
@@ -818,6 +830,8 @@ class Handler(BaseHTTPRequestHandler):
         else: self.respond(404,json.dumps({"error":"not_found"}))
     def do_POST(self):
 
+        if os.getenv("KRATOS_ACTIVITY_MODE", "research").strip().lower() == "scalper_probe":
+            self.respond(423, json.dumps({"error":"legacy_research_and_execution_paused_in_scalper_probe_mode"})); return
         if self.path=="/contracts/deploy":
             token=os.getenv("CONTROL_TOKEN")
             if not token or self.headers.get("Authorization")!="Bearer "+token:
@@ -943,33 +957,47 @@ if __name__=="__main__":
     server=ThreadingHTTPServer(("0.0.0.0",port),Handler)
     threading.Thread(target=server.serve_forever,daemon=True,name="http-server").start()
     log(f"HTTP service listening on 0.0.0.0:{port}")
-    _log_external_archive_status()
 
-    try:
-        if (os.getenv("KRATOS_ARCHIVE_LEGACY","0").lower() in ("1","true","yes") and os.getenv("KRATOS_ENABLE_EXTERNAL_ARCHIVE","false").lower() in ("1","true","yes")):
-            with LOCK: STATE.update({"status":"archiving_legacy_evidence","db":"archiving"})
-            log("[archive] starting verified legacy evidence migration")
-            from archive_existing import run_legacy_archive
-            archive_result=run_legacy_archive(STORE)
-            log("[archive] legacy evidence archive: "+json.dumps(archive_result,default=str)[:2500])
-        STORE.migrate()
-        ensure_morpho_schema(STORE)
-        _startup_morpho_setup()
-        persisted_chain=STORE.get_setting("active_chain")
-        selected_chain="polygon"
-        if persisted_chain != "polygon":
-            STORE.set_setting("active_chain","polygon")
-        with LOCK:
-            STATE["db"]="connected"
-            STATE["active_chain"]=selected_chain
-            STATE["status"]="ready"
-    except Exception as exc:
-        with LOCK: STATE.update({"db":"error","last_error":safe_error(exc),"status":"startup_error"})
-        log("[startup] database unavailable: "+safe_error(exc))
+    activity_mode=os.getenv("KRATOS_ACTIVITY_MODE","research").strip().lower()
+    if activity_mode=="scalper_probe":
+        try:
+            STORE.migrate()
+            from scalper_probe import ensure_schema, run_scalper_probe
+            ensure_schema(STORE)
+            with LOCK:
+                STATE.update({"db":"connected","active_chain":"polygon","status":"scalper_probe_ready",
+                              "activity_mode":"scalper_probe","next_interval_seconds":max(5,int(os.getenv("KRATOS_SCALPER_SCAN_INTERVAL_SECONDS","12")))})
+            threading.Thread(target=run_scalper_probe,args=(STORE,log,STATE,LOCK),
+                             daemon=True,name="kratos-scalper-probe").start()
+        except Exception as exc:
+            with LOCK: STATE.update({"db":"error","last_error":safe_error(exc),"status":"scalper_startup_error"})
+            log("[scalper-startup] "+safe_error(exc))
+    else:
+        _log_external_archive_status()
+        try:
+            if (os.getenv("KRATOS_ARCHIVE_LEGACY","0").lower() in ("1","true","yes") and os.getenv("KRATOS_ENABLE_EXTERNAL_ARCHIVE","false").lower() in ("1","true","yes")):
+                with LOCK: STATE.update({"status":"archiving_legacy_evidence","db":"archiving"})
+                log("[archive] starting verified legacy evidence migration")
+                from archive_existing import run_legacy_archive
+                archive_result=run_legacy_archive(STORE)
+                log("[archive] legacy evidence archive: "+json.dumps(archive_result,default=str)[:2500])
+            STORE.migrate()
+            ensure_morpho_schema(STORE)
+            _startup_morpho_setup()
+            persisted_chain=STORE.get_setting("active_chain")
+            selected_chain="polygon"
+            if persisted_chain != "polygon":
+                STORE.set_setting("active_chain","polygon")
+            with LOCK:
+                STATE["db"]="connected"
+                STATE["active_chain"]=selected_chain
+                STATE["status"]="ready"
+        except Exception as exc:
+            with LOCK: STATE.update({"db":"error","last_error":safe_error(exc),"status":"startup_error"})
+            log("[startup] database unavailable: "+safe_error(exc))
 
-    if STATE.get("db")=="connected":
-        # Run one complete evidence cycle immediately after boot; stagger independent clocks.
-        threading.Thread(target=startup_research,daemon=True,name="startup-research-cycle").start()
-        threading.Thread(target=scheduler,daemon=True,name="research-scheduler").start()
-        threading.Thread(target=continuous_block_stream,daemon=True,name="polygon-block-stream").start()
+        if STATE.get("db")=="connected":
+            threading.Thread(target=startup_research,daemon=True,name="startup-research-cycle").start()
+            threading.Thread(target=scheduler,daemon=True,name="research-scheduler").start()
+            threading.Thread(target=continuous_block_stream,daemon=True,name="polygon-block-stream").start()
     server.serve_forever()
