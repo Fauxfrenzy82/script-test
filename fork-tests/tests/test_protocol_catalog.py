@@ -25,7 +25,9 @@ class PolygonProtocolCatalogTests(unittest.TestCase):
         })
 
     def test_deprecated_protocols_are_retained_for_history(self):
-        self.assertEqual(len(DEPRECATED), 11)
+        self.assertEqual(len(DEPRECATED), 12)
+        self.assertIn("Hundred Finance", DEPRECATED)
+        self.assertEqual(PROTOCOL_PROFILES["Hundred Finance"]["family"], "historical_only")
         self.assertTrue(DEPRECATED.issubset(set(POLYGON_LENDING_PROTOCOLS)))
         self.assertTrue(all(PROTOCOL_PROFILES[n]["model"] == "deprecated"
                             for n in DEPRECATED))
