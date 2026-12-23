@@ -21,7 +21,9 @@ from collectors import http_json
 from position_economics import collateral_snapshot, polygon_gas_market
 
 CHAIN_ID = 137
-PRICE_SCALE = 10**18
+ITOKEN_EXCHANGE_RATE_SCALE = 10**18
+ACCOUNT_USD_SCALE = 10**18
+ORACLE_VALUE_SCALE = 10**36
 MARKET_DISCOVERY_SOURCE = "https://dune.com/queries/3275296"
 MARKET_ADDRESSES = tuple(Web3.to_checksum_address(x) for x in [
     "0x5268b3c4afb0860D365a093C184985FCFcb65234",
@@ -152,6 +154,14 @@ def _connect(start: int, end: int, markets: list[str]):
             errors.append(type(exc).__name__+": "+str(exc)[:140])
     raise RuntimeError("Unitus Polygon RPC/log discovery failed: "+" | ".join(errors[-5:]))
 
+def _oracle_price_usd(price_raw: int, token_decimals: int) -> Decimal:
+    if token_decimals < 0 or token_decimals > 36 or price_raw <= 0:
+        return Decimal(0)
+    return Decimal(price_raw) / Decimal(10 ** (36 - token_decimals))
+
+def _amount_value_usd(amount_raw: int, price_raw: int) -> Decimal:
+    return Decimal(amount_raw) * Decimal(price_raw) / Decimal(ORACLE_VALUE_SCALE)
+
 def _token_info(w3, address: str, block: int) -> tuple[int,str]:
     token=w3.eth.contract(address=Web3.to_checksum_address(address),abi=TOKEN_ABI)
     decimals=int(token.functions.decimals().call(block_identifier=block))
@@ -258,7 +268,7 @@ def scan_unitus_liquidations(store, run_id: str) -> dict[str, Any]:
             price=int(oracle.functions.getUnderlyingPrice(item["market"]).call(block_identifier=block))
             if price<=0:
                 continue
-            debt_usd=(Decimal(borrow)/(Decimal(10)**item["decimals"]))*(Decimal(price)/Decimal(PRICE_SCALE))
+            debt_usd=_amount_value_usd(borrow,price)
             debts.append({**item,"balance":borrow,"price":price,"usd":debt_usd})
         for address in collateral_addresses:
             item=market_by_address.get(address.lower())
@@ -268,14 +278,14 @@ def scan_unitus_liquidations(store, run_id: str) -> dict[str, Any]:
             if itoken_balance<=0:
                 continue
             exchange_rate=int(item["contract"].functions.exchangeRateStored().call(block_identifier=block))
-            underlying_raw=itoken_balance*exchange_rate//PRICE_SCALE
+            underlying_raw=itoken_balance*exchange_rate//ITOKEN_EXCHANGE_RATE_SCALE
             if underlying_raw<=0:
                 continue
             price=int(oracle.functions.getUnderlyingPrice(item["market"]).call(block_identifier=block))
             if price<=0:
                 continue
-            price_usd=Decimal(price)/Decimal(PRICE_SCALE)
-            collateral_usd=(Decimal(underlying_raw)/(Decimal(10)**item["decimals"]))*price_usd
+            price_usd=_oracle_price_usd(price,item["decimals"])
+            collateral_usd=_amount_value_usd(underlying_raw,price)
             check=collateral_snapshot(token_address=item["underlying"],balance_raw=underlying_raw,
                 decimals=item["decimals"],price_usd=price_usd,enabled=True,
                 token_code_present=bool(w3.eth.get_code(item["underlying"],block_identifier=block)),
@@ -295,7 +305,7 @@ def scan_unitus_liquidations(store, run_id: str) -> dict[str, Any]:
                 evidence={"run_id":run_id,"rpc_source":rpc_source,"provider_block":provider_block,"rpc_probe":rpc_probe,
                     "controller_address":controller_address,"market_discovery_source":MARKET_DISCOVERY_SOURCE,
                     "account_equity_raw":str(account[0]),"shortfall_raw":str(shortfall),
-                    "shortfall_usd_estimate":str(Decimal(shortfall)/Decimal(PRICE_SCALE)),
+                    "shortfall_usd_estimate":str(Decimal(shortfall)/Decimal(ACCOUNT_USD_SCALE)),
                     "debt_symbol":debt["symbol"],"collateral_symbol":collateral["symbol"],
                     "debt_price_raw":str(debt["price"]),"collateral_price_raw":str(collateral["price"]),
                     "collateral_factor_mantissa":str(collateral["collateral_factor"]),
@@ -320,7 +330,7 @@ def scan_unitus_liquidations(store, run_id: str) -> dict[str, Any]:
                        status=EXCLUDED.status,evidence=EXCLUDED.evidence""",
                       (borrower,debt["market"],collateral["market"],debt["underlying"],collateral["underlying"],
                        debt["balance"],collateral["balance"],debt["usd"],collateral["usd"],
-                       Decimal(shortfall)/Decimal(PRICE_SCALE),close_factor,liquidation_incentive,block,json.dumps(evidence,default=str)))
+                       Decimal(shortfall)/Decimal(ACCOUNT_USD_SCALE),close_factor,liquidation_incentive,block,json.dumps(evidence,default=str)))
         with store.connect() as conn:
             conn.execute("UPDATE unitus_borrowers SET last_checked_at=now() WHERE borrower_address=%s",(borrower,))
     return {"ok":True,"protocol":"Unitus","adapter":"dforce_itoken_v2","markets_discovered":len(markets),
