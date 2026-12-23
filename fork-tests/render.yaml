@@ -113,6 +113,18 @@ services:
         value: "30"
       - key: AAVE_MAX_ACCOUNTS_PER_SCAN
         value: "10"
+      - key: RNT_SCAN_INTERVAL_SECONDS
+        value: "300"
+      - key: RNT_MAX_ACCOUNTS_PER_SCAN
+        value: "30"
+      - key: COMPOUND_V3_SCAN_INTERVAL_SECONDS
+        value: "300"
+      - key: COMPOUND_V3_RECENT_WINDOW_BLOCKS
+        value: "9000"
+      - key: COMPOUND_V3_MAX_ACCOUNTS_PER_SCAN
+        value: "100"
+      - key: FLUID_SCAN_INTERVAL_SECONDS
+        value: "300"
       - key: POLYGON_EXECUTION_PRIVATE_KEY
         sync: false
       - key: CONTROL_TOKEN
