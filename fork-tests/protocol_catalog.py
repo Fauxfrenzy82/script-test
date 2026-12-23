@@ -199,19 +199,6 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
             profile = PROTOCOL_PROFILES.get(name, {
                 "family": "unclassified_lending", "model": "unverified",
                 "discovery": "deployment_and_abi_discovery"})
-            is_deprecated = name in DEPRECATED or bool(item.get("dead", False))
-            adapter = VERIFIED_BORROWER_ADAPTERS.get(name)
-            lifecycle = "deprecated_or_inactive" if is_deprecated else (
-                "active_tvl_observed" if item.get("chainTvls", {}).get(CHAIN) is not None
-                else "listed_unverified")
-            adapter_status = "historical_only" if is_deprecated else (
-                "borrower_discovery_partial" if adapter else "metadata_integrated_deployment_unverified")
-            scan_enabled = bool(adapter and not is_deprecated)
-            execution_enabled = False
-            if is_deprecated:
-                deprecated_count += 1
-            borrower_enabled += int(scan_enabled)
-            status_counts[adapter_status] = status_counts.get(adapter_status, 0) + 1
             chain_tvl = item.get("chainTvls", {}).get(CHAIN)
             tvl_value = None
             if isinstance(chain_tvl, (int, float)):
@@ -225,6 +212,18 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
                 tvl_value = float(tvl_value) if tvl_value is not None else None
             except (TypeError, ValueError):
                 tvl_value = None
+            is_deprecated = name in DEPRECATED or bool(item.get("dead", False))
+            adapter = VERIFIED_BORROWER_ADAPTERS.get(name)
+            lifecycle = "deprecated_or_inactive" if is_deprecated else (
+                "active_tvl_observed" if tvl_value is not None and tvl_value > 0
+                else "listed_unverified")
+            adapter_status = "historical_only" if is_deprecated else (
+                "borrower_discovery_partial" if adapter else "metadata_integrated_deployment_unverified")
+            scan_enabled = bool(adapter and not is_deprecated)
+            if is_deprecated:
+                deprecated_count += 1
+            borrower_enabled += int(scan_enabled)
+            status_counts[adapter_status] = status_counts.get(adapter_status, 0) + 1
             conn.execute(
                 """INSERT INTO protocol_catalog
                    (protocol_name,chain,chain_id,protocol_key,category,lifecycle_status,
