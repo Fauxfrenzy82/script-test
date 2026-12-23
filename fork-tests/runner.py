@@ -20,6 +20,7 @@ from aave_liquidation import scan_aave_liquidations
 from rnt_liquidation import scan_rnt_liquidations
 from compound_v3_liquidation import scan_compound_v3_liquidations
 from fluid_liquidation import scan_fluid_liquidations
+from protocol_catalog import sync_polygon_protocol_catalog
 from aave_execution import execute_aave_candidates, aave_execution_readiness
 from morpho_execution import execute_morpho_candidates, morpho_execution_readiness, morpho_profit_milestone, configure_morpho_allowlist, update_morpho_market_allowlist, list_morpho_market_allowlist, set_morpho_executor_paused
 
@@ -95,6 +96,7 @@ def research_cycle():
     errors = []
     try:
         STORE.migrate()
+        protocol_catalog = sync_polygon_protocol_catalog(STORE)
         config = dict(os.environ)
         config.update({"ACTIVE_CHAIN": "polygon", "RESEARCH_LAYER": "polygon_merkl_rewards"})
         STORE.start_run(run_id, config, os.getenv("RENDER_GIT_COMMIT"))
@@ -108,7 +110,8 @@ def research_cycle():
             "run_id": run_id, "status": "completed_with_errors" if errors else "completed",
             "scope": {"chain": "polygon", "chain_id": 137, "reward_source": "merkl",
                       "cross_chain": False, "cross_dex": False},
-            "rpc": rpc_rows, "reward_intelligence": rewards, "errors": errors,
+            "rpc": rpc_rows, "reward_intelligence": rewards,
+            "protocol_catalog": protocol_catalog, "errors": errors,
             "transactions_submitted": False,
         }
         STORE.artifact(run_id, "run_summary", "run-summary.json", json.dumps(summary, sort_keys=True, default=str))
