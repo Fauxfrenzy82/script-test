@@ -370,7 +370,7 @@ STATE["continuous_scan"] = {
     "mode": "starting", "chain_id": 137, "latest_block": None,
     "latest_block_hash": None, "last_block_at": None,
     "last_merkl_scan_at": None, "last_beefy_scan_at": None,
-    "last_profitability_at": None, "last_morpho_scan_at": None, "last_error": None,
+    "last_profitability_at": None, "last_morpho_scan_at": None, "last_aave_v2_scan_at": None, "last_aave_scan_at": None,\n    "last_rnt_scan_at": None, "last_compound_v3_scan_at": None, "last_fluid_scan_at": None, "last_error": None,
 }
 LAYER_LOCKS = {name: threading.Lock() for name in set(SCHEDULE) | set(CONTINUOUS_INTERVALS)}
 
@@ -565,6 +565,16 @@ def _continuous_block_received(block_number, block_hash, mode):
                         scan["last_morpho_scan_at"] = utc()
                     elif layer == "morpho_execution":
                         scan["last_morpho_execution_at"] = utc()
+                    elif layer == "aave_v2_liquidations":
+                        scan["last_aave_v2_scan_at"] = utc()
+                    elif layer == "aave_liquidations":
+                        scan["last_aave_scan_at"] = utc()
+                    elif layer == "rnt_liquidations":
+                        scan["last_rnt_scan_at"] = utc()
+                    elif layer == "compound_v3_liquidations":
+                        scan["last_compound_v3_scan_at"] = utc()
+                    elif layer == "fluid_liquidations":
+                        scan["last_fluid_scan_at"] = utc()
                     if result.get("ok") is False:
                         scan["last_error"] = str(result.get("error") or result.get("status") or "scan_failed")[:300]
         threading.Thread(target=launch, daemon=True, name="continuous-" + name).start()
