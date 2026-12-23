@@ -1,5 +1,4 @@
 import { db, errorResponse, json } from '@/lib/db';
-import { getLiveGasSnapshot } from '@/lib/gas';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -11,7 +10,7 @@ export async function GET() {
 
   try {
     const sql = db();
-    const [campaigns, latestClaimCheck, claimEconomics, recentRewards, liveGas] = await Promise.all([
+    const [campaigns, latestClaimCheck, claimEconomics, recentRewards] = await Promise.all([
       sql.unsafe(`
         SELECT count(*)::int AS records,
                count(DISTINCT reward_id)::int AS reward_ids,
@@ -47,7 +46,6 @@ export async function GET() {
         ORDER BY observed_at DESC
         LIMIT 20
       `),
-      getLiveGasSnapshot('polygon').catch(() => null),
     ]);
 
     const check = latestClaimCheck[0] || null;
@@ -72,7 +70,6 @@ export async function GET() {
         : null,
       claimableRecords: Number(check?.claimable_count || 0),
       recentRewards,
-      liveGas,
       policy: {
         maxGasGwei: 300,
         executionEnabled: false,
