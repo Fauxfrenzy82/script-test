@@ -35,7 +35,7 @@ POLYGON_LENDING_PROTOCOLS = [
 DEPRECATED = {
     "Ooki", "Flux Protocol", "Atlantis Loans", "Market", "0vix",
     "Quickswap Lend", "BonqDAO", "Owna", "Altr Lend", "Ploutos Money",
-    "Sushi Kashi",
+    "Sushi Kashi", "Hundred Finance",
 }
 
 # Per-protocol mechanics profiles. 'unverified' is intentional: no liquidation
@@ -64,13 +64,13 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "CREAM Lending": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"existing_cream_comptroller_adapter"},
     "wefi": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
     "PWN": {"family":"peer_to_peer_collateral", "model":"loan_agreement_default_or_refinance", "discovery":"loan_expiry_default_discovery"},
-    "WePiggy": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
+    "WePiggy": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"existing_wepiggy_comptroller_adapter"},
     "dForce": {"family":"dforce_isolated_money_market", "model":"market_specific_liquidation", "discovery":"deployment_and_abi_discovery"},
     "MonoLend": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
     "Fuji Finance": {"family":"lending_aggregator", "model":"underlying_protocol_liquidations", "discovery":"underlying_protocol_attribution"},
     "Unilend V1": {"family":"permissionless_money_market", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
     "YLDR": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
-    "Hundred Finance": {"family":"compound_v2_fork_candidate", "model":"comptroller_liquidation_unverified", "discovery":"deployment_and_abi_discovery"},
+    "Hundred Finance": {"family":"historical_only", "model":"deprecated", "discovery":"historical_event_indexing"},
     "Fringe V2": {"family":"isolated_money_market", "model":"market_specific_liquidation", "discovery":"deployment_and_abi_discovery"},
     "Ajna V2": {"family":"oracleless_pool_lending", "model":"bucket_based_kick_take", "discovery":"pool_bucket_state_discovery"},
     "Marinus": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
