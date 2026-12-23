@@ -16,6 +16,8 @@ from typing import Any
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
 from polygon_rpc import polygon_rpc_urls
+from collectors import http_json
+from position_economics import collateral_snapshot, polygon_gas_market
 
 CHAIN_ID = 137
 MARKETS = {
@@ -25,6 +27,7 @@ MARKETS = {
 COMET_ABI = [
     {"type":"function","name":"numAssets","stateMutability":"view","inputs":[],"outputs":[{"type":"uint8"}]},
     {"type":"function","name":"baseToken","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
+    {"type":"function","name":"priceScale","stateMutability":"view","inputs":[],"outputs":[{"type":"uint256"}]},
     {"type":"function","name":"baseScale","stateMutability":"view","inputs":[],"outputs":[{"type":"uint64"}]},
     {"type":"function","name":"baseTokenPriceFeed","stateMutability":"view","inputs":[],"outputs":[{"type":"address"}]},
     {"type":"function","name":"getPrice","stateMutability":"view","inputs":[{"type":"address"}],"outputs":[{"type":"uint256"}]},
@@ -105,6 +108,12 @@ def scan_compound_v3_liquidations(store, run_id: str) -> dict[str, Any]:
     with store.connect() as conn:
         conn.execute(DDL)
     summaries=[]
+    pol_usd=None
+    try:
+        price_payload=http_json("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=10)
+        pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
+    except Exception:
+        pol_usd=None
     for market_key,comet_address in MARKETS.items():
         probe=None
         for url in polygon_rpc_urls(include_archive=True):
@@ -121,6 +130,7 @@ def scan_compound_v3_liquidations(store, run_id: str) -> dict[str, Any]:
             continue
         block=int(probe.eth.block_number)
         comet=probe.eth.contract(address=comet_address,abi=COMET_ABI)
+        gas_market=polygon_gas_market(probe,pol_usd) if pol_usd and pol_usd>0 else None
         with store.connect() as conn,conn.cursor() as cur:
             cur.execute("SELECT cursor_block FROM compound_v3_scan_state WHERE market_key=%s",(market_key,))
             row=cur.fetchone()
@@ -141,7 +151,7 @@ def scan_compound_v3_liquidations(store, run_id: str) -> dict[str, Any]:
             conn.execute("""INSERT INTO compound_v3_scan_state(market_key,cursor_block,updated_at)
               VALUES(%s,%s,now()) ON CONFLICT(market_key) DO UPDATE
               SET cursor_block=EXCLUDED.cursor_block,updated_at=now()""",(market_key,end))
-        batch=max(1,min(250,int(os.getenv("COMPOUND_V3_MAX_ACCOUNTS_PER_SCAN","200"))))
+        batch=max(1,min(1000,int(os.getenv("COMPOUND_V3_MAX_ACCOUNTS_PER_SCAN","500"))))
         with store.connect() as conn,conn.cursor() as cur:
             cur.execute("""SELECT borrower_address FROM compound_v3_borrowers
               WHERE market_key=%s ORDER BY last_checked_at NULLS FIRST,last_seen_block DESC LIMIT %s""",
@@ -149,6 +159,7 @@ def scan_compound_v3_liquidations(store, run_id: str) -> dict[str, Any]:
             due=[Web3.to_checksum_address(x[0]) for x in cur.fetchall()]
         base=Web3.to_checksum_address(comet.functions.baseToken().call(block_identifier=block))
         base_scale=int(comet.functions.baseScale().call(block_identifier=block))
+        price_scale=int(comet.functions.priceScale().call(block_identifier=block))
         base_feed=Web3.to_checksum_address(comet.functions.baseTokenPriceFeed().call(block_identifier=block))
         base_price=int(comet.functions.getPrice(base_feed).call(block_identifier=block))
         asset_info=[]
@@ -171,16 +182,26 @@ def scan_compound_v3_liquidations(store, run_id: str) -> dict[str, Any]:
                           (block,market_key,borrower))
                     continue
                 liquidatable+=1
-                debt_usd=(Decimal(debt)*Decimal(base_price))/(Decimal(base_scale)*Decimal(10**8))
+                debt_usd=(Decimal(debt)*Decimal(base_price))/(Decimal(base_scale)*Decimal(price_scale))
                 for info in asset_info:
                     bal=int(comet.functions.userCollateral(borrower,info["asset"]).call(block_identifier=block)[0])
                     if bal<=0:
                         continue
                     price=int(comet.functions.getPrice(info["price_feed"]).call(block_identifier=block))
-                    collateral_usd=(Decimal(bal)*Decimal(price))/(Decimal(info["scale"])*Decimal(10**8))
+                    collateral_usd=(Decimal(bal)*Decimal(price))/(Decimal(info["scale"])*Decimal(price_scale))
+                    collateral_check=collateral_snapshot(
+                      token_address=info["asset"],balance_raw=bal,decimals=len(str(info["scale"]))-1,
+                      price_usd=Decimal(price)/Decimal(price_scale),enabled=info["liquidate_cf"]>0,
+                      token_code_present=bool(w3.eth.get_code(info["asset"],block_identifier=block)),
+                      block_number=block,source="Comet userCollateral + getAssetInfo + Comet price feed",
+                    )
+                    if not collateral_check["verified"]:
+                        continue
                     evidence={"borrower":borrower,"market":market_key,"base_asset":base,
                       "debt_usd":str(debt_usd),"collateral_usd":str(collateral_usd),
-                      "asset_info":info,"liquidation_method":"absorb_then_buy_collateral",
+                      "asset_info":info,"collateral_check":collateral_check,
+                      "gas_market":gas_market,"gas_simulation_complete":False,
+                      "liquidation_method":"absorb_then_buy_collateral",
                       "execution_status":"disabled_discovery_only","block":block}
                     with store.connect() as conn:
                         conn.execute("""INSERT INTO compound_v3_liquidation_candidates
@@ -208,6 +229,7 @@ def scan_compound_v3_liquidations(store, run_id: str) -> dict[str, Any]:
           "liquidatable_accounts":liquidatable,"candidate_collateral_pairs":candidates,
           "rpc_source":rpc_source,"base_asset":base,"base_price_1e8":base_price,
           "coverage":"recent_window_then_incremental" if cursor is None else "incremental",
+          "gas_market":gas_market,
           "execution_enabled":False,"broadcast":False,
           "note":"Comet candidates require absorb simulation, buyCollateral sizing, exact swap quote and full transaction-level gas/profit validation."})
     return {"ok":all(x.get("ok") for x in summaries),"chain_id":137,"markets":summaries,
