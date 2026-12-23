@@ -125,7 +125,7 @@ def scan_compound_v3_liquidations(store, run_id: str) -> dict[str, Any]:
             cur.execute("SELECT cursor_block FROM compound_v3_scan_state WHERE market_key=%s",(market_key,))
             row=cur.fetchone()
             cursor=int(row[0]) if row else None
-        window=max(1000,min(20000,int(os.getenv("COMPOUND_V3_RECENT_WINDOW_BLOCKS","9000"))))
+        window=max(1000,min(20000,int(os.getenv("COMPOUND_V3_RECENT_WINDOW_BLOCKS","3000000"))))
         start=cursor+1 if cursor is not None else max(0,block-window+1)
         max_blocks=max(1000,min(50000,int(os.getenv("COMPOUND_V3_LOG_SCAN_MAX_BLOCKS","15000"))))
         end=min(block,start+max_blocks-1)
@@ -141,7 +141,7 @@ def scan_compound_v3_liquidations(store, run_id: str) -> dict[str, Any]:
             conn.execute("""INSERT INTO compound_v3_scan_state(market_key,cursor_block,updated_at)
               VALUES(%s,%s,now()) ON CONFLICT(market_key) DO UPDATE
               SET cursor_block=EXCLUDED.cursor_block,updated_at=now()""",(market_key,end))
-        batch=max(1,min(250,int(os.getenv("COMPOUND_V3_MAX_ACCOUNTS_PER_SCAN","100"))))
+        batch=max(1,min(250,int(os.getenv("COMPOUND_V3_MAX_ACCOUNTS_PER_SCAN","200"))))
         with store.connect() as conn,conn.cursor() as cur:
             cur.execute("""SELECT borrower_address FROM compound_v3_borrowers
               WHERE market_key=%s ORDER BY last_checked_at NULLS FIRST,last_seen_block DESC LIMIT %s""",
