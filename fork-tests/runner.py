@@ -517,6 +517,10 @@ def _reward_execution_layer(run_id, network=None):
 def _permissionless_harvest_layer(run_id, network=None):
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "permissionless harvest is Polygon-only", "broadcast": False}
+    if os.getenv("KRATOS_BEEFY_RESEARCH_ENABLED", "false").strip().lower() not in ("1","true","yes","on"):
+        return {"ok": True, "skipped": True, "status": "disabled_by_scope",
+                "reason": "Beefy harvest research is disabled; the active reward scope is Polygon Merkl.",
+                "broadcast": False}
     if not HARVEST_LOCK.acquire(blocking=False):
         return {"ok": True, "skipped": True, "reason": "permissionless harvest scan already active", "broadcast": False}
     try:
