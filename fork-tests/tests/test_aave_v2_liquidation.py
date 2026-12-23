@@ -14,6 +14,13 @@ class AaveV2PolygonAdapterTests(unittest.TestCase):
         self.assertEqual(ORACLE.lower(), "0x0229f777b0fab107f9591a41d5f02e4e98db6f2d")
         self.assertGreater(POLYGON_START_BLOCK, 0)
 
+    def test_reserve_liquidity_abi_exposes_available_underlying(self):
+        method = next(x for x in DATA_ABI if x.get("name") == "getReserveData")
+        self.assertEqual([x["type"] for x in method["outputs"]],
+                         ["uint256"] * 9 + ["uint40"])
+        tokens = next(x for x in DATA_ABI if x.get("name") == "getReserveTokensAddresses")
+        self.assertEqual([x["type"] for x in tokens["outputs"]], ["address"] * 3)
+
     def test_user_reserve_abi_matches_official_aave_v2_tuple(self):
         method = next(x for x in DATA_ABI if x.get("name") == "getUserReserveData")
         self.assertEqual([x["type"] for x in method["outputs"]],
