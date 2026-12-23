@@ -7,7 +7,14 @@
 - Re-reads market parameters, current borrower position, market debt totals, IRM rate and oracle price on Polygon.
 - Reconstructs accrued debt with Morpho's Taylor-compounded interest approximation, evaluates LLTV health, validates both token symbols/decimals and prices distinct debt assets into USD.
 - Persists candidate evidence, indexed block and verification block in Neon.
-- Runs on the independent `MORPHO_SCAN_INTERVAL_SECONDS` schedule (default 120 seconds).
+- Runs on the independent `CONTINUOUS_MORPHO_REFRESH_SECONDS` schedule (default 120 seconds).
+
+## Independent scheduler lanes
+
+- Discovery scans the market and borrower feed every 120 seconds by default.
+- Planning reads the latest persisted candidates every 30 seconds by default, independently of discovery pagination.
+- Exact simulation/execution checks existing plans every 15 seconds by default.
+- Each lane has its own lock. A slow market/borrower pagination pass cannot prevent new plans from being generated.
 
 ## Execution path
 
