@@ -96,6 +96,10 @@ def _set_cursor(store, block: int, cursor_key: str = "polygon_pool_borrow") -> N
           VALUES(%s,%s,now()) ON CONFLICT(cursor_key) DO UPDATE
           SET cursor_block=EXCLUDED.cursor_block,updated_at=now()""", (cursor_key, block))
 
+def _delete_cursor(store, cursor_key: str) -> None:
+    with store.connect() as conn:
+        conn.execute("DELETE FROM aave_scan_state WHERE cursor_key=%s", (cursor_key,))
+
 def _borrowers_from_logs(logs: list[dict]) -> set[str]:
     found=set()
     for item in logs:
@@ -233,10 +237,16 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     archive_available = bool(os.getenv("AAVE_ARCHIVE_RPC_URL"))
     recent_window = int(os.getenv("AAVE_RECENT_WINDOW_BLOCKS","9000"))
     cursor=_get_cursor(store)
-    # If an earlier run used only the recent window, move its checkpoint back
-    # once when archive capability becomes available. Keep a durable marker so
-    # failed archive attempts retry from the historical deployment block.
-    if archive_available and _get_cursor(store, "polygon_pool_borrow_archive_backfill_started") is None:
+    marker_cursor = _get_cursor(store, "polygon_pool_borrow_archive_backfill_started")
+    if not archive_available and marker_cursor is not None:
+        # An archive candidate may later prove to be key-gated. Fall back to a
+        # fresh recent window and clear the marker so a real archive can retry.
+        if cursor is not None and cursor <= POLYGON_START_BLOCK:
+            cursor = max(POLYGON_START_BLOCK, block - recent_window)
+            _set_cursor(store, cursor, "polygon_pool_borrow")
+        _delete_cursor(store, "polygon_pool_borrow_archive_backfill_started")
+    elif archive_available and marker_cursor is None:
+        # Rewind a previous recent-only checkpoint exactly once for full history.
         if cursor is not None and cursor > POLYGON_START_BLOCK + recent_window:
             _set_cursor(store, POLYGON_START_BLOCK - 1, "polygon_pool_borrow")
             cursor = POLYGON_START_BLOCK - 1
