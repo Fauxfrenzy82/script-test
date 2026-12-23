@@ -7,6 +7,7 @@
 - Re-reads market parameters, current borrower position, market debt totals, IRM rate and oracle price on Polygon.
 - Reconstructs accrued debt with Morpho's Taylor-compounded interest approximation, evaluates LLTV health, validates both token symbols/decimals and prices distinct debt assets into USD.
 - Persists candidate evidence, indexed block and verification block in Neon.
+- The planner revalidates unhealthy candidates observed within the last seven days against current Polygon state before planning; stale evidence is only a priority hint, never current health authority.
 - Runs on the independent `CONTINUOUS_MORPHO_REFRESH_SECONDS` schedule (default 120 seconds).
 
 ## Independent scheduler lanes
