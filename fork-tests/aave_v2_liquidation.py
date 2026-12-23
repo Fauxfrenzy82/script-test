@@ -29,12 +29,12 @@ POOL_ABI = [
  {"type":"function","name":"getReservesList","stateMutability":"view","inputs":[],"outputs":[{"type":"address[]"}]},
  {"type":"function","name":"getUserAccountData","stateMutability":"view","inputs":[{"name":"user","type":"address"}],
   "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"}]},
- {"type":"function","name":"FLASHLOAN_PREMIUM_TOTAL","stateMutability":"view","inputs":[],"outputs":[{"type":"uint128"}]},
+ {"type":"function","name":"FLASHLOAN_PREMIUM_TOTAL","stateMutability":"view","inputs":[],"outputs":[{"type":"uint256"}]},
 ]
 DATA_ABI = [
  {"type":"function","name":"getAllReservesTokens","stateMutability":"view","inputs":[],"outputs":[{"type":"tuple[]","components":[{"name":"symbol","type":"string"},{"name":"tokenAddress","type":"address"}]}]},
  {"type":"function","name":"getUserReserveData","stateMutability":"view","inputs":[{"name":"asset","type":"address"},{"name":"user","type":"address"}],
-  "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint40"},{"type":"uint16"},{"type":"bool"}]},
+  "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint40"},{"type":"bool"}]},
  {"type":"function","name":"getReserveConfigurationData","stateMutability":"view","inputs":[{"name":"asset","type":"address"}],
   "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"bool"},{"type":"bool"},{"type":"bool"},{"type":"bool"},{"type":"bool"}]},
 ]
