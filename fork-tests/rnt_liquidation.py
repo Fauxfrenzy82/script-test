@@ -224,7 +224,7 @@ def scan_rnt_liquidations(store, run_id: str) -> dict[str, Any]:
         if not w3.eth.get_code(address,block_identifier=block):
             raise RuntimeError("RNT/Uniswap dependency has no bytecode: "+address)
     cursor=_get_cursor(store)
-    start,coverage_mode=_initial_scan_start(block,cursor,bool(os.getenv("RNT_ARCHIVE_RPC_URL")),int(os.getenv("RNT_RECENT_WINDOW_BLOCKS","9000")))
+    start,coverage_mode=_initial_scan_start(block,cursor,bool(os.getenv("RNT_ARCHIVE_RPC_URL")),int(os.getenv("RNT_RECENT_WINDOW_BLOCKS","3000000")))
     max_blocks=max(1000,min(100000,int(os.getenv("RNT_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
     chunk=max(100,min(5000,int(os.getenv("RNT_LOG_SCAN_CHUNK","1000"))))
@@ -244,7 +244,7 @@ def scan_rnt_liquidations(store, run_id: str) -> dict[str, Any]:
     pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
     if pol_usd<=0:
         raise RuntimeError("Current POL/USD price unavailable; cannot value RNT gas")
-    max_accounts=max(1,min(50,int(os.getenv("RNT_MAX_ACCOUNTS_PER_SCAN","10"))))
+    max_accounts=max(1,min(50,int(os.getenv("RNT_MAX_ACCOUNTS_PER_SCAN","50"))))
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT borrower_address FROM rnt_borrowers ORDER BY last_checked_at NULLS FIRST,last_seen_block DESC LIMIT %s",(max_accounts,))
         due_borrowers=[Web3.to_checksum_address(row[0]) for row in cur.fetchall()]
