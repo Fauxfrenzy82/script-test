@@ -7,6 +7,7 @@ from compound_v3_liquidation import MARKETS as COMPOUND_MARKETS
 from fluid_liquidation import VAULT_FACTORY, VAULT_RESOLVER, LIQUIDATION_RESOLVER
 from wepiggy_liquidation import COMPTROLLER as WEPIGGY_COMPTROLLER, COMPTROLLER_ABI as WEPIGGY_ABI, BORROW_TOPIC as WEPIGGY_BORROW_TOPIC, CTOKEN_ABI as WEPIGGY_CTOKEN_ABI, MAX_MARKETS as WEPIGGY_MAX_MARKETS
 from cream_liquidation import COMPTROLLER as CREAM_COMPTROLLER, BORROW_TOPIC as CREAM_BORROW_TOPIC
+from unitus_liquidation import MARKET_ADDRESSES as UNITUS_MARKETS, BORROW_TOPIC as UNITUS_BORROW_TOPIC, CTOKEN_ABI as UNITUS_CTOKEN_ABI
 from protocol_catalog import VERIFIED_BORROWER_ADAPTERS, PROTOCOL_PROFILES
 
 class PolygonMultiProtocolAdapterTests(unittest.TestCase):
@@ -40,6 +41,13 @@ class PolygonMultiProtocolAdapterTests(unittest.TestCase):
     def test_cream_uses_official_polygon_comptroller_and_compound_v2_event(self):
         self.assertEqual(CREAM_COMPTROLLER, Web3.to_checksum_address(CREAM_COMPTROLLER))
         self.assertEqual(CREAM_BORROW_TOPIC, WEPIGGY_BORROW_TOPIC)
+
+    def test_unitus_market_registry_is_pinned_to_verified_polygon_borrow_markets(self):
+        self.assertEqual(len(UNITUS_MARKETS), 11)
+        self.assertEqual(len(set(UNITUS_MARKETS)), 11)
+        self.assertTrue(all(Web3.to_checksum_address(x) == x for x in UNITUS_MARKETS))
+        self.assertEqual(UNITUS_BORROW_TOPIC, WEPIGGY_BORROW_TOPIC)
+        self.assertTrue(any(x.get("name") == "comptroller" for x in UNITUS_CTOKEN_ABI))
 
     def test_compound_blue_uses_shared_morpho_market_coverage(self):
         self.assertEqual(VERIFIED_BORROWER_ADAPTERS["Compound Blue"], "shared_morpho_blue")

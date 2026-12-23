@@ -56,7 +56,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "Timeswap V2": {"family":"oracleless_term_lending_v2", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
     "RociFi V1": {"family":"credit_scored_lending_v1", "model":"credit_and_collateral_specific", "discovery":"deployment_and_abi_discovery"},
     "RociFi V2": {"family":"credit_scored_lending_v2", "model":"credit_and_collateral_specific", "discovery":"deployment_and_abi_discovery"},
-    "Unitus": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
+    "Unitus": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"live_market_derived_comptroller"},
     "Fuji V1": {"family":"lending_aggregator_v1", "model":"underlying_protocol_liquidations", "discovery":"underlying_protocol_attribution"},
     "dForce Lending": {"family":"dforce_isolated_money_market", "model":"market_specific_liquidation", "discovery":"deployment_and_abi_discovery"},
     "Folks Finance xChain": {"family":"cross_chain_lending", "model":"cross_chain_loan_health", "discovery":"cross_chain_deployment_discovery"},
@@ -103,9 +103,9 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "Sushi Kashi": {"family":"historical_only", "model":"deprecated", "discovery":"historical_event_indexing"},
 }
 VERIFIED_BORROWER_ADAPTERS = {
-    "Aave V2": "aave_v2", "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
+    "Aave": "shared_aave_v2_v3", "Aave V2": "aave_v2", "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
     "Compound V3": "compound_v3_comet", "Fluid Lending": "fluid_vault_resolver",
-    "Morpho Blue": "morpho_blue", "Compound Blue": "shared_morpho_blue", "WePiggy": "compound_v2_comptroller", "CREAM Lending": "compound_v2_comptroller",
+    "Morpho Blue": "morpho_blue", "Compound Blue": "shared_morpho_blue", "WePiggy": "compound_v2_comptroller", "CREAM Lending": "compound_v2_comptroller", "Unitus": "compound_v2_comptroller",
 }
 DDL = """
 CREATE TABLE IF NOT EXISTS protocol_catalog (
@@ -264,5 +264,5 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
         "adapter_status_counts": status_counts,
         "source_error": source_error,
         "transactions_submitted": False,
-        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Nine catalogue entries now route to eight read-only discovery engines, including Compound Blue through shared Morpho coverage; unknown deployments remain scan-disabled until verified. Execution remains disabled."
+        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Eleven catalogue entries now route to nine read-only discovery engines, including Compound Blue through shared Morpho coverage; unknown deployments remain scan-disabled until verified. Execution remains disabled."
     }
