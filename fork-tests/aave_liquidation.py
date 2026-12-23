@@ -76,9 +76,9 @@ CREATE INDEX IF NOT EXISTS aave_candidate_status_idx
  ON aave_liquidation_candidates(status,observed_at DESC);
 """
 
-def _get_cursor(store) -> int | None:
+def _get_cursor(store, cursor_key: str = "polygon_pool_borrow") -> int | None:
     with store.connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT cursor_block FROM aave_scan_state WHERE cursor_key='polygon_pool_borrow'")
+        cur.execute("SELECT cursor_block FROM aave_scan_state WHERE cursor_key=%s", (cursor_key,))
         row = cur.fetchone()
         return int(row[0]) if row else None
 
@@ -90,11 +90,11 @@ def _initial_scan_start(block: int, cursor: int | None, archive_configured: bool
     window=max(1000,min(10000,int(recent_window)))
     return max(POLYGON_START_BLOCK,block-window+1),"recent_window_then_live"
 
-def _set_cursor(store, block: int) -> None:
+def _set_cursor(store, block: int, cursor_key: str = "polygon_pool_borrow") -> None:
     with store.connect() as conn:
         conn.execute("""INSERT INTO aave_scan_state(cursor_key,cursor_block,updated_at)
-          VALUES('polygon_pool_borrow',%s,now()) ON CONFLICT(cursor_key) DO UPDATE
-          SET cursor_block=EXCLUDED.cursor_block,updated_at=now()""", (block,))
+          VALUES(%s,%s,now()) ON CONFLICT(cursor_key) DO UPDATE
+          SET cursor_block=EXCLUDED.cursor_block,updated_at=now()""", (cursor_key, block))
 
 def _borrowers_from_logs(logs: list[dict]) -> set[str]:
     found=set()
@@ -241,9 +241,9 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     # failed archive attempts retry from the historical deployment block.
     if archive_available and _get_cursor(store, "polygon_pool_borrow_archive_backfill_started") is None:
         if cursor is not None and cursor > POLYGON_START_BLOCK + recent_window:
-            _set_cursor(store, "polygon_pool_borrow", POLYGON_START_BLOCK - 1)
+            _set_cursor(store, POLYGON_START_BLOCK - 1, "polygon_pool_borrow")
             cursor = POLYGON_START_BLOCK - 1
-        _set_cursor(store, "polygon_pool_borrow_archive_backfill_started", block)
+        _set_cursor(store, block, "polygon_pool_borrow_archive_backfill_started")
     start,coverage_mode=_initial_scan_start(block,cursor,archive_available,recent_window)
     max_blocks=max(1000,min(100000,int(os.getenv("AAVE_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
