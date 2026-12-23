@@ -11,6 +11,8 @@ import json
 import os
 from typing import Any
 from web3 import Web3
+from collectors import http_json
+from position_economics import collateral_snapshot, polygon_gas_market
 from web3.middleware import ExtraDataToPOAMiddleware
 from polygon_rpc import connect_polygon_web3
 
@@ -89,6 +91,23 @@ def scan_fluid_liquidations(store,run_id:str)->dict[str,Any]:
     vaults=list(vault_resolver.functions.getAllVaultsAddresses().call(block_identifier=block))
     swaps=list(liquidation.functions.getAllVaultsSwap().call(block_identifier=block))
     token_cache={}
+    price_cache={}
+    pol_usd=None
+    try:
+        pol_payload=http_json("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=10)
+        pol_usd=Decimal(str(((pol_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
+    except Exception:
+        pol_usd=None
+    gas_market=polygon_gas_market(w3,pol_usd) if pol_usd and pol_usd>0 else None
+    def _token_price_usd(address):
+        key=address.lower()
+        if key not in price_cache:
+            try:
+                payload=http_json("https://coins.llama.fi/prices/current/polygon:"+address,timeout=8)
+                price_cache[key]=Decimal(str(((payload.get("coins") or {}).get("polygon:"+address) or {}).get("price") or "0"))
+            except Exception:
+                price_cache[key]=Decimal(0)
+        return price_cache[key]
     saved=0
     dust_count=0
     candidate_count=0
@@ -102,15 +121,25 @@ def scan_fluid_liquidations(store,run_id:str)->dict[str,Any]:
         if amount_in<=0 or amount_out<=0:
             continue
         is_dust = token_in.lower() in STABLE_6_DECIMAL_INPUTS and amount_in < 10_000
-        status = "dust_below_0_01_stable" if is_dust else "available_liquidation_swap"
-        dust_count += int(is_dust)
-        candidate_count += int(not is_dust)
         in_meta=_token_meta(w3,token_in,block,token_cache)
         out_meta=_token_meta(w3,token_out,block,token_cache)
+        out_price=_token_price_usd(token_out)
+        collateral_check=collateral_snapshot(
+          token_address=token_out,balance_raw=amount_out,decimals=out_meta.get("decimals"),
+          price_usd=out_price if out_price>0 else None,enabled=True,
+          token_code_present=bool(w3.eth.get_code(token_out,block_identifier=block)),
+          block_number=block,source="Fluid liquidation resolver output + token metadata + DefiLlama spot price",
+        )
+        status = "dust_below_0_01_stable" if is_dust else ("available_liquidation_swap" if collateral_check["verified"] else "collateral_unverified")
+        dust_count += int(is_dust)
+        candidate_count += int(not is_dust and collateral_check["verified"])
         evidence={"vault":vault,"token_in":token_in,"token_out":token_out,
           "amount_in":amount_in,"amount_out":amount_out,"with_absorb":with_absorb,
           "ratio":ratio,"block":block,"source":"Fluid VaultLiquidationResolver.getAllVaultsSwap",
-          "net_profit_usd":None,"dust_classification":is_dust,"dust_threshold":"0.01 stable-token units","execution_enabled":False}
+          "net_profit_usd":None,"dust_classification":is_dust,"dust_threshold":"0.01 stable-token units",
+          "collateral_check":collateral_check,"gas_market":gas_market,"gas_simulation_complete":False,
+          "gas_estimate_scope":"No borrower transaction or absorb/buyCollateral call available in resolver-only adapter",
+          "execution_enabled":False}
         with store.connect() as conn:
             conn.execute("""INSERT INTO fluid_liquidation_swaps
               (chain_id,vault_address,token_in,token_out,amount_in,amount_out,
@@ -129,5 +158,7 @@ def scan_fluid_liquidations(store,run_id:str)->dict[str,Any]:
       "vault_factory_total":total_vaults,"resolver_vault_count":len(vaults),
       "available_liquidation_swaps":len(swaps),"candidate_swaps":candidate_count,"dust_swaps":dust_count,"persisted_swaps":saved,
       "absorb_paths":sum(1 for x in swaps if bool(x[1][2])),
-      "execution_enabled":False,"broadcast":False,
-      "note":"Fluid swap resolver signals are not yet net-profit verified. Each candidate still needs token-price validation, exact transaction simulation, gas and MEV deduction."}
+      "execution_enabled":False,"broadcast":False,"gas_market":gas_market,
+      "collateral_verified_signals":candidate_count,
+      "collateral_unverified_signals":sum(1 for x in swaps if not x[0][2] and x[1][1]>0) - candidate_count,
+      "note":"Fluid resolver outputs receive token/price/collateral checks. This adapter still lacks borrower-level vault position discovery and exact absorb/buyCollateral transaction simulation; no signal is execution-qualified."}
