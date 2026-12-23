@@ -112,7 +112,7 @@ services:
       - key: CONTINUOUS_MORPHO_REFRESH_SECONDS
         value: "30"
       - key: AAVE_RECENT_WINDOW_BLOCKS
-        value: "3000000"
+        value: "9000"
       - key: AAVE_MAX_ACCOUNTS_PER_SCAN
         value: "50"
       - key: RNT_SCAN_INTERVAL_SECONDS

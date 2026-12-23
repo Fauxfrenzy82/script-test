@@ -125,7 +125,7 @@ def scan_compound_v3_liquidations(store, run_id: str) -> dict[str, Any]:
             cur.execute("SELECT cursor_block FROM compound_v3_scan_state WHERE market_key=%s",(market_key,))
             row=cur.fetchone()
             cursor=int(row[0]) if row else None
-        window=max(1000,min(20000,int(os.getenv("COMPOUND_V3_RECENT_WINDOW_BLOCKS","3000000"))))
+        window=max(1000,min(20000,int(os.getenv("COMPOUND_V3_RECENT_WINDOW_BLOCKS","9000"))))
         start=cursor+1 if cursor is not None else max(0,block-window+1)
         max_blocks=max(1000,min(50000,int(os.getenv("COMPOUND_V3_LOG_SCAN_MAX_BLOCKS","15000"))))
         end=min(block,start+max_blocks-1)

@@ -111,6 +111,8 @@ No generic DEX-cycle scanner or cross-chain scan is scheduled.
 
 ## 9.1 Multi-protocol discovery boundaries
 
+- Historical backfill note: the no-key public Polygon RPCs currently available to the worker rejected the 3-million-block log backfill (HTTP 400/403/429 or unavailable). The live scanner therefore uses a 9,000-block recent window and a larger per-cycle account recheck batch. This is not full historical borrower coverage; a reliable archive RPC or indexed borrower source is required to extend it safely.
+
 - **Aave V3:** the existing adapter indexes `Borrow` events, then re-reads health, reserves, oracle values and liquidity at a pinned Polygon block. The Borrow event topic is encoded with an explicit `0x` prefix; the previous encoding caused repeated RPC `invalid argument` failures and prevented borrower indexing.
 - **RNT Lend:** a separate Aave V3 fork. It has its own Pool (`0x67dC8037Db6309Dd5571D82c65F5f593F7da1505`), DataProvider (`0x5542ac41138f6a52a13c644f1db56bada71a4021`) and oracle (`0x9e313d8cda997dceea20bea444720702958cd0f3`). It must not be sent through the official Aave executor. Discovery only; separate security review required.
 - **Compound V3:** both Polygon USDC and USDT Comet markets are indexed. Liquidation uses `isLiquidatable`, `absorb` and `buyCollateral`; it is not Aave's `liquidationCall`. The scanner records debt/collateral and oracle-derived USD values, but does not yet quote `buyCollateral` or execute.

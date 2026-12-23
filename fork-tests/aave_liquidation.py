@@ -224,7 +224,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
         if not w3.eth.get_code(address,block_identifier=block):
             raise RuntimeError("Aave/Uniswap dependency has no bytecode: "+address)
     cursor=_get_cursor(store)
-    start,coverage_mode=_initial_scan_start(block,cursor,bool(os.getenv("AAVE_ARCHIVE_RPC_URL")),int(os.getenv("AAVE_RECENT_WINDOW_BLOCKS","3000000")))
+    start,coverage_mode=_initial_scan_start(block,cursor,bool(os.getenv("AAVE_ARCHIVE_RPC_URL")),int(os.getenv("AAVE_RECENT_WINDOW_BLOCKS","9000")))
     max_blocks=max(1000,min(100000,int(os.getenv("AAVE_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
     chunk=max(100,min(5000,int(os.getenv("AAVE_LOG_SCAN_CHUNK","1000"))))
