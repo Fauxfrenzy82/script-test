@@ -61,7 +61,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "dForce Lending": {"family":"dforce_isolated_money_market", "model":"market_specific_liquidation", "discovery":"deployment_and_abi_discovery"},
     "Folks Finance xChain": {"family":"cross_chain_lending", "model":"cross_chain_loan_health", "discovery":"cross_chain_deployment_discovery"},
     "RociFi": {"family":"credit_scored_lending", "model":"credit_and_collateral_specific", "discovery":"deployment_and_abi_discovery"},
-    "CREAM Lending": {"family":"compound_fork_candidate", "model":"comptroller_market_liquidation_unverified", "discovery":"deployment_and_abi_discovery"},
+    "CREAM Lending": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"existing_cream_comptroller_adapter"},
     "wefi": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
     "PWN": {"family":"peer_to_peer_collateral", "model":"loan_agreement_default_or_refinance", "discovery":"loan_expiry_default_discovery"},
     "WePiggy": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
@@ -105,7 +105,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
 VERIFIED_BORROWER_ADAPTERS = {
     "Aave V2": "aave_v2", "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
     "Compound V3": "compound_v3_comet", "Fluid Lending": "fluid_vault_resolver",
-    "Morpho Blue": "morpho_blue", "WePiggy": "compound_v2_comptroller",
+    "Morpho Blue": "morpho_blue", "WePiggy": "compound_v2_comptroller", "CREAM Lending": "compound_v2_comptroller",
 }
 DDL = """
 CREATE TABLE IF NOT EXISTS protocol_catalog (
