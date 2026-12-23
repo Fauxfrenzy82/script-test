@@ -9,25 +9,35 @@ from execution_policy import (
 
 
 class PolygonExecutionPolicyTests(unittest.TestCase):
-    def test_no_fixed_ceiling_is_the_default(self):
+    def test_default_ceiling_is_300_gwei(self):
         with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(max_gas_price_wei(), MAX_POLYGON_GAS_PRICE_WEI)
+            self.assertEqual(MAX_POLYGON_GAS_PRICE_WEI, 300_000_000_000)
+            self.assertEqual(max_gas_price_wei(), 300_000_000_000)
 
-    def test_legacy_ceiling_environment_variable_is_ignored(self):
-        with patch.dict("os.environ", {"MORPHO_MAX_GAS_PRICE_WEI": "300000000000"}, clear=True):
-            self.assertEqual(max_gas_price_wei(), MAX_POLYGON_GAS_PRICE_WEI)
-            self.assertTrue(gas_price_within_cap(900_000_000_000))
+    def test_environment_can_tighten_but_never_raise_the_ceiling(self):
+        with patch.dict("os.environ", {"MORPHO_MAX_GAS_PRICE_WEI": "200000000000"}, clear=True):
+            self.assertEqual(max_gas_price_wei(), 200_000_000_000)
+            self.assertTrue(gas_price_within_cap(200_000_000_000))
+            self.assertFalse(gas_price_within_cap(200_000_000_001))
+        with patch.dict("os.environ", {"MORPHO_MAX_GAS_PRICE_WEI": "900000000000"}, clear=True):
+            self.assertEqual(max_gas_price_wei(), 300_000_000_000)
+            self.assertFalse(gas_price_within_cap(900_000_000_000))
+
+    def test_exact_300_gwei_is_allowed_but_one_wei_over_is_blocked(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertTrue(gas_price_within_cap(300_000_000_000))
+            self.assertFalse(gas_price_within_cap(300_000_000_001))
 
     def test_zero_or_negative_fee_quote_is_invalid(self):
         self.assertFalse(gas_price_within_cap(0))
         self.assertFalse(gas_price_within_cap(-1))
 
-    def test_positive_fee_quote_has_no_fixed_ceiling(self):
-        self.assertTrue(gas_price_within_cap(300_000_000_000))
-        self.assertTrue(gas_price_within_cap(300_000_000_001))
-        self.assertTrue(gas_price_within_cap(5_000_000_000_000))
+    def test_zero_configured_cap_disables_execution(self):
+        with patch.dict("os.environ", {"MORPHO_MAX_GAS_PRICE_WEI": "0"}, clear=True):
+            self.assertEqual(max_gas_price_wei(), 0)
+            self.assertFalse(gas_price_within_cap(1))
 
-    def test_legacy_invalid_environment_value_is_ignored(self):
+    def test_invalid_environment_value_falls_back_to_hard_ceiling(self):
         with patch.dict("os.environ", {"MORPHO_MAX_GAS_PRICE_WEI": "not-a-number"}, clear=True):
             self.assertEqual(max_gas_price_wei(), MAX_POLYGON_GAS_PRICE_WEI)
 
