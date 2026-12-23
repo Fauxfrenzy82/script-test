@@ -6,7 +6,7 @@ export const runtime = 'nodejs';
 export async function GET() {
   try {
     const sql = db();
-    const [runs, catalogue, sims, economics, rpc, latest, lastCompletedRun] = await Promise.all([
+    const [runs, rpc, latest, lastCompletedRun] = await Promise.all([
       sql.unsafe(`
         SELECT count(*)::int AS total,
                count(*) FILTER (WHERE status='completed')::int AS completed,
@@ -18,36 +18,6 @@ export async function GET() {
                min(started_at) AS first_started
         FROM research_runs
         WHERE config_public->>'ACTIVE_CHAIN'='polygon'
-      `),
-      sql.unsafe(`
-        SELECT count(*)::int AS observations,
-               count(DISTINCT (source,product_id))::int AS distinct_source_products,
-               count(DISTINCT product_id)::int AS distinct_product_ids,
-               count(DISTINCT source)::int AS sources,
-               count(*) FILTER (WHERE tvl_usd IS NULL)::int AS tvl_missing,
-               count(*) FILTER (WHERE tvl_usd=0)::int AS tvl_zero,
-               count(*) FILTER (WHERE tvl_usd>0)::int AS tvl_positive,
-               count(*) FILTER (WHERE status ILIKE '%eol%' OR status ILIKE '%end%')::int AS marked_ended
-        FROM protocol_observations
-        WHERE chain_key='polygon'
-      `),
-      sql.unsafe(`
-        SELECT count(*)::int AS total,
-               count(*) FILTER (WHERE outcome='passed')::int AS passed,
-               count(*) FILTER (WHERE outcome='passed_no_candidate')::int AS passed_no_candidate,
-               count(*) FILTER (WHERE outcome='failed')::int AS failed,
-               count(*) FILTER (WHERE outcome='error')::int AS errors,
-               count(*) FILTER (WHERE outcome='skipped')::int AS skipped
-        FROM simulation_results
-        WHERE chain_key='polygon'
-      `),
-      sql.unsafe(`
-        SELECT estimate_id, opportunity_key, chain_key, protocol, gross_revenue_usd,
-               gas_cost_usd, net_profit_usd, evidence_grade, observed_at, assumptions
-        FROM economic_estimates
-        WHERE chain_key='polygon'
-        ORDER BY observed_at DESC
-        LIMIT 5
       `),
       sql.unsafe(`
         SELECT DISTINCT ON (chain_key) chain_key, expected_chain_id, actual_chain_id,
@@ -81,17 +51,12 @@ export async function GET() {
       generatedAt: new Date().toISOString(),
       scope: { chain: 'polygon', chainId: 137 },
       runs: runs[0],
-      catalogue: catalogue[0],
-      simulations: sims[0],
-      economics,
       rpc,
       latestRun: latest[0] ?? null,
       lastCompletedRun: lastCompletedRun[0] ?? null,
       interpretation: {
-        protocolObservationsAreSnapshots: true,
-        distinctProductCountIsNotDiscoveryCount: true,
-        tvlIsNotPoolDepth: true,
-        forkPassIsNotProfitability: true,
+        researchRunsAreNotExecutionAttempts: true,
+        rpcReachabilityIsNotResearchCompletion: true,
         crossChainSourcesExcluded: true,
       },
     });
