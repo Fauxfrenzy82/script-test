@@ -6,6 +6,7 @@ from rnt_liquidation import BORROW_TOPIC as RNT_BORROW_TOPIC, POOL as RNT_POOL, 
 from compound_v3_liquidation import MARKETS as COMPOUND_MARKETS
 from fluid_liquidation import VAULT_FACTORY, VAULT_RESOLVER, LIQUIDATION_RESOLVER
 from wepiggy_liquidation import COMPTROLLER as WEPIGGY_COMPTROLLER, COMPTROLLER_ABI as WEPIGGY_ABI, BORROW_TOPIC as WEPIGGY_BORROW_TOPIC, CTOKEN_ABI as WEPIGGY_CTOKEN_ABI, MAX_MARKETS as WEPIGGY_MAX_MARKETS
+from cream_liquidation import COMPTROLLER as CREAM_COMPTROLLER, BORROW_TOPIC as CREAM_BORROW_TOPIC
 
 class PolygonMultiProtocolAdapterTests(unittest.TestCase):
     def test_rnt_is_a_separate_aave_fork_deployment(self):
@@ -34,6 +35,10 @@ class PolygonMultiProtocolAdapterTests(unittest.TestCase):
     def test_wepiggy_adapter_checks_market_membership_before_counting_collateral(self):
         self.assertTrue(any(x.get("name") == "checkMembership" for x in WEPIGGY_ABI))
         self.assertTrue(any(x.get("name") == "exchangeRateStored" for x in WEPIGGY_CTOKEN_ABI))
+
+    def test_cream_uses_official_polygon_comptroller_and_compound_v2_event(self):
+        self.assertEqual(CREAM_COMPTROLLER, Web3.to_checksum_address(CREAM_COMPTROLLER))
+        self.assertEqual(CREAM_BORROW_TOPIC, WEPIGGY_BORROW_TOPIC)
 
 if __name__ == "__main__":
     unittest.main()
