@@ -43,6 +43,15 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
         self.assertNotIn('"morpho_planner": _morpho_planner_layer',inspect.getsource(runner.scheduler))
         self.assertIn('"morpho_planner"',inspect.getsource(runner._scheduled_run))
 
+    def test_beefy_harvest_discovery_is_disabled_by_default(self):
+        with patch.dict("os.environ", {}, clear=True):
+            with patch.object(runner, "scan_polygon_beefy_harvests") as scan:
+                result = runner._permissionless_harvest_layer("test-run", "polygon")
+        scan.assert_not_called()
+        self.assertTrue(result["skipped"])
+        self.assertEqual(result["status"], "disabled_by_scope")
+        self.assertFalse(result["broadcast"])
+
     def test_aave_liquidation_discovery_has_independent_two_minute_schedule(self):
         self.assertIn("aave_liquidations", runner.SCHEDULE)
         self.assertEqual(runner.SCHEDULE["aave_liquidations"], 300)
