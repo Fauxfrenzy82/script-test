@@ -15,7 +15,7 @@ from typing import Any
 
 from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
-from polygon_rpc import connect_polygon_web3, polygon_rpc_urls, PUBLIC_POLYGON_ARCHIVE_RPCS
+from polygon_rpc import connect_polygon_web3, polygon_rpc_urls
 from collectors import http_json
 
 CHAIN_ID = 137
@@ -210,10 +210,7 @@ def _scan_borrower_logs(start: int, end: int, chunk: int):
                 logs=candidate.eth.get_logs({"address":POOL,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
                 borrowers.update(_borrowers_from_logs(logs))
                 if hi < scan_end:
-                    if url in PUBLIC_POLYGON_ARCHIVE_RPCS:
-                        time.sleep(60.0)  # 25 RU/query; two Aave lanes share the 60 RU/min keyless budget.
-                    else:
-                        time.sleep(max(0.05, float(os.getenv("AAVE_V2_RPC_LOG_DELAY_SECONDS", "1.0"))))
+                    time.sleep(max(0.05, float(os.getenv("AAVE_V2_RPC_LOG_DELAY_SECONDS", "1.0"))))
             return candidate,borrowers,url,scan_end,provider_block
         except Exception as exc:
             errors.append(url+": "+type(exc).__name__+": "+redact_secrets(exc)[:160])
@@ -233,7 +230,7 @@ def scan_aave_v2_liquidations(store, run_id: str) -> dict[str, Any]:
     for address in (POOL,DATA_PROVIDER,ORACLE,UNISWAP_QUOTER):
         if not w3.eth.get_code(address,block_identifier=block):
             raise RuntimeError("Aave V2/Uniswap dependency has no bytecode: "+address)
-    archive_available = bool(os.getenv("AAVE_ARCHIVE_RPC_URL")) or bool(PUBLIC_POLYGON_ARCHIVE_RPCS)
+    archive_available = bool(os.getenv("AAVE_ARCHIVE_RPC_URL"))
     recent_window = int(os.getenv("AAVE_V2_RECENT_WINDOW_BLOCKS","9000"))
     cursor=_get_cursor(store)
     # If an earlier run used only the recent window, move its checkpoint back
@@ -247,7 +244,7 @@ def scan_aave_v2_liquidations(store, run_id: str) -> dict[str, Any]:
     start,coverage_mode=_initial_scan_start(block,cursor,archive_available,recent_window)
     max_blocks=max(1000,min(100000,int(os.getenv("AAVE_V2_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
-    chunk=max(100,min(10000,int(os.getenv("AAVE_V2_LOG_SCAN_CHUNK","10000"))))
+    chunk=max(100,min(5000,int(os.getenv("AAVE_V2_LOG_SCAN_CHUNK","1000"))))
     w3,borrowers,rpc_source,end,block=_scan_borrower_logs(start,end,chunk)
     with store.connect() as conn:
         for borrower in borrowers:
@@ -310,5 +307,5 @@ def scan_aave_v2_liquidations(store, run_id: str) -> dict[str, Any]:
       "accounts_checked":len(checked),"indexed_borrower_total":len(due_borrowers),"candidate_pairs":len(all_results),
       "positive_estimates":sum(1 for x in all_results if x["status"]=="indicative_positive" and Decimal(x["net_profit_usd"])>=min_profit),
       "execution_enabled":False,"broadcast":False,"rpc_source":rpc_source,
-      "coverage":coverage_mode,"historical_backfill_available":(bool(os.getenv("AAVE_ARCHIVE_RPC_URL")) or bool(PUBLIC_POLYGON_ARCHIVE_RPCS)),
+      "coverage":coverage_mode,"historical_backfill_available":bool(os.getenv("AAVE_ARCHIVE_RPC_URL")),
       "min_net_profit_usd":"0; strictly positive net required"}
