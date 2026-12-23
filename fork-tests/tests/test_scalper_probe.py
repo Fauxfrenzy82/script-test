@@ -2,6 +2,7 @@ import unittest
 from decimal import Decimal
 
 from scalper_probe import dynamic_notionals, _select_best_route_candidates
+from opportunity_engine import _cycles
 
 
 class ScalperProbeTests(unittest.TestCase):
@@ -22,6 +23,16 @@ class ScalperProbeTests(unittest.TestCase):
         ]
         selected = _select_best_route_candidates(rows)
         self.assertEqual({row[0] for row in selected}, {"large", "other"})
+
+    def test_fast_mode_excludes_three_hop_cycles(self):
+        pools = [
+            {"address":"p1","token0":"a","token1":"b"},
+            {"address":"p2","token0":"b","token1":"a"},
+            {"address":"p3","token0":"b","token1":"c"},
+            {"address":"p4","token0":"c","token1":"a"},
+        ]
+        cycles = _cycles(pools, 100, max_hops=2)
+        self.assertTrue(all(len(hops) <= 2 for _, hops in cycles))
 
     def test_zero_balance_has_no_trade_sizes(self):
         self.assertEqual(dynamic_notionals(Decimal("0")), [])

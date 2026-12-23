@@ -496,7 +496,8 @@ def collect_market_discovery(store, run_id, chain_key="polygon"):
     min_tx=int(os.getenv("POOL_MIN_TRANSACTIONS_24H","100"))
     # Two pages broaden the pool universe without turning the public API into a high-rate dependency.
     page_count=max(1,min(5,int(os.getenv("GECKO_TERMINAL_PAGES","2"))))
-    endpoints=[BASE+f"/pools?page={page}&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"
+    disable_gecko=os.getenv("KRATOS_SCALPER_DISABLE_GECKO_TERMINAL","false").strip().lower() in ("1","true","yes","on")
+    endpoints=[] if disable_gecko else [BASE+f"/pools?page={page}&sort=h24_volume_usd_desc&include=base_token,quote_token,dex"
                for page in range(1,page_count+1)]
     all_rows=[]; snapshots=[]; errors=[]
     for endpoint in endpoints:

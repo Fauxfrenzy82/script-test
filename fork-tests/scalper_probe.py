@@ -251,9 +251,12 @@ def _run_cycle(store, log, state, lock, trigger_mode: str, block_number: int | N
         if not notionals:
             raise RuntimeError("paper balance depleted; no further notional sizes are possible")
         os.environ["OPPORTUNITY_NOTIONALS_USD"] = ",".join(format(x, "f") for x in notionals)
-        os.environ["OPPORTUNITY_MAX_POOLS"] = os.getenv("KRATOS_SCALPER_MAX_POOLS", "25")
-        os.environ["OPPORTUNITY_MAX_CYCLES"] = os.getenv("KRATOS_SCALPER_MAX_CYCLES", "150")
-        os.environ["OPPORTUNITY_MAX_RESULTS"] = os.getenv("KRATOS_SCALPER_MAX_RESULTS", "30")
+        os.environ["OPPORTUNITY_MAX_POOLS"] = os.getenv("KRATOS_SCALPER_MAX_POOLS", "15")
+        os.environ["OPPORTUNITY_MAX_CYCLES"] = os.getenv("KRATOS_SCALPER_MAX_CYCLES", "30")
+        os.environ["OPPORTUNITY_MAX_HOPS"] = os.getenv("KRATOS_SCALPER_MAX_HOPS", "2")
+        os.environ["OPPORTUNITY_MAX_RESULTS"] = os.getenv("KRATOS_SCALPER_MAX_RESULTS", "20")
+        os.environ["POOL_MAX_CONTRACT_VERIFICATIONS"] = os.getenv("KRATOS_SCALPER_MAX_VERIFICATIONS", "25")
+        os.environ["KRATOS_SCALPER_DISABLE_GECKO_TERMINAL"] = os.getenv("KRATOS_SCALPER_DISABLE_GECKO_TERMINAL", "true")
         os.environ["OPPORTUNITY_MIN_POOL_TVL_USD"] = os.getenv("KRATOS_SCALPER_MIN_POOL_TVL_USD", "250")
         os.environ["OPPORTUNITY_MIN_POOL_VOLUME_24H_USD"] = os.getenv("KRATOS_SCALPER_MIN_POOL_VOLUME_USD", "100")
         os.environ["OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H"] = os.getenv("KRATOS_SCALPER_MIN_POOL_TX_24H", "3")
@@ -392,7 +395,7 @@ def run_scalper_probe(store, log, state, lock) -> None:
     )
     watcher_thread = threading.Thread(target=watcher.run, daemon=True, name="scalper-polygon-newheads")
     watcher_thread.start()
-    scan_interval = max(5, int(os.getenv("KRATOS_SCALPER_SCAN_INTERVAL_SECONDS", "12")))
+    scan_interval = max(5, int(os.getenv("KRATOS_SCALPER_SCAN_INTERVAL_SECONDS", "8")))
     discovery_interval = max(60, int(os.getenv("KRATOS_SCALPER_DISCOVERY_INTERVAL_SECONDS", "180")))
     last_scan = 0.0
     last_discovery = 0.0

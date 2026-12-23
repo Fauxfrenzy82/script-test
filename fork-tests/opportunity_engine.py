@@ -351,7 +351,7 @@ def _security_grade(addresses, security):
     return checks
 
 
-def _cycles(pools, max_cycles):
+def _cycles(pools, max_cycles, max_hops=3):
     adjacency = defaultdict(list)
     for pool in pools:
         adjacency[pool["token0"]].append((pool, pool["token1"]))
@@ -371,6 +371,8 @@ def _cycles(pools, max_cycles):
                     cycles.append((start, [(p1, mid), (p2, start)]))
                     if len(cycles) >= max_cycles:
                         return cycles
+    if int(max_hops) < 3:
+        return cycles
     # Three-pool triangular cycles; no pool may repeat within a cycle.
     for start, first_edges in adjacency.items():
         for p1, mid in first_edges:
@@ -463,7 +465,8 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
         notional_values = sorted(set(x for x in notional_values if math.isfinite(x) and 0.001 <= x <= 1000))
         if not notional_values:
             notional_values = list(DEFAULT_NOTIONALS_USD)
-        cycles = _cycles(pools, max(1, min(5000, int(os.getenv("OPPORTUNITY_MAX_CYCLES", "180")))))
+        cycles = _cycles(pools, max(1, min(5000, int(os.getenv("OPPORTUNITY_MAX_CYCLES", "180")))),
+                         max_hops=max(2, min(3, int(os.getenv("OPPORTUNITY_MAX_HOPS", "3")))))
         quote_cache, observations = {}, []
         max_results = max(1, min(200, int(os.getenv("OPPORTUNITY_MAX_RESULTS", "100"))))
         for start_token, hops in cycles:
