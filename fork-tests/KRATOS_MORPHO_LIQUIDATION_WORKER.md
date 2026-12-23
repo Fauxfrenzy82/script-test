@@ -17,6 +17,13 @@
 - Exact simulation/execution checks existing plans every 15 seconds by default.
 - Each lane has its own lock. A slow market/borrower pagination pass cannot prevent new plans from being generated.
 
+## Evidence retention
+
+- Research runs and domain tables retain the underlying scan and plan history.
+- Routine scheduled-layer summary artifacts are sampled at five-minute intervals per layer; failures are retained immediately.
+- Morpho planner artifacts are content-deduplicated so unchanged per-block evaluations do not create a new evidence object.
+- Identical empty Merkl claim checks are heartbeated at most every five minutes; identical reward summaries deduplicate by content.
+
 ## Execution path
 
 When `KRATOS_MORPHO_EXECUTION_ENABLED=true`, the worker:
