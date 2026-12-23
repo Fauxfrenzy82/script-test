@@ -133,10 +133,7 @@ def scan_wepiggy_liquidations(store, run_id: str) -> dict[str, Any]:
         return {"ok":True,"skipped":True,"reason":"WePiggy adapter is Polygon-only","broadcast":False}
     with store.connect() as conn:
         conn.execute(DDL)
-    w3=Web3(Web3.HTTPProvider(polygon_rpc_urls()[0],request_kwargs={"timeout":20}))
-    w3.middleware_onion.inject(ExtraDataToPOAMiddleware,layer=0)
-    if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID:
-        raise RuntimeError("Polygon RPC unavailable or wrong chain")
+    w3, rpc_probe = connect_polygon_web3(timeout=20,require_code=(COMPTROLLER,))
     block=int(w3.eth.block_number)
     if not w3.eth.get_code(COMPTROLLER,block_identifier=block):
         raise RuntimeError("WePiggy Comptroller has no Polygon bytecode")
@@ -168,6 +165,10 @@ def scan_wepiggy_liquidations(store, run_id: str) -> dict[str, Any]:
     start=max(START_BLOCK,block-RECENT_WINDOW) if cursor is None else cursor+1
     end=min(block,start+max(CHUNK, int(os.getenv("WEPIGGY_MAX_BLOCKS_PER_SCAN","25000")))-1)
     w3,borrowers,rpc_source,scanned_to,provider_block=_connect(start,end,[x["market"] for x in markets])
+    block=min(block,provider_block)
+    comptroller=w3.eth.contract(address=COMPTROLLER,abi=COMPTROLLER_ABI)
+    oracle=w3.eth.contract(address=oracle_address,abi=ORACLE_ABI)
+    for item in markets: item["contract"]=w3.eth.contract(address=item["market"],abi=CTOKEN_ABI)
     if scanned_to>=start: _set_cursor(store,scanned_to)
     with store.connect() as conn:
         for borrower in borrowers:
@@ -181,7 +182,10 @@ def scan_wepiggy_liquidations(store, run_id: str) -> dict[str, Any]:
     gas_market=polygon_gas_market(w3,pol_usd,block="pending")
     checked=0
     candidates=0
-    for borrower in sorted(borrowers)[:MAX_BORROWERS]:
+    with store.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT borrower_address FROM wepiggy_borrowers ORDER BY last_checked_at NULLS FIRST,last_seen_block DESC LIMIT %s",(MAX_BORROWERS,))
+        due_borrowers=[Web3.to_checksum_address(row[0]) for row in cur.fetchall()]
+    for borrower in due_borrowers:
         account=comptroller.functions.getAccountLiquidity(borrower).call(block_identifier=block)
         shortfall=int(account[2])
         if shortfall<=0: continue
@@ -194,9 +198,10 @@ def scan_wepiggy_liquidations(store, run_id: str) -> dict[str, Any]:
             ctoken_balance=int(market.functions.balanceOf(borrower).call(block_identifier=block))
             if borrow>0:
                 price=int(oracle.functions.getUnderlyingPrice(item["market"]).call(block_identifier=block))
-                debt_usd=Decimal(borrow)*Decimal(price)/Decimal(10**36)
-                debts.append({**item,"balance":borrow,"price":price,"usd":debt_usd})
-            if ctoken_balance>0:
+                if price>0:
+                    debt_usd=Decimal(borrow)*Decimal(price)/Decimal(10**36)
+                    debts.append({**item,"balance":borrow,"price":price,"usd":debt_usd})
+            if ctoken_balance>0 and bool(comptroller.functions.checkMembership(borrower,item["market"]).call(block_identifier=block)):
                 exchange_rate=int(market.functions.exchangeRateStored().call(block_identifier=block))
                 underlying_raw=ctoken_balance*exchange_rate//10**18
                 price=int(oracle.functions.getUnderlyingPrice(item["market"]).call(block_identifier=block))
@@ -208,8 +213,9 @@ def scan_wepiggy_liquidations(store, run_id: str) -> dict[str, Any]:
                     block_number=block,source="wepiggy_comptroller_oracle",
                     oracle_address=oracle_address,oracle_price_raw=price,oracle_code_present=True,
                     require_usd_price=True)
-                collaterals.append({**item,"balance":underlying_raw,"price":price,"usd":collateral_usd,
-                                    "collateral_check":collateral_check})
+                if collateral_check.get("status")=="verified_collateral":
+                    collaterals.append({**item,"balance":underlying_raw,"price":price,"usd":collateral_usd,
+                                        "collateral_check":collateral_check})
         if not debts or not collaterals: continue
         for debt in debts:
             for collateral in collaterals:
