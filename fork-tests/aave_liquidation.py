@@ -17,6 +17,7 @@ from web3 import Web3
 from web3.middleware import ExtraDataToPOAMiddleware
 from polygon_rpc import connect_polygon_web3, polygon_rpc_urls
 from collectors import http_json
+from position_economics import collateral_snapshot, polygon_gas_market, gas_cost_usd
 
 CHAIN_ID = 137
 POOL = Web3.to_checksum_address("0x794a61358D6845594F94dc1DB02A252b5b4814aD")
@@ -126,7 +127,7 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
         variable_debt=int(user_data[2])
         collateral_enabled=bool(user_data[8])
         if current_a > 0 and collateral_enabled:
-            balances.append({"asset":reserve,"balance":current_a,"kind":"collateral"})
+            balances.append({"asset":reserve,"balance":current_a,"kind":"collateral","enabled":collateral_enabled})
         if stable_debt+variable_debt > 0:
             balances.append({"asset":reserve,"balance":stable_debt+variable_debt,"kind":"debt"})
     collaterals=[x for x in balances if x["kind"]=="collateral"]
@@ -155,6 +156,15 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
             collateral_price=int(oracle.functions.getAssetPrice(collateral_asset).call(block_identifier=block))
             if collateral_price<=0 or liquidation_bonus_bps<=10_000:
                 continue
+            collateral_check=collateral_snapshot(
+                token_address=collateral_asset,balance_raw=collateral["balance"],
+                decimals=collateral_decimals,price_usd=Decimal(collateral_price)/Decimal(10**8),
+                enabled=bool(collateral.get("enabled",True)),
+                token_code_present=bool(w3.eth.get_code(collateral_asset,block_identifier=block)),
+                block_number=block,source="protocol reserve configuration + protocol oracle",
+            )
+            if not collateral_check["verified"]:
+                continue
             collateral_estimate=(debt_to_cover*debt_price*(10**collateral_decimals)*liquidation_bonus_bps//
                 (collateral_price*(10**debt_decimals)*10_000))
             collateral_estimate=min(collateral_estimate,collateral["balance"])
@@ -176,16 +186,23 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
             gross_debt=quoted-debt_to_cover-premium
             debt_usd=Decimal(debt_price)/Decimal(10**8)
             gross_usd=Decimal(gross_debt)/Decimal(10**debt_decimals)*debt_usd
-            gas_units=max(450_000,int(quote_gas or 0)+300_000)
-            gas_usd=(Decimal(gas_price)*gas_units/Decimal(10**18))*pol_usd
+            gas_units=int(quote_gas or 0)
+            if gas_units<=0:
+                continue
+            gas_detail=gas_cost_usd(gas_units,gas_market)
+            gas_usd=Decimal(gas_detail["gas_cost_usd"])
             net_usd=gross_usd-gas_usd
             results.append({
               "borrower":borrower,"debt_asset":debt_asset,"collateral_asset":collateral_asset,
               "health_factor":health_factor,"debt_balance":debt["balance"],"collateral_balance":collateral["balance"],
               "debt_to_cover":debt_to_cover,"collateral_estimate":collateral_estimate,"quoted_output":quoted,"uniswap_fee":best_fee,
               "flash_premium_bps":premium_bps,"liquidation_bonus_bps":liquidation_bonus_bps,
+              "collateral_check":collateral_check,
               "gross_profit_usd":str(gross_usd),"gas_cost_usd":str(gas_usd),"net_profit_usd":str(net_usd),
-              "gas_units_estimate":gas_units,"status":"indicative_positive" if net_usd>0 else "negative_after_costs",
+              "gas_units_estimate":gas_units,"gas_market":gas_market,"gas_detail":gas_detail,
+              "gas_estimate_scope":"Uniswap Quoter eth_call only; excludes liquidation, flashloan callback and final swap transaction overhead",
+              "gas_lower_bound":True,"gas_simulation_complete":False,
+              "status":"gas_unverified",
               "block":block,"quote_fees_tested":[100,500,3000,10000],
               "warning":"Aave liquidation close-factor, collateral cap, bonus rounding and exact router simulation must be revalidated in the executor eth_call."
             })
@@ -264,7 +281,6 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     _set_cursor(store,end)
     reserve_rows=data.functions.getAllReservesTokens().call(block_identifier=block)
     reserves=[Web3.to_checksum_address(row[1]) for row in reserve_rows]
-    gas_price=int(w3.eth.gas_price)
     price_payload={}
     try:
         price_payload=http_json("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=12)
@@ -273,7 +289,9 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
     pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
     if pol_usd<=0:
         raise RuntimeError("Current POL/USD price unavailable; cannot value Aave gas")
-    max_accounts=max(1,min(50,int(os.getenv("AAVE_MAX_ACCOUNTS_PER_SCAN","50"))))
+    gas_market=polygon_gas_market(w3,pol_usd)
+    gas_price=int(gas_market["effective_gas_price_wei"])
+    max_accounts=max(1,min(500,int(os.getenv("AAVE_MAX_ACCOUNTS_PER_SCAN","250"))))
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT borrower_address FROM aave_borrowers ORDER BY last_checked_at NULLS FIRST,last_seen_block DESC LIMIT %s",(max_accounts,))
         due_borrowers=[Web3.to_checksum_address(row[0]) for row in cur.fetchall()]
