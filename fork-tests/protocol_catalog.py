@@ -64,7 +64,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "CREAM Lending": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"existing_cream_comptroller_adapter"},
     "wefi": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
     "PWN": {"family":"peer_to_peer_collateral", "model":"loan_agreement_default_or_refinance", "discovery":"loan_expiry_default_discovery"},
-    "WePiggy": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
+    "WePiggy": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"existing_wepiggy_comptroller_adapter"},
     "dForce": {"family":"dforce_isolated_money_market", "model":"market_specific_liquidation", "discovery":"deployment_and_abi_discovery"},
     "MonoLend": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
     "Fuji Finance": {"family":"lending_aggregator", "model":"underlying_protocol_liquidations", "discovery":"underlying_protocol_attribution"},
