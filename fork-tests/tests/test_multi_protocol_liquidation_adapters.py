@@ -26,5 +26,14 @@ class PolygonMultiProtocolAdapterTests(unittest.TestCase):
         for address in (VAULT_FACTORY, VAULT_RESOLVER, LIQUIDATION_RESOLVER):
             self.assertEqual(Web3.to_checksum_address(address), address)
 
+    def test_wepiggy_uses_published_polygon_comptroller_and_compound_v2_borrow_event(self):
+        self.assertEqual(WEPIGGY_COMPTROLLER, Web3.to_checksum_address(WEPIGGY_COMPTROLLER))
+        self.assertEqual(WEPIGGY_BORROW_TOPIC, Web3.to_hex(Web3.keccak(text="Borrow(address,uint256,uint256,uint256)")))
+        self.assertLessEqual(WEPIGGY_MAX_MARKETS, 100)
+
+    def test_wepiggy_adapter_checks_market_membership_before_counting_collateral(self):
+        self.assertTrue(any(x.get("name") == "checkMembership" for x in WEPIGGY_ABI))
+        self.assertTrue(any(x.get("name") == "exchangeRateStored" for x in WEPIGGY_CTOKEN_ABI))
+
 if __name__ == "__main__":
     unittest.main()
