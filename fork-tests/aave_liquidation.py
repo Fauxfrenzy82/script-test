@@ -210,7 +210,7 @@ def _scan_borrower_logs(start: int, end: int, chunk: int):
                 logs=candidate.eth.get_logs({"address":POOL,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
                 borrowers.update(_borrowers_from_logs(logs))
                 default_delay = 60.0 if url in PUBLIC_POLYGON_ARCHIVE_RPCS else 1.0
-                time.sleep(max(0.05, float(os.getenv("POLYGON_RPC_LOG_DELAY_SECONDS", str(default_delay))))
+                time.sleep(max(0.05, float(os.getenv("POLYGON_RPC_LOG_DELAY_SECONDS", str(default_delay)))))
             return candidate,borrowers,url,scan_end,provider_block
         except Exception as exc:
             errors.append(url+": "+type(exc).__name__+": "+redact_secrets(exc)[:160])
