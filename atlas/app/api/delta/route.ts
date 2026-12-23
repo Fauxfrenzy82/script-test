@@ -30,6 +30,7 @@ export async function GET() {
                source,chain_key,product_id,payload_sha256
         FROM protocol_observations,pair
         WHERE run_id=pair.current_run AND chain_key='polygon'
+          AND source IN ('morpho-blue-market','morpho-polygon-contracts','defillama-polygon-lending','kratos-live-scan','gas-intelligence')
         ORDER BY source,COALESCE(chain_key,''),COALESCE(product_id,''),observed_at DESC
       ),
       prior_obs AS (
@@ -37,6 +38,7 @@ export async function GET() {
                source,chain_key,product_id,payload_sha256
         FROM protocol_observations,pair
         WHERE run_id=pair.prior_run AND chain_key='polygon'
+          AND source IN ('morpho-blue-market','morpho-polygon-contracts','defillama-polygon-lending','kratos-live-scan','gas-intelligence')
         ORDER BY source,COALESCE(chain_key,''),COALESCE(product_id,''),observed_at DESC
       ),
       joined AS (
@@ -67,6 +69,7 @@ export async function GET() {
              max(observed_at) AS last_observed
       FROM protocol_observations
       WHERE chain_key='polygon'
+        AND source IN ('morpho-blue-market','morpho-polygon-contracts','defillama-polygon-lending','kratos-live-scan','gas-intelligence')
       GROUP BY source
       ORDER BY source
     `);
