@@ -143,7 +143,7 @@ def _connect(start,end,borrowables):
    if not w3.is_connected() or int(w3.eth.chain_id)!=CHAIN_ID: continue
    found=set()
    scan_end=min(end,int(w3.eth.block_number))
-   for borrowable,pair in borrowables:
+   for index,(borrowable,pair) in enumerate(borrowables,1):
     for lo in range(start,scan_end+1,CHUNK):
      hi=min(scan_end,lo+CHUNK-1)
      logs=w3.eth.get_logs({"address":borrowable,"fromBlock":lo,"toBlock":hi,"topics":[BORROW_TOPIC]})
@@ -153,6 +153,8 @@ def _connect(start,end,borrowables):
       borrower=Web3.to_checksum_address("0x"+bytes(topics[2])[-20:].hex())
       if int(borrower,16): found.add((borrower,pair))
      if hi<scan_end: time.sleep(max(0.0,float(os.getenv("IMPERMAX_LOG_DELAY_SECONDS","0.04"))))
+    if index % 5 == 0 or index == len(borrowables):
+     print(f"[impermax] borrowable log progress={index}/{len(borrowables)} borrowers={len(found)} blocks={start}-{scan_end}",flush=True)
    return w3,found,url,scan_end,int(w3.eth.block_number)
   except Exception as exc:
    errors.append(type(exc).__name__+": "+str(exc)[:140])
@@ -222,7 +224,7 @@ def scan_impermax_liquidations(store,run_id):
  if not pools: raise RuntimeError("Impermax Factory has no initialized, internally consistent lending pools")
  cursor=_cursor(store)
  start=max(START_BLOCK,block-RECENT_WINDOW) if cursor is None else cursor+1
- end=min(block,start+max(CHUNK,int(os.getenv("IMPERMAX_MAX_BLOCKS_PER_SCAN","25000")))-1)
+ end=min(block,start+max(CHUNK,int(os.getenv("IMPERMAX_MAX_BLOCKS_PER_SCAN","5000")))-1)
  borrowables=[]
  for pool in pools:
   for key in ("borrowable0","borrowable1"):
@@ -232,6 +234,7 @@ def scan_impermax_liquidations(store,run_id):
      borrowables.append((pool[key],pool["pair"]))
    except Exception:
     continue
+ print(f"[impermax] registry pools={len(pools)} active_borrowables={len(borrowables)} scan_window={start}-{end}",flush=True)
  w3,borrower_pairs,rpc_source,scanned_to,provider_block=_connect(start,end,borrowables)
  block=min(block,provider_block)
  if scanned_to>=start: _set_cursor(store,scanned_to)
