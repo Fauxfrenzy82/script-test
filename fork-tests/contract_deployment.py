@@ -213,7 +213,7 @@ def _existing_verified_deployment(store, kind, w3):
         try:
             legacy_value = w3.eth.call({"to":address,"data":selector})
             if len(legacy_value) >= 32 and int.from_bytes(legacy_value[-32:],"big") > 0:
-                return None  # Explicit confirmed deployment may install uncapped V2.
+                return None  # V2 may be installed explicitly; worker execution remains capped at 300 Gwei.
         except Exception:
             pass
     return {"ok":True,"status":"already_verified","contract":TARGETS[kind]["contract"],
