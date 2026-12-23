@@ -1,7 +1,7 @@
 import unittest
 from web3 import Web3
 
-from aave_v2_liquidation import DATA_ABI, POOL_ABI, (
+from aave_v2_liquidation import (DATA_ABI, POOL_ABI,
     CHAIN_ID, POOL, DATA_PROVIDER, ORACLE, POLYGON_START_BLOCK, BORROW_TOPIC,
     _initial_scan_start,
 )
