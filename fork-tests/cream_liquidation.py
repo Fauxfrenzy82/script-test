@@ -175,7 +175,10 @@ def scan_cream_liquidations(store, run_id: str) -> dict[str, Any]:
               VALUES(%s,%s,%s) ON CONFLICT(borrower_address) DO UPDATE SET
               last_seen_block=GREATEST(cream_borrowers.last_seen_block,EXCLUDED.last_seen_block)""",
               (borrower,start,scanned_to))
-    price_payload=http_json("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=12)\n    pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))\n    if pol_usd<=0: raise RuntimeError("Live POL/USD unavailable; refusing to publish gas valuation")\n    gas_market=polygon_gas_market(w3,pol_usd,block="pending")
+    price_payload=http_json("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token",timeout=12)
+    pol_usd=Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
+    if pol_usd<=0: raise RuntimeError("Live POL/USD unavailable; refusing to publish gas valuation")
+    gas_market=polygon_gas_market(w3,pol_usd,block="pending")
     checked=0
     candidates=0
     for borrower in sorted(borrowers)[:MAX_BORROWERS]:
