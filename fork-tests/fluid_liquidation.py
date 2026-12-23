@@ -9,6 +9,7 @@ MEV and transaction-level simulation remain separate gates.
 from __future__ import annotations
 import json
 import os
+from decimal import Decimal
 from typing import Any
 from web3 import Web3
 from collectors import http_json
@@ -111,6 +112,7 @@ def scan_fluid_liquidations(store,run_id:str)->dict[str,Any]:
     saved=0
     dust_count=0
     candidate_count=0
+    unverified_count=0
     for item in swaps:
         path=item[0]; data=item[1]
         vault=Web3.to_checksum_address(path[0])
@@ -133,6 +135,7 @@ def scan_fluid_liquidations(store,run_id:str)->dict[str,Any]:
         status = "dust_below_0_01_stable" if is_dust else ("available_liquidation_swap" if collateral_check["verified"] else "collateral_unverified")
         dust_count += int(is_dust)
         candidate_count += int(not is_dust and collateral_check["verified"])
+        unverified_count += int(not is_dust and not collateral_check["verified"])
         evidence={"vault":vault,"token_in":token_in,"token_out":token_out,
           "amount_in":amount_in,"amount_out":amount_out,"with_absorb":with_absorb,
           "ratio":ratio,"block":block,"source":"Fluid VaultLiquidationResolver.getAllVaultsSwap",
@@ -160,5 +163,5 @@ def scan_fluid_liquidations(store,run_id:str)->dict[str,Any]:
       "absorb_paths":sum(1 for x in swaps if bool(x[1][2])),
       "execution_enabled":False,"broadcast":False,"gas_market":gas_market,
       "collateral_verified_signals":candidate_count,
-      "collateral_unverified_signals":sum(1 for x in swaps if not x[0][2] and x[1][1]>0) - candidate_count,
+      "collateral_unverified_signals":unverified_count,
       "note":"Fluid resolver outputs receive token/price/collateral checks. This adapter still lacks borrower-level vault position discovery and exact absorb/buyCollateral transaction simulation; no signal is execution-qualified."}
