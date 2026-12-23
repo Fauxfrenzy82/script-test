@@ -419,7 +419,7 @@ def _scheduled_run(layer, operation):
             RUN_LOCK.release()
         log(f"[scheduler:{layer}] deferred: same layer is active")
         return None
-    compound_v2_lane = layer in ("wepiggy_liquidations", "cream_liquidations", "unitus_liquidations")
+    compound_v2_lane = layer in ("wepiggy_liquidations", "cream_liquidations")
     if compound_v2_lane and not COMPOUND_V2_FORK_LOCK.acquire(blocking=False):
         layer_lock.release()
         if owns_run_lock:
