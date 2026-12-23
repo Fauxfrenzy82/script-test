@@ -41,7 +41,9 @@ DEPRECATED = {
 # Per-protocol mechanics profiles. 'unverified' is intentional: no liquidation
 # semantics are inferred from a protocol's name or TVL category alone.
 PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
-    "Aave": {"family":"aave_v2_v3", "model":"health_factor_close_factor", "discovery":"existing_aave_adapter"},
+    "Aave": {"family":"aave_v2_v3_aggregate", "model":"health_factor_close_factor", "discovery":"versioned_aave_market_attribution"},
+    "Aave V3": {"family":"aave_v3", "model":"health_factor_close_factor", "discovery":"existing_aave_adapter"},
+    "Aave V2": {"family":"aave_v2", "model":"health_factor_close_factor", "discovery":"existing_aave_v2_adapter"},
     "RNT Lend": {"family":"aave_v3_fork", "model":"health_factor_close_factor", "discovery":"existing_rnt_adapter"},
     "Compound V3": {"family":"compound_comet", "model":"absorb_then_buy_collateral", "discovery":"existing_compound_v3_adapter"},
     "Fluid Lending": {"family":"fluid_vault", "model":"vault_specific_liquidation", "discovery":"existing_fluid_adapter"},
@@ -49,6 +51,13 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "Compound Blue": {"family":"compound_family_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
     "Impermax V2": {"family":"lp_collateral_lending", "model":"lp_position_liquidation", "discovery":"deployment_and_abi_discovery"},
     "Timeswap": {"family":"oracleless_term_lending", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
+    "Timeswap V1": {"family":"oracleless_term_lending_v1", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
+    "Timeswap V2": {"family":"oracleless_term_lending_v2", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
+    "RociFi V1": {"family":"credit_scored_lending_v1", "model":"credit_and_collateral_specific", "discovery":"deployment_and_abi_discovery"},
+    "RociFi V2": {"family":"credit_scored_lending_v2", "model":"credit_and_collateral_specific", "discovery":"deployment_and_abi_discovery"},
+    "Unitus": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
+    "Fuji V1": {"family":"lending_aggregator_v1", "model":"underlying_protocol_liquidations", "discovery":"underlying_protocol_attribution"},
+    "dForce Lending": {"family":"dforce_isolated_money_market", "model":"market_specific_liquidation", "discovery":"deployment_and_abi_discovery"},
     "Folks Finance xChain": {"family":"cross_chain_lending", "model":"cross_chain_loan_health", "discovery":"cross_chain_deployment_discovery"},
     "RociFi": {"family":"credit_scored_lending", "model":"credit_and_collateral_specific", "discovery":"deployment_and_abi_discovery"},
     "CREAM Lending": {"family":"compound_fork_candidate", "model":"comptroller_market_liquidation_unverified", "discovery":"deployment_and_abi_discovery"},
@@ -93,7 +102,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "Sushi Kashi": {"family":"historical_only", "model":"deprecated", "discovery":"historical_event_indexing"},
 }
 VERIFIED_BORROWER_ADAPTERS = {
-    "Aave": "aave_v3", "RNT Lend": "aave_v3_fork",
+    "Aave V2": "aave_v2", "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
     "Compound V3": "compound_v3_comet", "Fluid Lending": "fluid_vault_resolver",
     "Morpho Blue": "morpho_blue",
 }
@@ -190,19 +199,6 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
             profile = PROTOCOL_PROFILES.get(name, {
                 "family": "unclassified_lending", "model": "unverified",
                 "discovery": "deployment_and_abi_discovery"})
-            is_deprecated = name in DEPRECATED or bool(item.get("dead", False))
-            adapter = VERIFIED_BORROWER_ADAPTERS.get(name)
-            lifecycle = "deprecated_or_inactive" if is_deprecated else (
-                "active_tvl_observed" if item.get("chainTvls", {}).get(CHAIN) is not None
-                else "listed_unverified")
-            adapter_status = "historical_only" if is_deprecated else (
-                "borrower_discovery_partial" if adapter else "metadata_integrated_deployment_unverified")
-            scan_enabled = bool(adapter and not is_deprecated)
-            execution_enabled = False
-            if is_deprecated:
-                deprecated_count += 1
-            borrower_enabled += int(scan_enabled)
-            status_counts[adapter_status] = status_counts.get(adapter_status, 0) + 1
             chain_tvl = item.get("chainTvls", {}).get(CHAIN)
             tvl_value = None
             if isinstance(chain_tvl, (int, float)):
@@ -216,6 +212,18 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
                 tvl_value = float(tvl_value) if tvl_value is not None else None
             except (TypeError, ValueError):
                 tvl_value = None
+            is_deprecated = name in DEPRECATED or bool(item.get("dead", False))
+            adapter = VERIFIED_BORROWER_ADAPTERS.get(name)
+            lifecycle = "deprecated_or_inactive" if is_deprecated else (
+                "active_tvl_observed" if tvl_value is not None and tvl_value > 0
+                else "listed_unverified")
+            adapter_status = "historical_only" if is_deprecated else (
+                "borrower_discovery_partial" if adapter else "metadata_integrated_deployment_unverified")
+            scan_enabled = bool(adapter and not is_deprecated)
+            if is_deprecated:
+                deprecated_count += 1
+            borrower_enabled += int(scan_enabled)
+            status_counts[adapter_status] = status_counts.get(adapter_status, 0) + 1
             conn.execute(
                 """INSERT INTO protocol_catalog
                    (protocol_name,chain,chain_id,protocol_key,category,lifecycle_status,
@@ -255,5 +263,5 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
         "adapter_status_counts": status_counts,
         "source_error": source_error,
         "transactions_submitted": False,
-        "note": "All 50 Polygon Lending targets have protocol-specific discovery profiles and metadata integration. Only five have existing partial borrower scanners. Unknown deployments remain disabled until verified; execution remains disabled."
+        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Six have partial borrower-discovery scanners; unknown deployments remain disabled until verified. Unknown deployments remain disabled until verified; execution remains disabled."
     }

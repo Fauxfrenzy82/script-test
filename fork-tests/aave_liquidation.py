@@ -33,8 +33,12 @@ POOL_ABI = [
 ]
 DATA_ABI = [
  {"type":"function","name":"getAllReservesTokens","stateMutability":"view","inputs":[],"outputs":[{"type":"tuple[]","components":[{"name":"symbol","type":"string"},{"name":"tokenAddress","type":"address"}]}]},
+ {"type":"function","name":"getReserveData","stateMutability":"view","inputs":[{"name":"asset","type":"address"}],
+  "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint40"}]},
+ {"type":"function","name":"getReserveTokensAddresses","stateMutability":"view","inputs":[{"name":"asset","type":"address"}],
+  "outputs":[{"type":"address"},{"type":"address"},{"type":"address"}]},
  {"type":"function","name":"getUserReserveData","stateMutability":"view","inputs":[{"name":"asset","type":"address"},{"name":"user","type":"address"}],
-  "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint40"},{"type":"uint16"},{"type":"bool"}]},
+  "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint40"},{"type":"bool"}]},
  {"type":"function","name":"getReserveConfigurationData","stateMutability":"view","inputs":[{"name":"asset","type":"address"}],
   "outputs":[{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"uint256"},{"type":"bool"},{"type":"bool"},{"type":"bool"},{"type":"bool"},{"type":"bool"}]},
 ]
@@ -130,7 +134,8 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
         debt_contract=w3.eth.contract(address=debt_asset,abi=ERC20_ABI)
         debt_decimals=int(debt_contract.functions.decimals().call(block_identifier=block))
         debt_price=int(oracle.functions.getAssetPrice(debt_asset).call(block_identifier=block))
-        pool_liquidity=int(debt_contract.functions.balanceOf(POOL).call(block_identifier=block))
+        reserve_state=data.functions.getReserveData(debt_asset).call(block_identifier=block)
+        pool_liquidity=int(reserve_state[0])  # available underlying liquidity held by the reserve aToken
         if debt_price<=0 or pool_liquidity<=0:
             continue
         debt_to_cover=min(debt["balance"]*close_factor_bps//10_000,pool_liquidity)

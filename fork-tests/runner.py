@@ -17,6 +17,7 @@ from continuous_scanner import PolygonBlockWatcher
 from morpho_liquidation import scan_morpho_liquidations, ensure_morpho_schema
 from morpho_opportunity_planner import plan_morpho_liquidations
 from aave_liquidation import scan_aave_liquidations
+from aave_v2_liquidation import scan_aave_v2_liquidations
 from rnt_liquidation import scan_rnt_liquidations
 from compound_v3_liquidation import scan_compound_v3_liquidations
 from fluid_liquidation import scan_fluid_liquidations
@@ -48,6 +49,11 @@ CONTINUOUS_INTERVALS = {
     "wallet_diagnostic": _continuous_interval("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", 300, 60),
     "harvest": _continuous_interval("CONTINUOUS_BEEFY_REFRESH_SECONDS", 45, 15),
     "morpho_liquidations": _continuous_interval("CONTINUOUS_MORPHO_REFRESH_SECONDS", 30, 5),
+    "aave_v2_liquidations": _continuous_interval("CONTINUOUS_AAVE_V2_REFRESH_SECONDS", 45, 15),
+    "aave_liquidations": _continuous_interval("CONTINUOUS_AAVE_REFRESH_SECONDS", 45, 15),
+    "rnt_liquidations": _continuous_interval("CONTINUOUS_RNT_REFRESH_SECONDS", 60, 15),
+    "compound_v3_liquidations": _continuous_interval("CONTINUOUS_COMPOUND_V3_REFRESH_SECONDS", 90, 30),
+    "fluid_liquidations": _continuous_interval("CONTINUOUS_FLUID_REFRESH_SECONDS", 90, 30),
     "morpho_execution": _continuous_interval("CONTINUOUS_MORPHO_EXECUTION_SECONDS", 3, 2),
 }
 _continuous_start = time.monotonic()
@@ -262,6 +268,12 @@ def _strategy_activation_layer(run_id, network=None):
     return {"ok":True,"status":"activation_checked","broadcast":any(x.get("status")=="deployed" for x in outcomes) or bool(sync_result.get("broadcast")),
             "deployments":outcomes,"allowlist_sync":sync_result,"execution_flags_unchanged":True}
 
+def _aave_v2_liquidation_layer(run_id, network=None):
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Aave V2 adapter is Polygon-only", "broadcast": False}
+    return scan_aave_v2_liquidations(STORE, run_id)
+
+
 def _aave_liquidation_layer(run_id, network=None):
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "Aave V3 adapter is Polygon-only", "broadcast": False}
@@ -342,6 +354,7 @@ SCHEDULE = {
     "harvest": _interval("PERMISSIONLESS_HARVEST_INTERVAL_SECONDS", 900),
     "advanced_research": _interval("ADVANCED_RESEARCH_INTERVAL_SECONDS", 21600),
     "morpho_deployment": _interval("MORPHO_DEPLOY_RETRY_INTERVAL_SECONDS", 600),
+    "aave_v2_liquidations": _interval("AAVE_V2_SCAN_INTERVAL_SECONDS", 300),
     "aave_liquidations": _interval("AAVE_SCAN_INTERVAL_SECONDS", 300),
     "rnt_liquidations": _interval("RNT_SCAN_INTERVAL_SECONDS", 300),
     "compound_v3_liquidations": _interval("COMPOUND_V3_SCAN_INTERVAL_SECONDS", 300),
@@ -357,13 +370,14 @@ STATE["continuous_scan"] = {
     "mode": "starting", "chain_id": 137, "latest_block": None,
     "latest_block_hash": None, "last_block_at": None,
     "last_merkl_scan_at": None, "last_beefy_scan_at": None,
-    "last_profitability_at": None, "last_morpho_scan_at": None, "last_error": None,
+    "last_profitability_at": None, "last_morpho_scan_at": None, "last_aave_v2_scan_at": None, "last_aave_scan_at": None,
+    "last_rnt_scan_at": None, "last_compound_v3_scan_at": None, "last_fluid_scan_at": None, "last_error": None,
 }
 LAYER_LOCKS = {name: threading.Lock() for name in set(SCHEDULE) | set(CONTINUOUS_INTERVALS)}
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_execution", "morpho_deployment", "aave_liquidations", "rnt_liquidations", "compound_v3_liquidations", "fluid_liquidations", "strategy_activation")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_execution", "morpho_deployment", "aave_v2_liquidations", "aave_liquidations", "rnt_liquidations", "compound_v3_liquidations", "fluid_liquidations", "strategy_activation")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -526,6 +540,11 @@ def _continuous_block_received(block_number, block_hash, mode):
         "harvest": _permissionless_harvest_layer,
         "morpho_liquidations": _morpho_liquidation_layer,
         "morpho_execution": _morpho_execution_layer,
+        "aave_v2_liquidations": _aave_v2_liquidation_layer,
+        "aave_liquidations": _aave_liquidation_layer,
+        "rnt_liquidations": _rnt_liquidation_layer,
+        "compound_v3_liquidations": _compound_v3_liquidation_layer,
+        "fluid_liquidations": _fluid_liquidation_layer,
     }
     for name, operation in operations.items():
         with CONTINUOUS_TRIGGER_LOCK:
@@ -547,6 +566,16 @@ def _continuous_block_received(block_number, block_hash, mode):
                         scan["last_morpho_scan_at"] = utc()
                     elif layer == "morpho_execution":
                         scan["last_morpho_execution_at"] = utc()
+                    elif layer == "aave_v2_liquidations":
+                        scan["last_aave_v2_scan_at"] = utc()
+                    elif layer == "aave_liquidations":
+                        scan["last_aave_scan_at"] = utc()
+                    elif layer == "rnt_liquidations":
+                        scan["last_rnt_scan_at"] = utc()
+                    elif layer == "compound_v3_liquidations":
+                        scan["last_compound_v3_scan_at"] = utc()
+                    elif layer == "fluid_liquidations":
+                        scan["last_fluid_scan_at"] = utc()
                     if result.get("ok") is False:
                         scan["last_error"] = str(result.get("error") or result.get("status") or "scan_failed")[:300]
         threading.Thread(target=launch, daemon=True, name="continuous-" + name).start()
@@ -565,6 +594,7 @@ def scheduler():
         "rpc": _rpc_layer,
         "advanced_research": _advanced_research_layer,
         "morpho_deployment": _morpho_deployment_layer,
+        "aave_v2_liquidations": _aave_v2_liquidation_layer,
         "aave_liquidations": _aave_liquidation_layer,
         "rnt_liquidations": _rnt_liquidation_layer,
         "compound_v3_liquidations": _compound_v3_liquidation_layer,
@@ -574,7 +604,7 @@ def scheduler():
     }
     # Stagger Polygon-only Morpho/Aave work and keep deployment/activation behind explicit flags.
     offsets = {
-               "aave_liquidations": 180, "rnt_liquidations": 210,
+               "aave_v2_liquidations": 150, "aave_liquidations": 180, "rnt_liquidations": 210,
                "compound_v3_liquidations": 240, "fluid_liquidations": 270,
                "strategy_activation": 360}
     now = time.monotonic()
@@ -641,7 +671,9 @@ class Handler(BaseHTTPRequestHandler):
                 "reward_source":"merkl",
                 "opportunity_scanner":"disabled_by_scope","opportunity_interval_seconds":0,
                 "cross_dex_enabled":False,"cross_chain_enabled":False,
-                "opportunity_execution_enabled":False,"aave_liquidation_discovery_enabled":True,
+                "opportunity_execution_enabled":False,"aave_v2_liquidation_discovery_enabled":True,
+                "aave_v2_scan_interval_seconds":SCHEDULE["aave_v2_liquidations"],
+                "aave_liquidation_discovery_enabled":True,
                 "rnt_liquidation_discovery_enabled":True,
                 "compound_v3_liquidation_discovery_enabled":True,
                 "fluid_liquidation_discovery_enabled":True,
