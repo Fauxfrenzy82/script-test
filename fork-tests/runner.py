@@ -168,7 +168,7 @@ def _log_external_archive_status():
 
 
 def _startup_morpho_setup():
-    """Resolve/deploy the executor once, then sync explicit operator allowlists."""
+    """Resolve the executor; deployment and on-chain allowlist sync require explicit flags."""
     try:
         address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS") or STORE.get_setting("morpho_executor_address")
         if not address:
@@ -231,14 +231,18 @@ def _startup_morpho_setup():
                 os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=address
                 STORE.set_setting("morpho_executor_address",address)
                 log("[morpho-setup] verified executor deployed: "+address)
-        assets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_ASSETS","").split(",") if x.strip()]
-        if address and assets:
-            configured=configure_morpho_allowlist(STORE,assets,True)
-            log("[morpho-setup] token allowlist sync: "+json.dumps(configured,default=str)[:1800])
-        markets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_MARKETS","").split(",") if x.strip()]
-        if markets:
-            configured=update_morpho_market_allowlist(STORE,markets,True)
-            log("[morpho-setup] market allowlist sync: "+json.dumps(configured,default=str)[:1800])
+        allowlist_sync_enabled=os.getenv("KRATOS_MORPHO_ALLOWLIST_SYNC_ENABLED","false").strip().lower() in ("1","true","yes","on")
+        if allowlist_sync_enabled:
+            assets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_ASSETS","").split(",") if x.strip()]
+            if address and assets:
+                configured=configure_morpho_allowlist(STORE,assets,True)
+                log("[morpho-setup] token allowlist sync: "+json.dumps(configured,default=str)[:1800])
+            markets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_MARKETS","").split(",") if x.strip()]
+            if markets:
+                configured=update_morpho_market_allowlist(STORE,markets,True)
+                log("[morpho-setup] market allowlist sync: "+json.dumps(configured,default=str)[:1800])
+        else:
+            log("[morpho-setup] explicit allowlist sync is disabled; no on-chain allowlist transactions submitted")
         log("[morpho-setup] "+json.dumps(morpho_execution_readiness(STORE),default=str)[:2500])
     except Exception as exc:
         log("[morpho-setup] blocked/failed safely: "+safe_error(exc))
