@@ -65,6 +65,10 @@ CONTINUOUS_LAST_RUN = {
     "morpho_liquidations": _continuous_start - CONTINUOUS_INTERVALS["morpho_liquidations"],
     "morpho_execution": _continuous_start - CONTINUOUS_INTERVALS["morpho_execution"],
 }
+# Initialize every registered continuous lane; new protocol scanners otherwise
+# raise KeyError on the first Polygon block notification.
+for _layer_name, _layer_interval in CONTINUOUS_INTERVALS.items():
+    CONTINUOUS_LAST_RUN.setdefault(_layer_name, _continuous_start - _layer_interval)
 CONTINUOUS_TRIGGER_LOCK = threading.Lock()
 
 def _collect_rewards(run_id, network=None):
