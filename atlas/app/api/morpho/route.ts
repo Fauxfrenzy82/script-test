@@ -6,7 +6,7 @@ export const runtime = 'nodejs';
 let cached: { at: number; body: any } | null = null;
 
 export async function GET() {
-  if (cached && Date.now() - cached.at < 15000) return json(cached.body);
+  if (cached && Date.now() - cached.at < 30000) return json(cached.body);
 
   try {
     const sql = db();
@@ -95,7 +95,8 @@ export async function GET() {
           AND c.status='unhealthy_candidate'
           AND c.is_healthy=false
           AND c.observed_at > now()-interval '30 minutes'
-        ORDER BY (c.evidence->'health'->>'max_borrow_assets')::numeric DESC
+        ORDER BY ((c.evidence->'health'->>'max_borrow_assets')::numeric /
+                  power(10::numeric,(c.evidence->'loan_token'->>'decimals')::int)) DESC
         LIMIT 25
       `),
       sql.unsafe(`
