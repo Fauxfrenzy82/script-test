@@ -9,12 +9,9 @@ from web3.middleware import ExtraDataToPOAMiddleware
 from execution_policy import MAX_POLYGON_GAS_PRICE_WEI, max_gas_price_wei, gas_price_within_cap
 
 POLYGON_CHAIN_ID = 137
-# Keyless public endpoint advertises Polygon archive coverage and 10k-block
-# eth_getLogs windows. It is best-effort and rate-limited; callers validate chain
-# identity and only use it for historical gaps, never for transaction submission.
-PUBLIC_POLYGON_ARCHIVE_RPCS = (
-    "https://rpc-polygon.blockmachine.io",
-)
+# No unauthenticated Polygon archive endpoint has passed historical eth_getLogs
+# validation. Historical scans require an explicitly configured archive RPC.
+PUBLIC_POLYGON_ARCHIVE_RPCS: tuple[str, ...] = ()
 
 PUBLIC_POLYGON_RPCS = (
     "https://polygon-bor-rpc.publicnode.com",
