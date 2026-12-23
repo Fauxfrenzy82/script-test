@@ -10,6 +10,7 @@ class ScalperProbeTests(unittest.TestCase):
         first = dynamic_notionals(Decimal("1.00"))
         self.assertEqual(first[0], Decimal("0.010000"))
         self.assertEqual(first[-1], Decimal("1.000000"))
+        self.assertEqual(len(first), 4)
         second = dynamic_notionals(Decimal("1.25"))
         self.assertGreater(second[-1], first[-1])
 

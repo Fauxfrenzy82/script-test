@@ -90,8 +90,7 @@ def dynamic_notionals(balance: Decimal) -> list[Decimal]:
     """Probe from cents upward, scaling every size with the current paper equity."""
     if balance <= 0:
         return []
-    fractions = (Decimal("0.01"), Decimal("0.025"), Decimal("0.05"),
-                 Decimal("0.10"), Decimal("0.25"), Decimal("0.50"), Decimal("1.00"))
+    fractions = (Decimal("0.01"), Decimal("0.10"), Decimal("0.50"), Decimal("1.00"))
     values = set()
     for fraction in fractions:
         value = (balance * fraction).quantize(Decimal("0.000001"))
