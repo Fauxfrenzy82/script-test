@@ -134,7 +134,8 @@ def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, 
         debt_contract=w3.eth.contract(address=debt_asset,abi=ERC20_ABI)
         debt_decimals=int(debt_contract.functions.decimals().call(block_identifier=block))
         debt_price=int(oracle.functions.getAssetPrice(debt_asset).call(block_identifier=block))
-        reserve_state=data.functions.getReserveData(debt_asset).call(block_identifier=block)\n        pool_liquidity=int(reserve_state[0])  # available underlying liquidity held by the reserve aToken
+        reserve_state=data.functions.getReserveData(debt_asset).call(block_identifier=block)
+        pool_liquidity=int(reserve_state[0])  # available underlying liquidity held by the reserve aToken
         if debt_price<=0 or pool_liquidity<=0:
             continue
         debt_to_cover=min(debt["balance"]*close_factor_bps//10_000,pool_liquidity)
