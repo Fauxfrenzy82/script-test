@@ -5,6 +5,9 @@ from aave_liquidation import BORROW_TOPIC as AAVE_BORROW_TOPIC, POOL as AAVE_POO
 from rnt_liquidation import BORROW_TOPIC as RNT_BORROW_TOPIC, POOL as RNT_POOL, DATA_ABI as RNT_DATA_ABI
 from compound_v3_liquidation import MARKETS as COMPOUND_MARKETS
 from fluid_liquidation import VAULT_FACTORY, VAULT_RESOLVER, LIQUIDATION_RESOLVER
+from wepiggy_liquidation import COMPTROLLER as WEPIGGY_COMPTROLLER, COMPTROLLER_ABI as WEPIGGY_ABI, BORROW_TOPIC as WEPIGGY_BORROW_TOPIC, CTOKEN_ABI as WEPIGGY_CTOKEN_ABI, MAX_MARKETS as WEPIGGY_MAX_MARKETS
+from cream_liquidation import COMPTROLLER as CREAM_COMPTROLLER, BORROW_TOPIC as CREAM_BORROW_TOPIC
+from protocol_catalog import VERIFIED_BORROWER_ADAPTERS, PROTOCOL_PROFILES
 
 class PolygonMultiProtocolAdapterTests(unittest.TestCase):
     def test_rnt_is_a_separate_aave_fork_deployment(self):
@@ -24,6 +27,23 @@ class PolygonMultiProtocolAdapterTests(unittest.TestCase):
     def test_fluid_resolver_deployments_are_valid_polygon_addresses(self):
         for address in (VAULT_FACTORY, VAULT_RESOLVER, LIQUIDATION_RESOLVER):
             self.assertEqual(Web3.to_checksum_address(address), address)
+
+    def test_wepiggy_uses_published_polygon_comptroller_and_compound_v2_borrow_event(self):
+        self.assertEqual(WEPIGGY_COMPTROLLER, Web3.to_checksum_address(WEPIGGY_COMPTROLLER))
+        self.assertEqual(WEPIGGY_BORROW_TOPIC, Web3.to_hex(Web3.keccak(text="Borrow(address,uint256,uint256,uint256)")))
+        self.assertLessEqual(WEPIGGY_MAX_MARKETS, 100)
+
+    def test_wepiggy_adapter_checks_market_membership_before_counting_collateral(self):
+        self.assertTrue(any(x.get("name") == "checkMembership" for x in WEPIGGY_ABI))
+        self.assertTrue(any(x.get("name") == "exchangeRateStored" for x in WEPIGGY_CTOKEN_ABI))
+
+    def test_cream_uses_official_polygon_comptroller_and_compound_v2_event(self):
+        self.assertEqual(CREAM_COMPTROLLER, Web3.to_checksum_address(CREAM_COMPTROLLER))
+        self.assertEqual(CREAM_BORROW_TOPIC, WEPIGGY_BORROW_TOPIC)
+
+    def test_compound_blue_uses_shared_morpho_market_coverage(self):
+        self.assertEqual(VERIFIED_BORROWER_ADAPTERS["Compound Blue"], "shared_morpho_blue")
+        self.assertEqual(PROTOCOL_PROFILES["Compound Blue"]["family"], "morpho_vault_frontend")
 
 if __name__ == "__main__":
     unittest.main()

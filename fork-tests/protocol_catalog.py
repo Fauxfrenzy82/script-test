@@ -47,8 +47,9 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "RNT Lend": {"family":"aave_v3_fork", "model":"health_factor_close_factor", "discovery":"existing_rnt_adapter"},
     "Compound V3": {"family":"compound_comet", "model":"absorb_then_buy_collateral", "discovery":"existing_compound_v3_adapter"},
     "Fluid Lending": {"family":"fluid_vault", "model":"vault_specific_liquidation", "discovery":"existing_fluid_adapter"},
+    "WePiggy": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"existing_wepiggy_comptroller_adapter"},
     "Morpho Blue": {"family":"morpho_blue", "model":"lltv_liquidation_incentive", "discovery":"existing_morpho_adapter"},
-    "Compound Blue": {"family":"compound_family_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
+    "Compound Blue": {"family":"morpho_vault_frontend", "model":"morpho_lltv_liquidation", "discovery":"shared_morpho_market_attribution"},
     "Impermax V2": {"family":"lp_collateral_lending", "model":"lp_position_liquidation", "discovery":"deployment_and_abi_discovery"},
     "Timeswap": {"family":"oracleless_term_lending", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
     "Timeswap V1": {"family":"oracleless_term_lending_v1", "model":"expiry_and_pool_state", "discovery":"expiry_state_discovery"},
@@ -60,7 +61,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
     "dForce Lending": {"family":"dforce_isolated_money_market", "model":"market_specific_liquidation", "discovery":"deployment_and_abi_discovery"},
     "Folks Finance xChain": {"family":"cross_chain_lending", "model":"cross_chain_loan_health", "discovery":"cross_chain_deployment_discovery"},
     "RociFi": {"family":"credit_scored_lending", "model":"credit_and_collateral_specific", "discovery":"deployment_and_abi_discovery"},
-    "CREAM Lending": {"family":"compound_fork_candidate", "model":"comptroller_market_liquidation_unverified", "discovery":"deployment_and_abi_discovery"},
+    "CREAM Lending": {"family":"compound_v2_fork", "model":"comptroller_close_factor_liquidation", "discovery":"existing_cream_comptroller_adapter"},
     "wefi": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
     "PWN": {"family":"peer_to_peer_collateral", "model":"loan_agreement_default_or_refinance", "discovery":"loan_expiry_default_discovery"},
     "WePiggy": {"family":"money_market_unverified", "model":"unverified", "discovery":"deployment_and_abi_discovery"},
@@ -104,7 +105,7 @@ PROTOCOL_PROFILES: dict[str, dict[str, str]] = {
 VERIFIED_BORROWER_ADAPTERS = {
     "Aave V2": "aave_v2", "Aave V3": "aave_v3", "RNT Lend": "aave_v3_fork",
     "Compound V3": "compound_v3_comet", "Fluid Lending": "fluid_vault_resolver",
-    "Morpho Blue": "morpho_blue",
+    "Morpho Blue": "morpho_blue", "Compound Blue": "shared_morpho_blue", "WePiggy": "compound_v2_comptroller", "CREAM Lending": "compound_v2_comptroller",
 }
 DDL = """
 CREATE TABLE IF NOT EXISTS protocol_catalog (
@@ -263,5 +264,5 @@ def sync_polygon_protocol_catalog(store) -> dict[str, Any]:
         "adapter_status_counts": status_counts,
         "source_error": source_error,
         "transactions_submitted": False,
-        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Six have partial borrower-discovery scanners; unknown deployments remain scan-disabled until verified. Execution remains disabled."
+        "note": "All 50+ Polygon Lending targets have protocol-specific profiles and metadata integration. Nine catalogue entries now route to eight read-only discovery engines, including Compound Blue through shared Morpho coverage; unknown deployments remain scan-disabled until verified. Execution remains disabled."
     }
