@@ -24,6 +24,10 @@ def collateral_snapshot(
     token_code_present: bool = True,
     block_number: int | None = None,
     source: str | None = None,
+    oracle_address: str | None = None,
+    oracle_price_raw: int | str | None = None,
+    oracle_code_present: bool = True,
+    require_usd_price: bool = True,
 ) -> dict[str, Any]:
     """Return a verifiable per-position collateral snapshot; fail closed."""
     balance = int(balance_raw)
@@ -41,6 +45,10 @@ def collateral_snapshot(
     positive_price = price is not None and price.is_finite() and price > 0
     value = (Decimal(balance) / (Decimal(10) ** dec) * price
              if valid and positive_price else None)
+    try:
+        oracle_raw = int(oracle_price_raw) if oracle_price_raw is not None else None
+    except (TypeError, ValueError):
+        oracle_raw = None
     if not token_code_present:
         status = "invalid_token_no_bytecode"
     elif not enabled:
@@ -49,7 +57,9 @@ def collateral_snapshot(
         status = "no_collateral"
     elif not valid:
         status = "unverified_collateral_metadata"
-    elif not positive_price:
+    elif oracle_address and (not oracle_code_present or not oracle_raw or oracle_raw <= 0):
+        status = "unverified_collateral_oracle"
+    elif require_usd_price and not positive_price:
         status = "unpriced_collateral"
     else:
         status = "verified_collateral"
@@ -65,6 +75,10 @@ def collateral_snapshot(
         "status": status,
         "block_number": block_number,
         "source": source,
+        "oracle_address": oracle_address,
+        "oracle_price_raw": str(oracle_raw) if oracle_raw is not None else None,
+        "oracle_code_present": bool(oracle_code_present),
+        "usd_value_verified": value is not None,
     }
 
 
