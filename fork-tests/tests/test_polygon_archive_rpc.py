@@ -10,7 +10,7 @@ class PolygonArchiveRpcTests(unittest.TestCase):
             archive_urls = polygon_rpc_urls(include_archive=True)
             normal_urls = polygon_rpc_urls(include_archive=False)
         self.assertEqual(PUBLIC_POLYGON_ARCHIVE_RPCS,
-                         ("https://rpc.solidrpc.io/public/evm/137",))
+                         ("https://rpc-polygon.blockmachine.io",))
         self.assertEqual(archive_urls[0], PUBLIC_POLYGON_ARCHIVE_RPCS[0])
         self.assertNotIn(PUBLIC_POLYGON_ARCHIVE_RPCS[0], normal_urls)
 
