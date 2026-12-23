@@ -36,11 +36,27 @@ STATE={"status":"starting","started_at":None,"finished_at":None,"last_run_id":No
        "last_error":None,"db":"unknown","active_chain":os.getenv("ACTIVE_CHAIN","polygon").lower(),"next_interval_seconds":int(os.getenv("RUN_INTERVAL_SECONDS","21600")),
        "layers":{},"scheduler_last_tick":None}
 LOCK=threading.Lock()
+ARTIFACT_LOCK=threading.Lock()
+ARTIFACT_LAST_WRITTEN={}
 RUN_LOCK=threading.Lock()
 REWARD_LOCK=threading.Lock()
 HARVEST_LOCK=threading.Lock()
 NETWORK_SWITCH_LOCK=threading.Lock()
 STORE=None
+def _should_write_scheduled_artifact(layer, force=False):
+    try:
+        interval=max(60,min(3600,int(os.getenv("KRATOS_SUMMARY_ARTIFACT_INTERVAL_SECONDS","300"))))
+    except (TypeError,ValueError):
+        interval=300
+    now=time.monotonic()
+    with ARTIFACT_LOCK:
+        last=ARTIFACT_LAST_WRITTEN.get(layer,0)
+        if force or now-last>=interval:
+            ARTIFACT_LAST_WRITTEN[layer]=now
+            return True
+    return False
+
+
 def _continuous_interval(name, default, floor):
     try:
         return max(floor, int(os.getenv(name, str(default))))
@@ -52,7 +68,8 @@ CONTINUOUS_INTERVALS = {
     "profitability": _continuous_interval("CONTINUOUS_PROFITABILITY_REFRESH_SECONDS", 30, 10),
     "wallet_diagnostic": _continuous_interval("CONTINUOUS_WALLET_DIAGNOSTIC_SECONDS", 300, 60),
     "harvest": _continuous_interval("CONTINUOUS_BEEFY_REFRESH_SECONDS", 45, 15),
-    "morpho_liquidations": _continuous_interval("CONTINUOUS_MORPHO_REFRESH_SECONDS", 30, 5),
+    "morpho_liquidations": _continuous_interval("CONTINUOUS_MORPHO_REFRESH_SECONDS", 120, 30),
+    "morpho_planner": _continuous_interval("CONTINUOUS_MORPHO_PLANNER_SECONDS", 30, 10),
     "aave_v2_liquidations": _continuous_interval("CONTINUOUS_AAVE_V2_REFRESH_SECONDS", 45, 15),
     "aave_liquidations": _continuous_interval("CONTINUOUS_AAVE_REFRESH_SECONDS", 45, 15),
     "rnt_liquidations": _continuous_interval("CONTINUOUS_RNT_REFRESH_SECONDS", 60, 15),
@@ -63,7 +80,7 @@ CONTINUOUS_INTERVALS = {
     "unitus_liquidations": _continuous_interval("CONTINUOUS_UNITUS_REFRESH_SECONDS", 150, 30),
     "impermax_liquidations": _continuous_interval("CONTINUOUS_IMPERMAX_REFRESH_SECONDS", 180, 30),
     "wepiggy_liquidations": _continuous_interval("CONTINUOUS_WEPIGGY_REFRESH_SECONDS", 90, 30),
-    "morpho_execution": _continuous_interval("CONTINUOUS_MORPHO_EXECUTION_SECONDS", 3, 2),
+    "morpho_execution": _continuous_interval("CONTINUOUS_MORPHO_EXECUTION_SECONDS", 15, 5),
 }
 _continuous_start = time.monotonic()
 CONTINUOUS_LAST_RUN = {
@@ -168,7 +185,7 @@ def _log_external_archive_status():
 
 
 def _startup_morpho_setup():
-    """Resolve/deploy the executor once, then sync explicit operator allowlists."""
+    """Resolve the executor; deployment and on-chain allowlist sync require explicit flags."""
     try:
         address=os.getenv("KRATOS_MORPHO_EXECUTOR_ADDRESS") or STORE.get_setting("morpho_executor_address")
         if not address:
@@ -179,9 +196,9 @@ def _startup_morpho_setup():
                 row=cur.fetchone()
                 address=row[0] if row else None
         if address:
-            # V1 has an immutable 300-gwei ceiling. When the guarded V2 path
-            # is enabled, detect that bytecode and deploy the reviewed uncapped
-            # artifact. V2 starts paused with no market/token permissions.
+            # V1 has an immutable 300-Gwei ceiling. V2 is uncapped at contract
+            # level, but the worker and admin paths retain the same hard ceiling.
+            # V2 starts paused with no market/token permissions.
             try:
                 from polygon_rpc import connect_polygon_web3
                 probe_w3, _probe_rpc = connect_polygon_web3(timeout=10)
@@ -199,13 +216,13 @@ def _startup_morpho_setup():
                     "ok","deployment_enabled","deployer_key_configured","deployer_key_valid",
                     "deployer_address","deployment_gas_price_wei","deployment_gas_price_cap_wei",
                     "deployment_gas_estimate","deployment_gas_limit","deployment_cost_pol","missing")}
-                log("[morpho-setup] legacy executor detected; uncapped V2 deployment preflight: "+json.dumps(safe_preflight,default=str))
+                log("[morpho-setup] legacy executor detected; V2 deployment preflight: "+json.dumps(safe_preflight,default=str))
                 if preflight.get("ok"):
                     deployed=deploy(STORE,"morpho","DEPLOY_POLYGON_MAINNET")
                     address=deployed["address"]
-                    log("[morpho-setup] uncapped V2 deployed and verified (paused, empty allowlist): "+address)
+                    log("[morpho-setup] V2 deployed and verified (paused, empty allowlist): "+address)
                 else:
-                    log("[morpho-setup] uncapped V2 deployment blocked safely; no transaction was broadcast")
+                    log("[morpho-setup] V2 deployment blocked safely; no transaction was broadcast")
             elif legacy_cap > 0:
                 log("[morpho-setup] legacy executor gas ceiling detected; V2 auto-deploy flag is off")
             os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=str(address)
@@ -231,14 +248,18 @@ def _startup_morpho_setup():
                 os.environ["KRATOS_MORPHO_EXECUTOR_ADDRESS"]=address
                 STORE.set_setting("morpho_executor_address",address)
                 log("[morpho-setup] verified executor deployed: "+address)
-        assets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_ASSETS","").split(",") if x.strip()]
-        if address and assets:
-            configured=configure_morpho_allowlist(STORE,assets,True)
-            log("[morpho-setup] token allowlist sync: "+json.dumps(configured,default=str)[:1800])
-        markets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_MARKETS","").split(",") if x.strip()]
-        if markets:
-            configured=update_morpho_market_allowlist(STORE,markets,True)
-            log("[morpho-setup] market allowlist sync: "+json.dumps(configured,default=str)[:1800])
+        allowlist_sync_enabled=os.getenv("KRATOS_MORPHO_ALLOWLIST_SYNC_ENABLED","false").strip().lower() in ("1","true","yes","on")
+        if allowlist_sync_enabled:
+            assets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_ASSETS","").split(",") if x.strip()]
+            if address and assets:
+                configured=configure_morpho_allowlist(STORE,assets,True)
+                log("[morpho-setup] token allowlist sync: "+json.dumps(configured,default=str)[:1800])
+            markets=[x.strip() for x in os.getenv("MORPHO_ALLOWED_MARKETS","").split(",") if x.strip()]
+            if markets:
+                configured=update_morpho_market_allowlist(STORE,markets,True)
+                log("[morpho-setup] market allowlist sync: "+json.dumps(configured,default=str)[:1800])
+        else:
+            log("[morpho-setup] explicit allowlist sync is disabled; no on-chain allowlist transactions submitted")
         log("[morpho-setup] "+json.dumps(morpho_execution_readiness(STORE),default=str)[:2500])
     except Exception as exc:
         log("[morpho-setup] blocked/failed safely: "+safe_error(exc))
@@ -419,7 +440,7 @@ LAYER_LOCKS = {name: threading.Lock() for name in set(SCHEDULE) | set(CONTINUOUS
 
 def _scheduled_run(layer, operation):
     layer_lock = LAYER_LOCKS[layer]
-    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_execution", "morpho_deployment", "aave_v2_liquidations", "aave_liquidations", "rnt_liquidations", "compound_v3_liquidations", "fluid_liquidations", "wepiggy_liquidations", "cream_liquidations", "unitus_liquidations", "impermax_liquidations", "strategy_activation")
+    owns_run_lock = layer not in ("rewards", "profitability", "wallet_diagnostic", "harvest", "morpho_liquidations", "morpho_planner", "morpho_execution", "morpho_deployment", "aave_v2_liquidations", "aave_liquidations", "rnt_liquidations", "compound_v3_liquidations", "fluid_liquidations", "wepiggy_liquidations", "cream_liquidations", "unitus_liquidations", "impermax_liquidations", "strategy_activation")
     if owns_run_lock and not RUN_LOCK.acquire(blocking=False):
         log(f"[scheduler:{layer}] deferred: another research cycle is active")
         return None
@@ -449,8 +470,9 @@ def _scheduled_run(layer, operation):
         result = operation(run_id, network)
         failed = isinstance(result, dict) and result.get("ok") is False
         status = "completed_with_errors" if failed else "completed"
-        STORE.artifact(run_id, "scheduled_layer_summary", layer + "-summary.json",
-                       json.dumps({"layer": layer, "result": result}, sort_keys=True, default=str))
+        if _should_write_scheduled_artifact(layer, force=failed):
+            STORE.artifact(run_id, "scheduled_layer_summary", layer + "-summary.json",
+                           json.dumps({"layer": layer, "result": result}, sort_keys=True, default=str))
         STORE.finish_run(run_id, status, result.get("error") if failed else None)
         with LOCK:
             finished_at=utc()
@@ -512,6 +534,10 @@ def _reward_execution_layer(run_id, network=None):
 def _permissionless_harvest_layer(run_id, network=None):
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "permissionless harvest is Polygon-only", "broadcast": False}
+    if os.getenv("KRATOS_BEEFY_RESEARCH_ENABLED", "false").strip().lower() not in ("1","true","yes","on"):
+        return {"ok": True, "skipped": True, "status": "disabled_by_scope",
+                "reason": "Beefy harvest research is disabled; the active reward scope is Polygon Merkl.",
+                "broadcast": False}
     if not HARVEST_LOCK.acquire(blocking=False):
         return {"ok": True, "skipped": True, "reason": "permissionless harvest scan already active", "broadcast": False}
     try:
@@ -520,16 +546,29 @@ def _permissionless_harvest_layer(run_id, network=None):
         HARVEST_LOCK.release()
 
 def _morpho_liquidation_layer(run_id, network=None):
-    """Discovery only: never block the fast simulation/execution lane on API pagination."""
+    """Discovery only: scan market/borrower pages without holding up planning."""
     if network != "polygon":
         return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho discovery", "broadcast": False}
     discovery = scan_morpho_liquidations(STORE, run_id)
-    # Planning remains on the scan lane; the fast execution lane never waits for it.
-    planner = plan_morpho_liquidations(STORE, run_id)
-    return {"ok": discovery.get("ok") is not False and planner.get("ok") is not False,
-            "discovery": discovery, "planner": planner,
+    return {"ok": discovery.get("ok") is not False,
+            "discovery": discovery,
             "unhealthy_candidates": discovery.get("unhealthy_candidates"),
             "broadcast": False}
+
+
+def _morpho_planner_layer(run_id, network=None):
+    """Plan from the latest persisted candidates independently of discovery pagination."""
+    if network != "polygon":
+        return {"ok": True, "skipped": True, "reason": "Polygon-only Morpho planning", "broadcast": False}
+    planner = plan_morpho_liquidations(STORE, run_id)
+    log("[morpho-planner] plan pass: " + json.dumps({
+        "ok": planner.get("ok"),
+        "status": planner.get("status"),
+        "plans_created": planner.get("plans_created"),
+        "candidates_checked": planner.get("candidates_checked"),
+        "execution_gas_eligible": planner.get("execution_gas_eligible"),
+    }, default=str))
+    return {"ok": planner.get("ok") is not False, "planner": planner, "broadcast": False}
 
 
 def _morpho_execution_layer(run_id, network=None):
@@ -590,6 +629,7 @@ def _continuous_block_received(block_number, block_hash, mode):
         "wallet_diagnostic": _wallet_diagnostic_layer,
         "harvest": _permissionless_harvest_layer,
         "morpho_liquidations": _morpho_liquidation_layer,
+        "morpho_planner": _morpho_planner_layer,
         "morpho_execution": _morpho_execution_layer,
         "aave_v2_liquidations": _aave_v2_liquidation_layer,
         "aave_liquidations": _aave_liquidation_layer,
@@ -619,6 +659,8 @@ def _continuous_block_received(block_number, block_hash, mode):
                         scan["last_profitability_at"] = utc()
                     elif layer == "morpho_liquidations":
                         scan["last_morpho_scan_at"] = utc()
+                    elif layer == "morpho_planner":
+                        scan["last_morpho_planner_at"] = utc()
                     elif layer == "morpho_execution":
                         scan["last_morpho_execution_at"] = utc()
                     elif layer == "aave_v2_liquidations":

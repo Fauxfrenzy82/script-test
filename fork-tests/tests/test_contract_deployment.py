@@ -85,18 +85,20 @@ class ContractDeploymentGuardTests(unittest.TestCase):
         self.assertNotIn("EXECUTOR_OWNER", os.environ)
 
 
-    def test_deployment_readiness_has_no_fixed_gas_price_ceiling(self):
+    def test_deployment_readiness_enforces_hard_300_gwei_ceiling(self):
         private_key = "0x" + "0" * 63 + "1"
         with patch.dict(os.environ, {
             "POLYGON_EXECUTION_PRIVATE_KEY": private_key,
             "KRATOS_CONTRACT_DEPLOYMENTS_ENABLED": "true",
-            "MORPHO_MAX_GAS_PRICE_WEI": "100000000000",
+            "MORPHO_MAX_GAS_PRICE_WEI": "5000000000000",
         }, clear=True), patch.object(deployment, "_web3", return_value=FakePolygonWeb3()), patch.object(
             deployment, "_estimate_deployment", return_value=(100000,120000,6_000_000_000_000_000)
         ), patch.object(FakeEth, "gas_price", 5_000_000_000_000):
             status = deployment.readiness("morpho")
-        self.assertTrue(status["ok"])
+        self.assertFalse(status["ok"])
         self.assertEqual(status["deployment_gas_price_wei"], str(5_000_000_000_000))
+        self.assertEqual(status["deployment_gas_price_cap_wei"], "300000000000")
+        self.assertIn("Polygon gas price is within deployment cap", status["missing"])
 
     def test_deployment_artifact_must_be_prebuilt(self):
         self.assertEqual(deployment.TARGETS["morpho"]["artifact"],

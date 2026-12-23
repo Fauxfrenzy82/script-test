@@ -528,5 +528,9 @@ def collect_reward_intelligence(store, run_id):
         },
         "collected_at": _now(),
     }
-    store.artifact(run_id, "reward_intelligence_summary", "reward-intelligence.json", json.dumps(result, sort_keys=True, default=str))
+    # The artifact row carries observed_at; omit the volatile collection
+    # timestamp so identical no-change reward scans deduplicate by content hash.
+    artifact_result = {key: value for key, value in result.items() if key != "collected_at"}
+    store.artifact(run_id, "reward_intelligence_summary", "reward-intelligence.json",
+                   json.dumps(artifact_result, sort_keys=True, default=str))
     return result

@@ -15,6 +15,7 @@ from web3.middleware import ExtraDataToPOAMiddleware
 from wallet_keys import resolve_polygon_execution_key
 from private_tx import private_submission_status, send_polygon_raw_transaction
 from polygon_rpc import connect_polygon_web3, max_gas_price_wei, live_polygon_fee_data
+from execution_policy import gas_price_within_cap
 from security_utils import redact_secrets
 from web3.middleware import ExtraDataToPOAMiddleware
 
@@ -374,6 +375,10 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
  fee_data=live_polygon_fee_data(w3)
  gas_price=int(fee_data["gas_price_wei"])
  if gas_price<=0: return {"status":"skip","reason":"live Polygon fee quote is missing or invalid"}
+ if allow_broadcast and not gas_price_within_cap(gas_price):
+  return {"status":"skip","reason":"live Polygon gas price exceeds the 300 Gwei execution ceiling",
+          "gas_price_wei":str(gas_price),"gas_price_cap_wei":str(max_gas_price_wei()),
+          "broadcast":False}
  if executor.functions.owner().call().lower()!=account.address.lower():
   return {"status":"skip","reason":"signer is not executor owner"}
  if executor.functions.paused().call():
@@ -474,6 +479,8 @@ def _execute_one(store,w3,account,executor,quoter,morpho,market_id,borrower,posi
           "gas_limit":gas_limit,"estimated_gas_units":estimated_gas_units,
           "gas_cost_uses_padded_limit":True,
           "gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
+          "gas_price_cap_wei":max_gas_price_wei(),
+          "execution_gas_eligible":gas_price_within_cap(gas_price),
           "repay_shares":repay_shares,"repay_assets":repay_assets,
           "flash_loan_amount":flash_amount,"quoted_output":collateral_quote,
           "amount_out_minimum":amount_out_min,"swap_path":"0x"+swap_path.hex(),
@@ -857,8 +864,9 @@ def _execute_morpho_candidates_impl(store, limit=50):
  simulation_readiness=morpho_execution_readiness(
   store,require_execution_enabled=False,require_private_submission=False
  )
- # A local Anvil fork can safely simulate the reviewed uncapped V2
- # bytecode even while the mainnet executor remains paused and unallowlisted.
+ # A local Anvil fork can safely simulate the reviewed V2 contract bytecode
+ # while the mainnet executor remains paused and unallowlisted. The 300 Gwei
+ # worker ceiling still governs any later live execution.
  # Only identity, registry, RPC and contract wiring are required on mainnet;
  # pause/allowlist and legacy V1 gas-cap checks are applied to the fork's V2.
  simulation_missing=[
@@ -986,7 +994,7 @@ def _execute_morpho_candidates_impl(store, limit=50):
     item["planned_gas_limit_estimate"]=plan_evidence.get("gas_limit_estimate")
     item["simulation_environment"]="anvil_polygon_mainnet_fork"
     item["simulation_fork_block"]=fork_block
-    item["simulation_executor_version"]="uncapped_v2_local_deployment"
+    item["simulation_executor_version"]="v2_local_deployment_worker_cap_300_gwei"
     item["simulation_executor_code_hash"]=local_executor_hash
     item["simulation_executor_address"]=executor.address
     item["mainnet_executor_address"]=executor_address
@@ -1034,6 +1042,16 @@ def _execute_morpho_candidates_impl(store, limit=50):
   return {"ok":True,"enabled":enabled,"broadcast":False,"processed":len(results),
           "profitable_simulations":0,"results":results,"reconciliation":reconciliation,"readiness":readiness}
  if enabled:
+  activation_fee_data=live_polygon_fee_data(base_w3)
+  activation_gas_price=int(activation_fee_data["gas_price_wei"])
+  if not gas_price_within_cap(activation_gas_price):
+   return {"ok":True,"enabled":True,"broadcast":False,
+           "status":"execution_gas_ceiling_exceeded",
+           "reason":"Live Polygon gas exceeds the 300 Gwei ceiling; no allowlist, pause or liquidation transaction was submitted.",
+           "gas_price_wei":str(activation_gas_price),
+           "gas_price_cap_wei":str(max_gas_price_wei()),
+           "best_simulation":best,"processed":len(results),"results":results,
+           "readiness":morpho_execution_readiness(store,True,True)}
   market_id,borrower,bps,planned_item=best_context
   admin_actions=[]
   try:
@@ -1172,10 +1190,16 @@ def morpho_execution_readiness(store,require_execution_enabled=True,require_priv
    except Exception:
     pass
    live_gas_price = int(w3.eth.gas_price)
+   configured_gas_cap = max_gas_price_wei()
+   execution_gas_eligible = gas_price_within_cap(live_gas_price)
+   if require_execution_enabled and not execution_gas_eligible:
+    missing.append("live Polygon gas price exceeds the 300 Gwei execution ceiling")
    if legacy_gas_cap is not None and live_gas_price > legacy_gas_cap:
-    missing.append("deployed executor has immutable legacy gas-price ceiling: "+str(legacy_gas_cap)+" wei, below live gas price "+str(live_gas_price)+" wei; deploy verified uncapped v2 before broadcasting")
+    missing.append("deployed executor has immutable legacy gas-price ceiling: "+str(legacy_gas_cap)+" wei, below live gas price "+str(live_gas_price)+" wei")
    result.update({"legacy_gas_price_cap_wei":legacy_gas_cap,
-                  "live_gas_price_wei":str(live_gas_price)})
+                  "live_gas_price_wei":str(live_gas_price),
+                  "execution_gas_price_cap_wei":str(configured_gas_cap),
+                  "execution_gas_eligible":execution_gas_eligible})
    if registry and registry[0].lower()!=owner.lower(): missing.append("deployment registry owner mismatch")
    if registry and registry[3]:
     try:

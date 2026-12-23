@@ -21,13 +21,46 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
 
     def test_morpho_scanning_runs_only_on_continuous_block_lane(self):
         self.assertNotIn("morpho_liquidations",runner.SCHEDULE)
-        self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_liquidations"],30)
+        self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_liquidations"],120)
         self.assertIn("morpho_liquidations",runner.LAYER_LOCKS)
         import inspect
         self.assertIn('"morpho_liquidations": _morpho_liquidation_layer',
                       inspect.getsource(runner._continuous_block_received))
         self.assertNotIn('"morpho_liquidations": _morpho_liquidation_layer',
                          inspect.getsource(runner.scheduler))
+
+    def test_morpho_planning_is_decoupled_from_discovery(self):
+        import inspect
+        self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_planner"],30)
+        self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_execution"],15)
+        self.assertIn("morpho_planner",runner.LAYER_LOCKS)
+        scan_source=inspect.getsource(runner._morpho_liquidation_layer)
+        planner_source=inspect.getsource(runner._morpho_planner_layer)
+        continuous_source=inspect.getsource(runner._continuous_block_received)
+        self.assertNotIn("plan_morpho_liquidations",scan_source)
+        self.assertIn("plan_morpho_liquidations",planner_source)
+        self.assertIn('"morpho_planner": _morpho_planner_layer',continuous_source)
+        self.assertNotIn('"morpho_planner": _morpho_planner_layer',inspect.getsource(runner.scheduler))
+        self.assertIn('"morpho_planner"',inspect.getsource(runner._scheduled_run))
+
+    def test_beefy_harvest_discovery_is_disabled_by_default(self):
+        with patch.dict("os.environ", {}, clear=True):
+            with patch.object(runner, "scan_polygon_beefy_harvests") as scan:
+                result = runner._permissionless_harvest_layer("test-run", "polygon")
+        scan.assert_not_called()
+        self.assertTrue(result["skipped"])
+        self.assertEqual(result["status"], "disabled_by_scope")
+        self.assertFalse(result["broadcast"])
+
+    def test_routine_scheduler_artifacts_are_sampled_but_failures_are_kept(self):
+        runner.ARTIFACT_LAST_WRITTEN.clear()
+        with patch.dict("os.environ", {"KRATOS_SUMMARY_ARTIFACT_INTERVAL_SECONDS": "300"}):
+            with patch.object(runner.time, "monotonic", side_effect=[400, 450, 701]):
+                self.assertTrue(runner._should_write_scheduled_artifact("planner"))
+                self.assertFalse(runner._should_write_scheduled_artifact("planner"))
+                self.assertTrue(runner._should_write_scheduled_artifact("planner"))
+            with patch.object(runner.time, "monotonic", return_value=710):
+                self.assertTrue(runner._should_write_scheduled_artifact("planner", force=True))
 
     def test_aave_liquidation_discovery_has_independent_two_minute_schedule(self):
         self.assertIn("aave_liquidations", runner.SCHEDULE)

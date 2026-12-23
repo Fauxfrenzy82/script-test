@@ -29,6 +29,7 @@ For each fresh unhealthy candidate, the planner evaluates multiple repay sizes, 
 - Slippage is applied to minimum output.
 - Gas is priced at the current Polygon gas price and converted into debt-token units.
 - Candidates are ranked first by current debt USD, then each repayment size is repriced with actual gas; only strictly positive post-gas outcomes qualify for execution.
+- Live execution and administrative transactions are hard-capped at 300 Gwei. Research and fork simulation continue above the cap, but no transaction may be submitted.
 - A positive plan never approves a market. Each market must be explicitly approved by the operator; KRATOS verifies its Morpho market ID, requires both assets to be allowlisted, and writes the market permission on-chain.
 
 The planner is read-only. Its gas estimate is conservative but not an exact transaction estimate before the executor is deployed.
@@ -51,7 +52,8 @@ The contract does not discover borrowers, compute health, quote routes, estimate
 
 ## Gas and profitability policy
 
-- No fixed Gwei gas-price ceiling; the gas amount is charged against expected liquidation proceeds.
+- A hard 300 Gwei ceiling applies to live Polygon execution and administrative transactions. The configured environment value may lower, but never raise, this ceiling.
+- Research and fork simulation continue above 300 Gwei; execution remains blocked until the live fee quote is at or below the ceiling.
 - No arbitrary fixed-dollar minimum profit or percentage margin.
 - No 1.5× profit-to-gas multiplier.
 - No Morpho flash-loan fee buffer.
@@ -61,7 +63,7 @@ The contract does not discover borrowers, compute health, quote routes, estimate
 - Only positive realised net USD counts toward the ten-profit milestone.
 
 
-**Deployment compatibility:** the currently registered Polygon V1 executor has an immutable 300 Gwei check. The source-level V2 change does not alter it. A new uncapped V2 deployment must be explicitly confirmed and verified before execution above that former threshold.
+**Deployment compatibility:** the registered Polygon V1 executor has an immutable 300 Gwei check. The V2 source may be uncapped at contract level, but the worker and administrative transaction paths enforce the same hard 300 Gwei ceiling. No new deployment is required or permitted merely to bypass that ceiling.
 
 ## Submission and receipt safety
 

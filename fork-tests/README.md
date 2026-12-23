@@ -7,7 +7,7 @@ This document describes the active production worker. Older multi-chain, cross-D
 - Active chain: Polygon PoS, chain ID 137.
 - Primary strategy: Morpho Blue liquidation research and guarded execution.
 - Additional Polygon liquidation discovery: Aave V2, Aave V3, RNT Lend (separate Aave V3 fork), Compound V3 (Comet), and Fluid Vaults.
-- The worker synchronizes all 50 Polygon Lending targets with per-protocol family, liquidation-model and discovery profiles. Six partial borrower adapters are mapped (Morpho, Aave V2, Aave V3, RNT, Compound V3, Fluid); other targets enter deployment/ABI discovery and remain borrower-scan-disabled until their actual Polygon deployments and mechanics are verified. Deprecated protocols are historical-only.
+- The current Polygon catalogue contains 59 protocol targets. Thirteen borrower-discovery adapters are enabled, including Morpho, Aave V2/V3, RNT, Compound V3, Fluid and additional Polygon lending protocols. All thirteen remain marked partial; none is execution-approved. Other targets remain metadata-only or historical until their actual Polygon deployments and liquidation mechanics are verified.
 - Aave V2, RNT, Compound V3 and Fluid are discovery-only. Aave V3 has a separate execution path that remains independently disabled by default; RNT, Compound and Fluid have no live executor.
 - RNT Lend is isolated from the official Aave executor. Recent public incident reporting makes RNT execution a separate security-review gate.
 - Disabled/removed from the active worker: Ethereum, Base, Arbitrum, Optimism, generic cross-DEX arbitrage, cross-chain gas intelligence, capital-universe scans and multi-chain pool cataloguing.
@@ -18,7 +18,7 @@ This document describes the active production worker. Older multi-chain, cross-D
 The Morpho lane runs continuously on the Polygon new-head stream, with HTTP block polling fallback.
 
 1. Fetch the chain-wide Polygon Morpho Blue market feed using the documented cursor pagination; include listed and unlisted markets and classify every returned LLTV band locally.
-2. Rotate a bounded set of markets through the Morpho transaction/event indexer. Persist event cursors and known borrower addresses.
+2. Process up to 100 markets and 25 event histories per pass through persisted cursors. The complete 699-market inventory rotates across successive passes. Persist event cursors and known borrower addresses.
 3. Enumerate borrower positions through the public Read API with independent per-market cursors.
 4. Merge API positions and event-indexed borrowers.
 5. Read market parameters, accrued borrow state, oracle price, IRM and borrower position from Polygon.
@@ -29,7 +29,7 @@ The event indexer is required because the public Read API is not a complete mark
 
 ## 3. Morpho opportunity planner
 
-For the current unhealthy-position universe, the read-only planner builds a debt profile and ranks the largest dollar-denominated debt positions first. It does not compare raw token units across different assets. For each selected fresh unhealthy candidate, it:
+For the current unhealthy-position universe, the read-only planner builds a debt profile and ranks the largest dollar-denominated debt positions first. It does not compare raw token units across different assets. For each unhealthy candidate observed within the last seven days, including stale records, it first re-reads current Polygon state at the latest pinned block; only a currently unhealthy position proceeds to planning. It then:
 
 - recalculates debt shares and accrued assets;
 - tests multiple repay sizes (5%, 10%, 25%, 50%, 75%, 100% by default);
@@ -39,7 +39,7 @@ For the current unhealthy-position universe, the read-only planner builds a debt
 - applies configured slippage;
 - records indicative quote economics but leaves net profit unknown until final executor calldata is estimated and simulated;
 - prices final padded gas at the live Polygon fee quote and converts it to the debt token;
-- rejects any execution whose conservative post-gas net proceeds are not strictly positive. There is no fixed Gwei ceiling, arbitrary USD profit floor, margin floor, or configured trade gas-unit ceiling.
+- rejects any execution above the hard 300 Gwei ceiling or whose conservative post-gas net proceeds are not strictly positive. There is no arbitrary USD profit floor or percentage margin floor.
 - records every size and the best plan in Neon.
 
 A positive plan never approves a market. An operator must explicitly approve each market through the authenticated market-allowlist control; KRATOS verifies the live Morpho market ID, requires both token assets to be allowlisted, and submits the on-chain market permission. The contract independently enforces that market permission.
@@ -63,7 +63,8 @@ The contract does not discover borrowers, compute health, estimate USD gas or ch
 
 ## 5. Economic policy
 
-- No fixed gas-price ceiling. Any positive live gas quote may be considered, but the complete gas cost is deducted from liquidation proceeds.
+- Live Polygon Morpho execution is capped at 300 Gwei. Research and exact fork simulation continue above the ceiling, but no live execution or administrative transaction is eligible.
+- `MORPHO_MAX_GAS_PRICE_WEI` may lower the cap but cannot raise it above 300 Gwei; complete live gas cost is still deducted from liquidation proceeds.
 - No arbitrary fixed-dollar profit threshold or percentage margin threshold.
 - No 1.5× profit-to-gas multiplier.
 - No Morpho flash-loan fee buffer.
@@ -85,10 +86,10 @@ The contract does not discover borrowers, compute health, estimate USD gas or ch
 
 ## 7. Gas and RPC policy
 
-- Morpho liquidation has no fixed Gwei ceiling. The exact live fee quote is included in per-transaction profitability.
+- Morpho live execution has a hard 300 Gwei ceiling. Discovery, candidate revalidation and simulation continue above it, but no live execution or administrative transaction is eligible.
 - Read-only discovery uses configured Polygon RPC first and keyless public Polygon endpoints as fallback.
 - Multicall3 reduces the route-quote workload; a configurable priority pool is ranked by current debt USD and the largest candidates are evaluated first.
-- Block polling fallback defaults to 5 seconds; Morpho analysis refresh defaults to 30 seconds.
+- Block polling fallback defaults to 5 seconds. Morpho market discovery runs every 120 seconds; independent planning runs every 30 seconds; the simulation/execution-readiness lane runs every 15 seconds. The market and event work per pass is bounded to avoid a full-universe scan blocking planning.
 - No paid RPC key is required for the read-only Morpho pipeline.
 - A private transaction endpoint is required for the default execution path; public fallback is a deliberate opt-in and carries mempool exposure.
 
@@ -96,17 +97,20 @@ The contract does not discover borrowers, compute health, estimate USD gas or ch
 
 | Lane | Cadence | Role |
 |---|---:|---|
-| Morpho discovery, event indexing and planning | 30 seconds | Primary opportunity engine |
-| Merkl wallet reward refresh | 15 seconds | Supplementary wallet-specific claimable value |
-| Reward profitability refresh | 30 seconds | Claim gas versus net reward |
-| Beefy harvest observations | 45 seconds | Supplementary; Polygon catalogue has historically shown EOL vaults |
-| Wallet diagnostics | 5 minutes | Signer/address/chain health |
+| Morpho market/borrower discovery | 120 seconds | Up to 100 markets and 25 event histories per pass |
+| Morpho planning and stale-candidate revalidation | 30 seconds | Independent of discovery pagination |
+| Morpho simulation / execution-readiness lane | 15 seconds | Exact simulation; live broadcast remains disabled |
+| Polygon Merkl wallet reward refresh | 180 seconds | Wallet-specific claimable value |
+| Reward profitability refresh | 300 seconds | Claim gas versus net reward |
+| Beefy harvest observations | Disabled | Explicitly outside active scope |
+| Wallet diagnostics | 10 minutes | Signer/address/chain health |
 | Aave liquidation discovery | 5 minutes | Secondary opportunity source; indexed Borrow events and pinned-block health rechecks |
 | RNT Lend liquidation discovery | 5 minutes | Separate Aave V3-fork Pool, DataProvider and oracle; discovery only |
 | Compound V3 liquidation discovery | 5 minutes | USDC and USDT Comet markets; absorb/buyCollateral model; discovery only |
 | Fluid liquidation discovery | 5 minutes | Fluid VaultLiquidationResolver available-swap inventory; discovery only |
 | Polygon RPC health | 2 minutes | Connectivity |
 | Morpho core readiness | 6 hours | Contract code/block evidence |
+| Routine scheduler summary artifacts | 5 minutes per layer | Errors retained immediately; unchanged evidence deduplicated |
 
 No generic DEX-cycle scanner or cross-chain scan is scheduled.
 
@@ -129,6 +133,8 @@ Render defaults:
 - `KRATOS_MORPHO_AUTO_DEPLOY=false`
 - `KRATOS_MORPHO_EXECUTION_ENABLED=false`
 - `KRATOS_AAVE_EXECUTION_ENABLED=false`
+- `REWARD_EXECUTION_ENABLED=false`
+- `KRATOS_BEEFY_RESEARCH_ENABLED=false`
 - `KRATOS_ALLOW_PUBLIC_TX_FALLBACK=false`
 - `POLYGON_PRIVATE_TX_RPC_URL` (secret private Polygon submission endpoint)
 - `POLYGON_PRIVATE_TX_CHAIN_ID=137`
@@ -144,12 +150,14 @@ Control endpoints (all require `Authorization: Bearer <CONTROL_TOKEN>`):
 - `POST /morpho/executor-pause` — pause or unpause; unpause is refused until the other readiness checks pass.
 
 
-**Existing deployment migration:** the previously deployed Morpho V1 bytecode contains an immutable 300 Gwei check. Source changes cannot remove a check already on-chain. The uncapped V2 source must be compiled, tested, explicitly deployed as a new address, verified, and have its market/token allowlists restored before execution above 300 Gwei is possible. The old contract must remain paused and must not be assumed to have the new policy.
+**Executor compatibility:** the previously deployed Morpho V1 bytecode contains an immutable 300 Gwei check. The V2 source may not contain that immutable check, but the worker and every administrative transaction path enforce a hard 300 Gwei ceiling. Research and fork simulation may continue above the ceiling; live execution remains blocked. The old contract must remain paused until all separate execution-readiness requirements are satisfied.
 
 ## 10. Neon evidence tables
 
 The Morpho lane uses:
 
+- `morpho_market_inventory`
+- `morpho_market_events`
 - `morpho_liquidation_candidates`
 - `morpho_market_allowlist`
 - `morpho_scan_cursors`
@@ -162,6 +170,9 @@ The Morpho lane uses:
 - `fluid_liquidation_swaps`
 - `protocol_observations`
 - `research_runs`
+- `rewards.reward_observations`
+- `rewards.claim_checks`
+- `rewards.claim_profitability_assessments`
 
 The attempt table preserves the transaction hash from broadcast through receipt reconciliation. Only `status='confirmed'` with positive `net_profit_usd` contributes to the realised-profit milestone.
 

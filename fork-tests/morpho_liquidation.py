@@ -331,6 +331,23 @@ def _market_inventory_count(store) -> int:
         return 0
 
 
+def _bounded_scan_limit(name: str, default: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(1, min(maximum, value))
+
+
+def _scan_limits() -> tuple[int, int, int]:
+    """Bound work per pass while rotating the complete Polygon market universe."""
+    return (
+        _bounded_scan_limit("MORPHO_SCAN_MARKET_LIMIT", 100, 1000),
+        _bounded_scan_limit("MORPHO_SCAN_BORROWERS_PER_MARKET", 1000, 1000),
+        _bounded_scan_limit("MORPHO_EVENT_MARKET_LIMIT", 25, 100),
+    )
+
+
 def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     """Discover indexed borrowers and verify each position's current health on Polygon."""
     if os.getenv("ACTIVE_CHAIN", "polygon").lower() != "polygon":
@@ -338,8 +355,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     _ensure_schema(store)
     w3, rpc_source = connect_polygon_web3(timeout=15, require_code=(MORPHO_POLYGON, MULTICALL3))
     morpho = w3.eth.contract(address=MORPHO_POLYGON, abi=MORPHO_ABI)
-    market_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_MARKET_LIMIT", "1000"))))
-    borrower_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_BORROWERS_PER_MARKET", "1000"))))
+    market_limit, borrower_limit, event_market_limit = _scan_limits()
     tier_specs = [
         ("very_low",0,500_000_000_000_000_000),
         ("low",500_000_000_000_000_000,650_000_000_000_000_000),
@@ -439,7 +455,6 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     collateral_verified_positions = collateral_unverified_positions = 0
     event_errors = 0
     event_indexers = []
-    event_market_limit = max(1,min(100,int(os.getenv("MORPHO_EVENT_MARKET_LIMIT","100"))))
     event_market_index = int(_get_cursor(store,"event_market_index") or 0)
     selected_event_markets, next_event_market_index = _select_event_markets(
         markets, event_market_index, event_market_limit,

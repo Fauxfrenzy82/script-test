@@ -15,6 +15,7 @@ from typing import Any
 
 from web3 import Web3
 from polygon_rpc import connect_polygon_web3, live_polygon_fee_data
+from execution_policy import max_gas_price_wei
 from security_utils import redact_secrets
 
 from morpho_execution import (
@@ -1238,14 +1239,30 @@ def _polymarket_exit_quote(
     return ("polymarket_clob", quoted, amount_out_min, b"", [], 0, route_tokens, assessment)
 
 def _execution_gas_gate(gas_price_wei: int, gas_cap_wei: int | None = None) -> dict[str, Any]:
-    # Compatibility helper for callers/tests. The supplied legacy cap is ignored.
-    eligible = int(gas_price_wei) > 0
+    # A caller may tighten the cap, but can never raise the shared 300 Gwei limit.
+    cap = max_gas_price_wei()
+    if gas_cap_wei is not None:
+        try:
+            supplied_cap = int(gas_cap_wei)
+            cap = min(cap, supplied_cap) if supplied_cap > 0 else 0
+        except (TypeError, ValueError):
+            cap = 0
+    price = int(gas_price_wei)
+    eligible = price > 0 and cap > 0 and price <= cap
+    if price <= 0:
+        reason = "live Polygon fee quote is missing or invalid"
+    elif cap <= 0:
+        reason = "Polygon execution gas-price cap is disabled or invalid"
+    elif price > cap:
+        reason = "live Polygon gas price exceeds the 300 Gwei execution ceiling"
+    else:
+        reason = None
     return {
         "eligible": eligible,
-        "gas_price_wei": int(gas_price_wei),
-        "gas_price_cap_wei": None,
-        "reason": None if eligible else "live Polygon fee quote is missing or invalid",
-        "policy": "no_fixed_gas_price_ceiling; net_profitability_only",
+        "gas_price_wei": price,
+        "gas_price_cap_wei": cap,
+        "reason": reason,
+        "policy": "max_300_gwei_execution_ceiling; live_net_profitability",
         "research_continues": True,
         "broadcast": False,
     }
@@ -1261,14 +1278,9 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     block = int(w3.eth.block_number)
     fee_data = live_polygon_fee_data(w3)
     gas_price = int(fee_data["gas_price_wei"])
-    # Gas price is never an eligibility gate. It is priced at the live fee quote
-    # and fully deducted in the executor's positive-net-profit calculation.
-    execution_gas_gate = {
-        "eligible": True, "gas_price_wei": gas_price, "gas_price_cap_wei": None,
-        "reason": None, "policy": "no_fixed_gas_price_ceiling; net_profitability_only",
-        "research_continues": True, "broadcast": False,
-    }
-    execution_gas_eligible = True
+    # Research and profitability pricing continue above the cap; execution does not.
+    execution_gas_gate = _execution_gas_gate(gas_price)
+    execution_gas_eligible = bool(execution_gas_gate["eligible"])
     historical_liquidation_diagnostics = _inspect_historical_liquidations(w3, store, block)
     morpho = w3.eth.contract(address=MORPHO, abi=MORPHO_ABI)
     quoter = w3.eth.contract(address=QUOTER_V2, abi=QUOTER_ABI)
@@ -1288,19 +1300,21 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
         "MORPHO_REPAY_BPS_OPTIONS", "500,1000,2500,5000,7500,10000"
     ).split(",") if x.strip())
     size_options = tuple(x for x in size_options if 100 <= x <= 10_000) or (500,1000,2500,5000,7500,10000)
-    freshness_block = max(0, block-5000)
+    # Stale evidence is only a priority hint. Every selected candidate is
+    # re-read from Polygon at the current block before it can become a plan.
     select_columns = """c.market_id,c.borrower_address,
         c.evidence->'health'->>'borrowed_assets' AS debt_raw,
         c.evidence->'loan_token'->>'address' AS debt_token,
         c.evidence->'loan_token'->>'decimals' AS debt_decimals,
         c.evidence->'loan_token'->>'symbol' AS debt_symbol,
         c.observed_at,c.planner_checked_at,
-        c.evidence->'health'->>'max_borrow_assets' AS max_borrow_raw"""
+        c.evidence->'health'->>'max_borrow_assets' AS max_borrow_raw,
+        c.verified_block"""
     with store.connect() as conn, conn.cursor() as cur:
         cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
           WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
-            AND c.verified_block >= %s
+            AND c.observed_at >= now()-interval '7 days'
             AND (c.planner_checked_at IS NULL OR c.planner_checked_at < now()-interval '2 minutes')
             AND NOT EXISTS (
               SELECT 1 FROM morpho_liquidation_plans p
@@ -1313,13 +1327,13 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                   ELSE interval '5 minutes'
                 END
             )
-          ORDER BY c.planner_checked_at NULLS FIRST,c.observed_at DESC""", (freshness_block,))
+          ORDER BY c.planner_checked_at NULLS FIRST,c.observed_at DESC""")
         candidate_pool = cur.fetchall()
         cur.execute(f"""SELECT {select_columns}
           FROM morpho_liquidation_candidates c
           WHERE c.status='unhealthy_candidate' AND c.is_healthy=false
-            AND c.verified_block >= %s
-          ORDER BY c.observed_at DESC""", (freshness_block,))
+            AND c.observed_at >= now()-interval '7 days'
+          ORDER BY c.observed_at DESC""")
         profile_rows = cur.fetchall()
 
     # Price each distinct debt asset once, then rank borrowers by debt notional
@@ -1398,6 +1412,8 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
             "max_borrow_units":None if max_borrow_units is None else str(max_borrow_units),
             "health_deficit_units":None if max_borrow_units is None or debt_units is None else str(max(Decimal(0),debt_units-max_borrow_units)),
             "health_deficit_usd":None if max_borrow_units is None or debt_units is None else str(max(Decimal(0),debt_units-max_borrow_units)*token_prices[token]),
+            "observed_at":str(row[6]),
+            "verified_block":int(row[9] or 0),
         })
         priced_profile.append(value)
         entry = token_profile.setdefault(token, {
@@ -1423,6 +1439,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     )
     debt_profile = {
         "positions":len(profile_rows),
+        "candidate_age_policy":"up to 7 days; selected candidates are reverified on-chain at the current block before planning",
         "priced_positions":len(priced_profile),
         "unpriced_positions":unpriced_profile,
         "borrowers":len({str(row[1]).lower() for row in profile_rows}),
@@ -1457,8 +1474,8 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
     debt_profile["candidate_pool_size"] = len(candidate_pool)
     debt_profile["candidate_limit"] = limit
     debt_profile["candidate_limit_policy"] = (
-        "all_fresh_unhealthy_candidates_ranked_by_live_usd_debt"
-        if limit is None else "top_live_usd_debt_candidates_with_explicit_limit"
+        "all_unhealthy_candidates_seen_within_7_days_ranked_by_usd_debt_and_reverified_onchain"
+        if limit is None else "top_usd_debt_candidates_seen_within_7_days_reverified_onchain"
     )
     plans = []
     errors = []
@@ -1671,6 +1688,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
                     "market_lltv_wad": str(params[4]), "oracle_price_1e36": str(oracle_price),
                     "rpc_source": "configured" if rpc_source == os.getenv("POLYGON_RPC_URL","").strip() else "public_fallback",
                     "execution_gas_eligible": execution_gas_eligible,
+                    "execution_gas_price_cap_wei": execution_gas_gate["gas_price_cap_wei"],
                     "execution_gas_gate_reason": execution_gas_gate["reason"],
                     "execution_authorized": False, "broadcast": False,
                 }
@@ -1755,7 +1773,7 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
               "net_positive_estimate_candidates":sum(1 for x in plans if x["best_size"]["status"]=="awaiting_exact_transaction_simulation"),
               "top_opportunities":plans[:10],
               "errors":errors,"gas_price_wei":gas_price,"gas_fee_source":fee_data["source"],"gas_fee_sampled_at":fee_data["sampled_at"],
-              "gas_price_cap_wei":None,"execution_gas_gate":execution_gas_gate,"debt_profile":debt_profile,
+              "gas_price_cap_wei":execution_gas_gate["gas_price_cap_wei"],"execution_gas_gate":execution_gas_gate,"debt_profile":debt_profile,
               "gas_limit_estimate":gas_limit,"gas_estimate_is_exact":False,
               "gas_estimate_source":"operator_configured_live_fee_estimate_with_margin" if gas_limit is not None else "missing_MORPHO_ESTIMATED_GAS_UNITS",
               "gas_estimate_margin_bps":gas_margin_bps,
@@ -1763,6 +1781,37 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
               "net_profit_authority":"morpho_execution_exact_simulation",
               "execution_authorized":False,"broadcast":False}
     if store is not None and run_id:
+        # The database already stores each candidate and plan update. Keep the
+        # raw artifact as a change-detected evidence snapshot, not a per-block log.
+        gate = result.get("execution_gas_gate") or {}
+        artifact_result = {
+            "chain_id": result.get("chain_id"),
+            "candidates_considered": result.get("candidates_considered"),
+            "plans_created": result.get("plans_created"),
+            "gross_positive_candidates": result.get("gross_positive_candidates"),
+            "net_positive_estimate_candidates": result.get("net_positive_estimate_candidates"),
+            "gas_price_cap_wei": result.get("gas_price_cap_wei"),
+            "gas_fee_source": result.get("gas_fee_source"),
+            "execution_gas_gate": {
+                "eligible": gate.get("eligible"),
+                "reason": gate.get("reason"),
+                "gas_price_within_cap": gate.get("gas_price_within_cap"),
+                "gas_price_cap_wei": gate.get("gas_price_cap_wei"),
+            },
+            "candidate_age_policy": (result.get("debt_profile") or {}).get("candidate_age_policy"),
+            "top_opportunities": [
+                {
+                    "market_id": item.get("market_id"),
+                    "borrower": item.get("borrower"),
+                    "debt_notional_usd": item.get("debt_notional_usd"),
+                    "best_size": item.get("best_size"),
+                }
+                for item in result.get("top_opportunities", [])
+            ],
+            "errors": result.get("errors", []),
+            "execution_authorized": False,
+            "broadcast": False,
+        }
         store.artifact(run_id,"morpho_liquidation_planner","morpho-liquidation-plans.json",
-                       json.dumps(result,sort_keys=True,default=str))
+                       json.dumps(artifact_result,sort_keys=True,default=str))
     return result
