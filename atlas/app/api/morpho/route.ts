@@ -13,6 +13,7 @@ export async function GET() {
     const [
       markets,
       marketTiers,
+      highRiskMarkets,
       borrowers,
       protocols,
       protocolSummary,
@@ -41,6 +42,15 @@ export async function GET() {
         WHERE chain_id=137
         GROUP BY lltv_tier
         ORDER BY lltv_tier
+      `),
+      sql.unsafe(`
+        SELECT market_id,loan_token,collateral_token,lltv_tier,lltv_wad::text AS lltv_wad,
+               listed,last_seen_at
+        FROM morpho_market_inventory
+        WHERE chain_id=137 AND lltv_tier IN ('medium','high','very_high')
+        ORDER BY CASE lltv_tier WHEN 'very_high' THEN 3 WHEN 'high' THEN 2 ELSE 1 END DESC,
+                 lltv_wad DESC
+        LIMIT 25
       `),
       sql.unsafe(`
         SELECT count(*)::int AS active_borrowers,
@@ -199,6 +209,7 @@ export async function GET() {
       scope: { chain: 'polygon', chainId: 137, protocol: 'Morpho Blue' },
       markets: markets[0] || {},
       marketTiers,
+      highRiskMarkets,
       borrowers: borrowers[0] || {},
       protocols,
       protocolSummary: protocolSummary[0] || {},
