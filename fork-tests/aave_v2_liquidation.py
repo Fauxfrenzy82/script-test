@@ -113,7 +113,7 @@ def _borrowers_from_logs(logs: list[dict]) -> set[str]:
             found.add(address)
     return found
 
-def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, gas_price, pol_usd):
+def _candidate_pairs(w3, data, oracle, pool, borrower, reserves, block, quoter, gas_price, pol_usd, gas_market):
     account = pool.functions.getUserAccountData(borrower).call(block_identifier=block)
     health_factor=int(account[5])
     if health_factor >= 10**18 or int(account[1]) <= 0:
@@ -299,7 +299,7 @@ def scan_aave_v2_liquidations(store, run_id: str) -> dict[str, Any]:
     checked=[]
     for borrower in due_borrowers:
         try:
-            borrower_results=_candidate_pairs(w3,data,oracle,pool,borrower,reserves,block,quoter,gas_price,pol_usd)
+            borrower_results=_candidate_pairs(w3,data,oracle,pool,borrower,reserves,block,quoter,gas_price,pol_usd,gas_market)
             all_results.extend(borrower_results)
             if not borrower_results:
                 with store.connect() as conn:
