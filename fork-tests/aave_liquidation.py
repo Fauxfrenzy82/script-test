@@ -229,7 +229,7 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
         if not w3.eth.get_code(address,block_identifier=block):
             raise RuntimeError("Aave/Uniswap dependency has no bytecode: "+address)
     cursor=_get_cursor(store)
-    start,coverage_mode=_initial_scan_start(block,cursor,bool(os.getenv("AAVE_ARCHIVE_RPC_URL")),int(os.getenv("AAVE_RECENT_WINDOW_BLOCKS","9000")))
+    start,coverage_mode=_initial_scan_start(block,cursor,(bool(os.getenv("AAVE_ARCHIVE_RPC_URL")) or bool(PUBLIC_POLYGON_ARCHIVE_RPCS)),int(os.getenv("AAVE_RECENT_WINDOW_BLOCKS","9000")))
     max_blocks=max(1000,min(100000,int(os.getenv("AAVE_LOG_SCAN_MAX_BLOCKS","25000"))))
     end=min(block,start+max_blocks-1)
     chunk=max(100,min(5000,int(os.getenv("AAVE_LOG_SCAN_CHUNK","1000"))))
@@ -295,5 +295,5 @@ def scan_aave_liquidations(store, run_id: str) -> dict[str, Any]:
       "accounts_checked":len(checked),"indexed_borrower_total":len(due_borrowers),"candidate_pairs":len(all_results),
       "positive_estimates":sum(1 for x in all_results if x["status"]=="indicative_positive" and Decimal(x["net_profit_usd"])>=min_profit),
       "execution_enabled":False,"broadcast":False,"rpc_source":rpc_source,
-      "coverage":coverage_mode,"historical_backfill_available":bool(os.getenv("AAVE_ARCHIVE_RPC_URL")),
+      "coverage":coverage_mode,"historical_backfill_available":(bool(os.getenv("AAVE_ARCHIVE_RPC_URL")) or bool(PUBLIC_POLYGON_ARCHIVE_RPCS)),
       "min_net_profit_usd":"0; strictly positive net required"}
