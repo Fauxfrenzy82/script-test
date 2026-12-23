@@ -41,19 +41,34 @@ export default function AtlasPage() {
     if (!quiet) setRefreshing(true);
     try {
       const keys = ['overview', 'research', 'delta', 'evidence', 'observatory', 'gas', 'morpho', 'rewards'];
-      const values = await Promise.all(keys.map(async (key) => {
-        const response = await fetch('/api/' + key, { cache: 'no-store' });
-        if (!response.ok) throw new Error(key + ' returned ' + response.status);
-        return [key, await response.json()] as const;
+      const results: { key: string; payload: any; error?: string }[] = await Promise.all(keys.map(async (key) => {
+        try {
+          const response = await fetch('/api/' + key, { cache: 'no-store' });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return { key, payload: await response.json() };
+        } catch (e) {
+          return { key, payload: null, error: e instanceof Error ? e.message : 'source read failed' };
+        }
       }));
-      let network: any = { ok: false, error: 'Worker network status unavailable' };
+      let network: any = null;
+      let networkError = '';
       try {
         const response = await fetch('/api/network', { cache: 'no-store' });
-        if (response.ok) network = await response.json();
-      } catch {}
-      setData({ ...Object.fromEntries(values), network });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        network = await response.json();
+      } catch (e) {
+        networkError = e instanceof Error ? e.message : 'network status unavailable';
+      }
+      setData((previous) => {
+        const next = { ...previous };
+        for (const result of results) if (result.payload !== null) next[result.key] = result.payload;
+        if (network !== null) next.network = network;
+        return next;
+      });
       setLastRefresh(new Date());
-      setError('');
+      const failures = results.filter((result) => result.error).map((result) => result.key);
+      if (networkError) failures.push('network');
+      setError(failures.length ? 'Partial refresh; unavailable sources: ' + failures.join(', ') : '');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Refresh failed');
     } finally {
