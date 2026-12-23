@@ -21,13 +21,27 @@ class MorphoAdvancedResearchScheduleTests(unittest.TestCase):
 
     def test_morpho_scanning_runs_only_on_continuous_block_lane(self):
         self.assertNotIn("morpho_liquidations",runner.SCHEDULE)
-        self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_liquidations"],30)
+        self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_liquidations"],120)
         self.assertIn("morpho_liquidations",runner.LAYER_LOCKS)
         import inspect
         self.assertIn('"morpho_liquidations": _morpho_liquidation_layer',
                       inspect.getsource(runner._continuous_block_received))
         self.assertNotIn('"morpho_liquidations": _morpho_liquidation_layer',
                          inspect.getsource(runner.scheduler))
+
+    def test_morpho_planning_is_decoupled_from_discovery(self):
+        import inspect
+        self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_planner"],30)
+        self.assertEqual(runner.CONTINUOUS_INTERVALS["morpho_execution"],15)
+        self.assertIn("morpho_planner",runner.LAYER_LOCKS)
+        scan_source=inspect.getsource(runner._morpho_liquidation_layer)
+        planner_source=inspect.getsource(runner._morpho_planner_layer)
+        continuous_source=inspect.getsource(runner._continuous_block_received)
+        self.assertNotIn("plan_morpho_liquidations",scan_source)
+        self.assertIn("plan_morpho_liquidations",planner_source)
+        self.assertIn('"morpho_planner": _morpho_planner_layer',continuous_source)
+        self.assertNotIn('"morpho_planner": _morpho_planner_layer',inspect.getsource(runner.scheduler))
+        self.assertIn('"morpho_planner"',inspect.getsource(runner._scheduled_run))
 
     def test_aave_liquidation_discovery_has_independent_two_minute_schedule(self):
         self.assertIn("aave_liquidations", runner.SCHEDULE)
