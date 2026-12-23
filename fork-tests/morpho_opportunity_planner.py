@@ -1781,6 +1781,37 @@ def plan_morpho_liquidations(store, run_id: str | None = None, limit: int | None
               "net_profit_authority":"morpho_execution_exact_simulation",
               "execution_authorized":False,"broadcast":False}
     if store is not None and run_id:
+        # The database already stores each candidate and plan update. Keep the
+        # raw artifact as a change-detected evidence snapshot, not a per-block log.
+        gate = result.get("execution_gas_gate") or {}
+        artifact_result = {
+            "chain_id": result.get("chain_id"),
+            "candidates_considered": result.get("candidates_considered"),
+            "plans_created": result.get("plans_created"),
+            "gross_positive_candidates": result.get("gross_positive_candidates"),
+            "net_positive_estimate_candidates": result.get("net_positive_estimate_candidates"),
+            "gas_price_cap_wei": result.get("gas_price_cap_wei"),
+            "gas_fee_source": result.get("gas_fee_source"),
+            "execution_gas_gate": {
+                "eligible": gate.get("eligible"),
+                "reason": gate.get("reason"),
+                "gas_price_within_cap": gate.get("gas_price_within_cap"),
+                "gas_price_cap_wei": gate.get("gas_price_cap_wei"),
+            },
+            "candidate_age_policy": (result.get("debt_profile") or {}).get("candidate_age_policy"),
+            "top_opportunities": [
+                {
+                    "market_id": item.get("market_id"),
+                    "borrower": item.get("borrower"),
+                    "debt_notional_usd": item.get("debt_notional_usd"),
+                    "best_size": item.get("best_size"),
+                }
+                for item in result.get("top_opportunities", [])
+            ],
+            "errors": result.get("errors", []),
+            "execution_authorized": False,
+            "broadcast": False,
+        }
         store.artifact(run_id,"morpho_liquidation_planner","morpho-liquidation-plans.json",
-                       json.dumps(result,sort_keys=True,default=str))
+                       json.dumps(artifact_result,sort_keys=True,default=str))
     return result
