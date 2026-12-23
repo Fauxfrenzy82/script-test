@@ -326,7 +326,7 @@ export default function AtlasPage() {
               <Measure label="EXECUTION ENABLED" value={num(protocolSummary.execution_enabled)} note="No protocol is execution-approved" index="04" />
             </div>
             <div className="table-wrap"><table><thead><tr><th>PROTOCOL</th><th>ADAPTER</th><th>LIQUIDATION MODEL</th><th>TVL USD</th><th>DISCOVERY</th><th>EXECUTION</th></tr></thead><tbody>{(morpho.protocols || []).map((row: any) => <tr key={row.protocol_name}><td><b>{row.protocol_name}</b></td><td>{row.adapter_family}</td><td>{row.liquidation_model}</td><td>{money(row.tvl_usd)}</td><td><Status value={row.adapter_status} /></td><td>{row.execution_enabled ? 'ENABLED' : 'OFF'}</td></tr>)}</tbody></table></div>
-            <p className="footnote">All listed borrower adapters are currently marked partial. A catalogue entry does not establish complete borrower coverage, verified liquidation mechanics or execution readiness.</p>
+            <p className="footnote">All listed borrower adapters are currently marked partial. The remaining catalogue includes {num(protocolSummary.metadata_only)} metadata-only and {num(protocolSummary.historical_only)} historical-only targets. A catalogue entry does not establish complete borrower coverage, verified liquidation mechanics or execution readiness.</p>
           </>}
         </div>
       </section>
