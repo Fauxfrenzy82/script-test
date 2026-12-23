@@ -20,6 +20,8 @@ import requests
 from web3 import Web3
 from polygon_rpc import connect_polygon_web3
 from morpho_event_indexer import sync_morpho_market_events, set_known_borrower_active
+from collectors import http_json
+from position_economics import collateral_snapshot, polygon_gas_market
 
 MORPHO_API = os.getenv("MORPHO_READ_API_URL", "https://api.morpho.org").rstrip("/")
 MORPHO_POLYGON = Web3.to_checksum_address("0x1bF0c2541F820E775182832f06c0B7Fc27A25f67")
@@ -336,7 +338,7 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
     _ensure_schema(store)
     w3, rpc_source = connect_polygon_web3(timeout=15, require_code=(MORPHO_POLYGON, MULTICALL3))
     morpho = w3.eth.contract(address=MORPHO_POLYGON, abi=MORPHO_ABI)
-    market_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_MARKET_LIMIT", "300"))))
+    market_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_MARKET_LIMIT", "1000"))))
     borrower_limit = max(1, min(1000, int(os.getenv("MORPHO_SCAN_BORROWERS_PER_MARKET", "1000"))))
     tier_specs = [
         ("very_low",0,500_000_000_000_000_000),
@@ -424,10 +426,20 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                row.get("_kratos_lltv_tier"),row.get("listed"),
                json.dumps(row,sort_keys=True,default=str)))
     block = w3.eth.block_number
+    gas_market = None
+    pol_usd = None
+    try:
+        price_payload = http_json("https://coins.llama.fi/prices/current/coingecko:polygon-ecosystem-token", timeout=10)
+        pol_usd = Decimal(str(((price_payload.get("coins") or {}).get("coingecko:polygon-ecosystem-token") or {}).get("price") or "0"))
+        if pol_usd > 0:
+            gas_market = polygon_gas_market(w3, pol_usd)
+    except Exception:
+        gas_market = None
     seen = verified = unhealthy = errors = market_skips = markets_processed = 0
+    collateral_verified_positions = collateral_unverified_positions = 0
     event_errors = 0
     event_indexers = []
-    event_market_limit = max(1,min(100,int(os.getenv("MORPHO_EVENT_MARKET_LIMIT","30"))))
+    event_market_limit = max(1,min(100,int(os.getenv("MORPHO_EVENT_MARKET_LIMIT","100"))))
     event_market_index = int(_get_cursor(store,"event_market_index") or 0)
     selected_event_markets, next_event_market_index = _select_event_markets(
         markets, event_market_index, event_market_limit,
@@ -541,15 +553,29 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
                     set_known_borrower_active(store,market_id,address,True)
                     seen += 1
                     healthy, health_evidence = _health_from_context(health_context, params, pos)
+                    collateral_oracle_code = bool(w3.eth.get_code(Web3.to_checksum_address(params[2]), block_identifier=block))
+                    collateral_check = collateral_snapshot(
+                        token_address=params[1], balance_raw=collateral,
+                        decimals=collateral_meta.get("decimals"), price_usd=None,
+                        enabled=True, token_code_present=bool(w3.eth.get_code(Web3.to_checksum_address(params[1]), block_identifier=block)),
+                        block_number=block, source="Morpho position() + market oracle.price() at pinned block",
+                        oracle_address=params[2], oracle_price_raw=health_context["oracle_price"],
+                        oracle_code_present=collateral_oracle_code, require_usd_price=False,
+                    )
                     verified += 1
-                    status = "healthy" if healthy else "unhealthy_candidate"
-                    unhealthy += int(not healthy)
+                    collateral_verified_positions += int(collateral_check["verified"])
+                    collateral_unverified_positions += int(not collateral_check["verified"])
+                    status = ("healthy" if healthy else "unhealthy_candidate") if collateral_check["verified"] else ("healthy_collateral_unverified" if healthy else "unhealthy_collateral_unverified")
+                    unhealthy += int(not healthy and collateral_check["verified"])
                     evidence = {"api_borrow_shares": str(api_shares), "api_collateral_assets": str(api_collateral),
                         "onchain_borrow_shares": str(shares), "onchain_collateral_assets": str(collateral),
                         "api_position_matches_onchain": api_shares == shares and api_collateral == collateral,
                         "api_indexed_block": indexed_block,
                         "api_index_lag_blocks": max(0, block - indexed_block) if indexed_block is not None else None,
                         "verified_block": block, "health": health_evidence,
+                        "collateral_check": collateral_check,
+                        "gas_market": gas_market,
+                        "gas_simulation_complete": False,
                         "market_params": {"loan_token":params[0],"collateral_token":params[1],
                             "oracle":params[2],"irm":params[3],"lltv_wad":str(params[4])},
                         "loan_token":loan_meta,"collateral_token":collateral_meta,"market_lltv_tier":market.get("_kratos_lltv_tier"),
@@ -602,6 +628,9 @@ def scan_morpho_liquidations(store, run_id: str) -> dict[str, Any]:
         "market_inventory_total":_market_inventory_count(store),
         "borrower_page_size":borrower_limit,
         "borrowers_seen":seen, "positions_verified_onchain":verified, "unhealthy_candidates":unhealthy,
+        "collateral_verified_positions":collateral_verified_positions,
+        "collateral_unverified_positions":collateral_unverified_positions,
+        "gas_market":gas_market,"gas_usd_price_available":gas_market is not None,
         "market_errors":errors, "market_skips":market_skips, "event_index_errors":event_errors,
         "event_markets_indexed":len(event_indexers),
         "event_transactions_seen":sum(int(x.get("recent_events",0))+int(x.get("backfill_events",0)) for x in event_indexers),
