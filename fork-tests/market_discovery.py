@@ -213,6 +213,7 @@ def corroborate_with_dexscreener(rows):
           "quote_price_usd":cross_quote_price,"dex_price_usd":dex_price,"price_native":pair.get("priceNative"),
           "base_token_address":base,"quote_token_address":quote,
           "transactions_24h":{"buys":buys,"sells":sells},"dex_id":pair.get("dexId"),
+          "price_change_pct":pair.get("priceChange") or {},
           "liquidity_relative_difference":difference,"pair_url":pair.get("url")}
         if cross_base_price:
             payload["base_token_price_usd"]=payload.get("base_token_price_usd") or cross_base_price
