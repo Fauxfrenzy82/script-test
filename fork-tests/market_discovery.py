@@ -130,9 +130,23 @@ def verify_pool_contracts(rows):
         return (float(row.get("tvl_usd") or 0)>=low_tvl
             and float(payload.get("volume_usd_24h") or 0)>=low_volume
             and float(activity or 0)>=low_tx)
+    def verification_rank(row):
+        payload=row.get("payload") or {}
+        changes=(payload.get("cross_source") or {}).get("price_change_pct") or payload.get("price_change_percentage") or {}
+        moves=[]
+        for window in ("m5","h1","h6","h24"):
+            try:
+                moves.append(abs(float(changes.get(window) or 0)))
+            except (TypeError,ValueError):
+                pass
+        volatility=max(moves) if moves else -1.0
+        # Verify the most active/volatile small pools first; descending TVL was
+        # starving the low-liquidity pool universe before on-chain quoting.
+        liquidity=float(row.get("tvl_usd") or 0)
+        return (volatility,-liquidity)
     candidates=sorted([r for r in rows if r.get("status")=="candidate" or low_capital_eligible(r)],
-                     key=lambda r:r.get("tvl_usd") or 0,reverse=True)
-    limit=max(1,int(os.getenv("POOL_MAX_CONTRACT_VERIFICATIONS","50")))
+                     key=verification_rank,reverse=True)
+    limit=max(1,int(os.getenv("POOL_MAX_CONTRACT_VERIFICATIONS","200")))
     selected={r["product_id"] for r in candidates[:limit]}
     if not rpc_url:
         for row in candidates:
