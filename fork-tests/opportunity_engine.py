@@ -363,6 +363,8 @@ def _cycles(pools, max_cycles, max_hops=2):
             for p2, end in adjacency.get(mid, []):
                 if p1["address"] == p2["address"] or end != start:
                     continue
+                if {p1["token0"], p1["token1"]} != {p2["token0"], p2["token1"]}:
+                    continue
                 if str(p1.get("dex_id", "")).lower() == str(p2.get("dex_id", "")).lower():
                     continue
                 key = (start, p1["address"], mid, p2["address"])
@@ -403,12 +405,15 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
             tx=payload.get("transactions_24h") or {}
             activity=int(tx.get("total") or ((tx.get("buys") or 0)+(tx.get("sells") or 0)))
             try:
-                low_capital_ok=(Decimal(str(tvl or 0))>=low_tvl
+                liquidity = Decimal(str(tvl or 0))
+                low_capital_ok=(low_tvl <= liquidity <= Decimal(os.getenv("OPPORTUNITY_SMALL_POOL_MAX_TVL_USD", "50000"))
                     and Decimal(str(payload.get("volume_usd_24h") or 0))>=low_volume
                     and activity>=low_tx)
             except (InvalidOperation, TypeError):
                 low_capital_ok=False
-            if status != "candidate" and not low_capital_ok:
+            # Strict scope: verified, independently corroborated small Polygon pools only.
+            # Candidate status never bypasses liquidity/activity bounds.
+            if not low_capital_ok:
                 continue
             if payload.get("contract_verification", {}).get("status") != "verified":
                 continue
@@ -416,7 +421,7 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                 continue
             candidates.append({"product_id": product_id, "protocol": protocol, "status": status,
                                "tvl_usd": tvl, "payload": payload, "source_observed_at": source_observed_at})
-        max_pools = max(2, min(200, int(os.getenv("OPPORTUNITY_MAX_POOLS", "120"))))
+        max_pools = max(2, min(500, int(os.getenv("OPPORTUNITY_MAX_POOLS", "200"))))
         # Prioritise low-liquidity pools with measured short-window price movement.
         def pool_rank(row):
             payload = row.get("payload") or {}
@@ -464,8 +469,14 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
         notional_values = sorted(set(x for x in notional_values if math.isfinite(x) and 0.001 <= x <= 1000))
         if not notional_values:
             notional_values = list(DEFAULT_NOTIONALS_USD)
-        cycles = _cycles(pools, max(1, min(5000, int(os.getenv("OPPORTUNITY_MAX_CYCLES", "1000")))),
+        cycles = _cycles(pools, max(1, min(20000, int(os.getenv("OPPORTUNITY_MAX_CYCLES", "5000")))),
                          max_hops=2)
+        # Defensive invariant: every simulated route is exactly two pools on two distinct DEXes.
+        cycles = [(start, hops) for start, hops in cycles
+                  if len(hops) == 2
+                  and hops[0][0]["address"] != hops[1][0]["address"]
+                  and str(hops[0][0].get("dex_id", "")).lower() != str(hops[1][0].get("dex_id", "")).lower()
+                  and {hops[0][0]["token0"], hops[0][0]["token1"]} == {hops[1][0]["token0"], hops[1][0]["token1"]}]
         quote_cache, observations = {}, []
         max_results = max(1, min(200, int(os.getenv("OPPORTUNITY_MAX_RESULTS", "100"))))
         for start_token, hops in cycles:
