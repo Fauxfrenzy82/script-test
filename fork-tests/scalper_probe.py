@@ -241,6 +241,14 @@ def _run_cycle(store, log, state, lock, trigger_mode: str, block_number: int | N
         config.update({"ACTIVE_CHAIN": "polygon", "RESEARCH_LAYER": "polygon_scalper_probe",
                        "KRATOS_ACTIVITY_MODE": "scalper_probe"})
         store.start_run(run_id, config, os.getenv("RENDER_GIT_COMMIT"))
+        # Apply the small/active-pool universe BEFORE discovery. Previously these
+        # thresholds were set after discovery, so discovery silently used the
+        # much stricter $500/$250/10 defaults and never collected the intended pools.
+        os.environ["POOL_MAX_CONTRACT_VERIFICATIONS"] = os.getenv("KRATOS_SCALPER_MAX_VERIFICATIONS", "200")
+        os.environ["KRATOS_SCALPER_DISABLE_GECKO_TERMINAL"] = os.getenv("KRATOS_SCALPER_DISABLE_GECKO_TERMINAL", "false")
+        os.environ["OPPORTUNITY_MIN_POOL_TVL_USD"] = os.getenv("KRATOS_SCALPER_MIN_POOL_TVL_USD", "250")
+        os.environ["OPPORTUNITY_MIN_POOL_VOLUME_24H_USD"] = os.getenv("KRATOS_SCALPER_MIN_POOL_VOLUME_USD", "100")
+        os.environ["OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H"] = os.getenv("KRATOS_SCALPER_MIN_POOL_TX_24H", "3")
         if do_discovery:
             mark = time.monotonic()
             discovery_result = collect_market_discovery(store, run_id, "polygon")
@@ -254,11 +262,7 @@ def _run_cycle(store, log, state, lock, trigger_mode: str, block_number: int | N
         os.environ["OPPORTUNITY_MAX_CYCLES"] = os.getenv("KRATOS_SCALPER_MAX_CYCLES", "5000")
         os.environ["OPPORTUNITY_MAX_HOPS"] = os.getenv("KRATOS_SCALPER_MAX_HOPS", "2")
         os.environ["OPPORTUNITY_MAX_RESULTS"] = os.getenv("KRATOS_SCALPER_MAX_RESULTS", "200")
-        os.environ["POOL_MAX_CONTRACT_VERIFICATIONS"] = os.getenv("KRATOS_SCALPER_MAX_VERIFICATIONS", "25")
-        os.environ["KRATOS_SCALPER_DISABLE_GECKO_TERMINAL"] = os.getenv("KRATOS_SCALPER_DISABLE_GECKO_TERMINAL", "false")
-        os.environ["OPPORTUNITY_MIN_POOL_TVL_USD"] = os.getenv("KRATOS_SCALPER_MIN_POOL_TVL_USD", "250")
-        os.environ["OPPORTUNITY_MIN_POOL_VOLUME_24H_USD"] = os.getenv("KRATOS_SCALPER_MIN_POOL_VOLUME_USD", "100")
-        os.environ["OPPORTUNITY_MIN_POOL_TRANSACTIONS_24H"] = os.getenv("KRATOS_SCALPER_MIN_POOL_TX_24H", "3")
+        os.environ["POOL_MAX_CONTRACT_VERIFICATIONS"] = os.getenv("KRATOS_SCALPER_MAX_VERIFICATIONS", "200")
         mark = time.monotonic()
         quote_result = collect_opportunities(store, run_id, "polygon")
         quote_ms = (time.monotonic() - mark) * 1000
