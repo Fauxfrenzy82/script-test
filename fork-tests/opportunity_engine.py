@@ -351,44 +351,29 @@ def _security_grade(addresses, security):
     return checks
 
 
-def _cycles(pools, max_cycles, max_hops=3):
+def _cycles(pools, max_cycles, max_hops=2):
+    """Only two-pool, same-pair, cross-DEX round trips. Never triangular routes."""
     adjacency = defaultdict(list)
     for pool in pools:
         adjacency[pool["token0"]].append((pool, pool["token1"]))
         adjacency[pool["token1"]].append((pool, pool["token0"]))
     cycles, seen = [], set()
-    # Two-pool cross-venue cycles.
     for start, first_edges in adjacency.items():
         for p1, mid in first_edges:
             for p2, end in adjacency.get(mid, []):
                 if p1["address"] == p2["address"] or end != start:
                     continue
+                if str(p1.get("dex_id", "")).lower() == str(p2.get("dex_id", "")).lower():
+                    continue
                 key = (start, p1["address"], mid, p2["address"])
                 reverse = (start, p2["address"], mid, p1["address"])
                 canonical = min(key, reverse)
-                if canonical not in seen:
-                    seen.add(canonical)
-                    cycles.append((start, [(p1, mid), (p2, start)]))
-                    if len(cycles) >= max_cycles:
-                        return cycles
-    if int(max_hops) < 3:
-        return cycles
-    # Three-pool triangular cycles; no pool may repeat within a cycle.
-    for start, first_edges in adjacency.items():
-        for p1, mid in first_edges:
-            for p2, next_token in adjacency.get(mid, []):
-                if p2["address"] == p1["address"] or next_token == start:
+                if canonical in seen:
                     continue
-                for p3, end in adjacency.get(next_token, []):
-                    if end != start or p3["address"] in (p1["address"], p2["address"]):
-                        continue
-                    key = (start, p1["address"], mid, p2["address"], next_token, p3["address"])
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    cycles.append((start, [(p1, mid), (p2, next_token), (p3, start)]))
-                    if len(cycles) >= max_cycles:
-                        return cycles
+                seen.add(canonical)
+                cycles.append((start, [(p1, mid), (p2, start)]))
+                if len(cycles) >= max_cycles:
+                    return cycles
     return cycles
 
 
@@ -431,8 +416,22 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
                 continue
             candidates.append({"product_id": product_id, "protocol": protocol, "status": status,
                                "tvl_usd": tvl, "payload": payload, "source_observed_at": source_observed_at})
-        max_pools = max(2, min(100, int(os.getenv("OPPORTUNITY_MAX_POOLS", "60"))))
-        candidates = sorted(candidates, key=lambda x: float(x.get("tvl_usd") or 0), reverse=True)[:max_pools]
+        max_pools = max(2, min(200, int(os.getenv("OPPORTUNITY_MAX_POOLS", "120"))))
+        # Prioritise low-liquidity pools with measured short-window price movement.
+        def pool_rank(row):
+            payload = row.get("payload") or {}
+            changes = (payload.get("cross_source") or {}).get("price_change_pct") or {}
+            vals = []
+            for key in ("m5", "h1", "h6", "h24"):
+                try:
+                    vals.append(abs(float(changes.get(key) or 0)))
+                except (TypeError, ValueError):
+                    pass
+            volatility = max(vals) if vals else -1.0
+            liquidity = float(row.get("tvl_usd") or 1e30)
+            small_pool = 1 if liquidity <= float(os.getenv("OPPORTUNITY_SMALL_POOL_MAX_TVL_USD", "50000")) else 0
+            return (small_pool, volatility, -liquidity)
+        candidates = sorted(candidates, key=pool_rank, reverse=True)[:max_pools]
         decimals_cache = {}
         pools, pool_errors = [], []
         for row in candidates:
@@ -465,8 +464,8 @@ def collect_opportunities(store, run_id, chain_key="polygon"):
         notional_values = sorted(set(x for x in notional_values if math.isfinite(x) and 0.001 <= x <= 1000))
         if not notional_values:
             notional_values = list(DEFAULT_NOTIONALS_USD)
-        cycles = _cycles(pools, max(1, min(5000, int(os.getenv("OPPORTUNITY_MAX_CYCLES", "180")))),
-                         max_hops=max(2, min(3, int(os.getenv("OPPORTUNITY_MAX_HOPS", "3")))))
+        cycles = _cycles(pools, max(1, min(5000, int(os.getenv("OPPORTUNITY_MAX_CYCLES", "1000")))),
+                         max_hops=2)
         quote_cache, observations = {}, []
         max_results = max(1, min(200, int(os.getenv("OPPORTUNITY_MAX_RESULTS", "100"))))
         for start_token, hops in cycles:
